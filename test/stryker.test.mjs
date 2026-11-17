@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
 
@@ -216,6 +217,25 @@ describe('stryker-js', () => {
     expect(run).toBe('run');
     const config = JSON.parse(readFileSync(configFile, 'utf8'));
     expect(config).toMatchObject({ testRunner: 'vitest', mutate: ['src/app.ts'], thresholds: { high: 100, low: 100, break: 100 }, reporters: expect.arrayContaining(['json']) });
+  });
+
+  test('sandbox "repo" runs from the repo root, so tests may import files outside the package', async () => {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
+    repo.write('web/node_modules/@stryker-mutator/vitest-runner/package.json', JSON.stringify({ name: '@stryker-mutator/vitest-runner', version: '10.1.1', exports: { '.': './dist/src/index.js' } }));
+    const config = JSON.parse(readFileSync(join(repo.root, '.claude/quality-gates.json'), 'utf8'));
+    config.checks = { 'stryker-js': { sandbox: 'repo', vitestConfig: 'vitest.mutation.config.ts' } };
+    config.stacks.python = { paths: ['tools'] };
+    config.stacks.dotnet = { paths: ['app'], solution: 'app/Demo.slnx' };
+    repo.write('.claude/quality-gates.json', JSON.stringify(config));
+    const { result } = await repo.gate(only('stryker-js'));
+    expect(result('stryker-js')).toMatchObject({ status: 'PASS', details: { files: ['web/src/app.ts'] } });
+    const written = JSON.parse(readFileSync(repo.calls('stryker').at(-1)[1], 'utf8'));
+    expect(written).toMatchObject({
+      mutate: ['web/src/app.ts'],
+      vitest: { configFile: 'web/vitest.mutation.config.ts' },
+      plugins: [join(repo.root, 'web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js').replaceAll('\\', '/')],
+      ignorePatterns: expect.arrayContaining(['app', 'tools', '.metrics/quality-gates', '**/bin', '**/obj']),
+    });
   });
 
   test('exit 1 with a survivor FAILs; exit 1 without one is ERROR', async () => {

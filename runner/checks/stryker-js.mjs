@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { tail } from '../exec.mjs';
 import { auditFiles, targetLabel, trackedFiles } from '../mutation/common.mjs';
@@ -72,20 +72,36 @@ async function runPackage(ctx, pkg, command, plan) {
   mkdirSync(dir, { recursive: true });
   const reportFile = join(dir, 'mutation-report.json');
   const configFile = join(dir, 'stryker.config.json');
+  const policy = ctx.config.checks['stryker-js'];
+  // sandbox "repo": StrykerJS copies the repository instead of the package, so tests may import
+  // files outside it (shared contracts). It runs from the repo root, loads the Vitest runner from
+  // the package and leaves the other stacks out of the copy.
+  const repoSandbox = policy.sandbox === 'repo';
+  const cwd = repoSandbox ? ctx.repoRoot : pkg.dir;
+  const fromCwd = (/** @type {string} */ f) => relative(cwd, join(ctx.repoRoot, f)).replaceAll('\\', '/');
+  const others = Object.entries(ctx.config.stacks)
+    .filter(([name]) => name !== 'typescript')
+    .flatMap(([, stack]) => stack?.paths ?? []);
   // The runner writes the config, so the thresholds cannot be weakened by the repo.
   const config = {
-    $schema: './node_modules/@stryker-mutator/core/schema/stryker-schema.json',
     testRunner: 'vitest',
-    mutate: plan.files.map((f) => relative(pkg.dir, join(ctx.repoRoot, f)).replaceAll('\\', '/')),
+    ...(repoSandbox
+      ? {
+          plugins: [runnerEntry(ctx.repoRoot, pkg.dir)],
+          ignorePatterns: [...others, ctx.config.outputDir, '**/bin', '**/obj'],
+        }
+      : {}),
+    ...(policy.vitestConfig || repoSandbox ? { vitest: { configFile: fromCwd(`${pkg.path}/${policy.vitestConfig ?? 'vitest.config.ts'}`) } } : {}),
+    mutate: plan.files.map(fromCwd),
     thresholds: { high: 100, low: 100, break: 100 },
     reporters: ['json', 'html', 'clear-text'],
     jsonReporter: { fileName: reportFile },
     htmlReporter: { fileName: join(dir, 'mutation-report.html') },
-    tempDirName: join(dir, 'stryker-tmp'),
+    tempDirName: repoSandbox ? fromCwd(ctx.rel(join(dir, 'stryker-tmp'))) : join(dir, 'stryker-tmp'),
     cleanTempDir: true,
   };
   writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`);
-  const run = await ctx.exec(command, ['run', configFile], { cwd: pkg.dir });
+  const run = await ctx.exec(command, ['run', configFile], { cwd });
   const base = { reportPath: ctx.rel(reportFile) };
   if (run.exitCode !== 0 && run.exitCode !== BREAK) {
     return { ...base, status: 'ERROR', error: `${pkg.path}: StrykerJS exited ${run.exitCode}: ${tail(run.stdout + run.stderr)}` };
@@ -100,10 +116,22 @@ async function runPackage(ctx, pkg, command, plan) {
     tool: 'StrykerJS',
     report,
     requested: plan.files,
-    toRepo: (key) => (isAbsolute(key) ? (relativeTo(ctx.repoRoot, key) ?? key) : inRepo(pkg, key)),
+    toRepo: (key) => (isAbsolute(key) ? (relativeTo(ctx.repoRoot, key) ?? key) : repoSandbox ? key.replaceAll('\\', '/') : inRepo(pkg, key)),
     exitCode: run.exitCode,
     breakExit: BREAK,
     audit: auditFiles(ctx, 'typescript', plan.files),
   });
   return { ...base, ...outcome, details: { package: pkg.path, widened: plan.widened, ...outcome.details } };
+}
+
+/**
+ * Absolute path of the package's @stryker-mutator/vitest-runner entry module, for `plugins`
+ * when StrykerJS runs from the repo root (where it would not find the package's node_modules).
+ * @param {string} repoRoot @param {string} pkgDir
+ */
+function runnerEntry(repoRoot, pkgDir) {
+  const { dir, manifest } = lockedPackage(repoRoot, pkgDir, '@stryker-mutator/vitest-runner');
+  const dot = typeof manifest.exports === 'string' ? manifest.exports : manifest.exports?.['.'];
+  const entry = typeof dot === 'string' ? dot : (dot?.import ?? dot?.default ?? manifest.main ?? 'index.js');
+  return join(dir, entry).split(sep).join('/');
 }

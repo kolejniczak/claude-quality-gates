@@ -317,6 +317,18 @@
             },
             "timeoutSeconds": {
               "$ref": "#/$defs/timeoutSeconds"
+            },
+            "sandbox": {
+              "description": "Where StrykerJS builds its sandbox: package (default) copies the package; repo copies the repository (minus the other stacks), for tests that import files outside the package. With repo, the Vitest config must set root.",
+              "enum": [
+                "package",
+                "repo"
+              ]
+            },
+            "vitestConfig": {
+              "description": "Vitest config file for the mutation run, relative to the package. Default: Vitest finds its own.",
+              "type": "string",
+              "minLength": 1
             }
           }
         },
