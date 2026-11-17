@@ -140,7 +140,7 @@ export function evaluateMutation({ tool, report: raw, requested, toRepo, exitCod
 
 /**
  * Mutants by status, or an error message for a status the schema does not know.
- * @param {Mutant[][]} mutantLists
+ * @param {{ id?: string, status: string }[][]} mutantLists only the status is counted
  * @returns {Counts | string}
  */
 export function countMutants(mutantLists) {
