@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isObject, parseJson } from '../runner/json.mjs';
 
 const fixture = fileURLToPath(new URL('../test/fixtures/ts-crap/', import.meta.url));
 const out = mkdtempSync(join(tmpdir(), 'ts-crap-fixture-'));
@@ -33,10 +34,11 @@ if (run.status !== 0) {
   console.error(run.stdout, run.stderr);
   process.exit(1);
 }
-/** @type {Record<string, any>} */
-const coverage = JSON.parse(readFileSync(join(out, 'coverage-final.json'), 'utf8'));
+const coverage = parseJson(readFileSync(join(out, 'coverage-final.json'), 'utf8'));
+if (!isObject(coverage)) throw new Error('coverage-final.json is not an object of files');
 const relativeCoverage = Object.fromEntries(
   Object.values(coverage).map((file) => {
+    if (!isObject(file) || typeof file.path !== 'string') throw new Error(`a file's coverage has no path: ${JSON.stringify(file).slice(0, 200)}`);
     const path = relative(fixture, file.path).replaceAll('\\', '/');
     return [path, { ...file, path }];
   }),

@@ -11,7 +11,8 @@ import { createRequire } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { displayScore } from '../runner/checks/crap.mjs';
-import { scoreTsCrap } from '../runner/checks/ts-crap.mjs';
+import { parserFrom, scoreTsCrap } from '../runner/checks/ts-crap.mjs';
+import { asString, isObject, parseJson } from '../runner/json.mjs';
 
 const [pkgArg, coverageArg, , limitArg] = process.argv.slice(2);
 if (!pkgArg || !coverageArg) {
@@ -21,18 +22,24 @@ if (!pkgArg || !coverageArg) {
 const pkgDir = resolve(pkgArg);
 const limit = Number(limitArg ?? 10);
 const entry = createRequire(join(pkgDir, 'package.json')).resolve('@typescript-eslint/typescript-estree');
-const mod = await import(pathToFileURL(entry).href);
-const parse = mod.parse ?? mod.default.parse;
+const parse = parserFrom(/** @type {unknown} */ (await import(pathToFileURL(entry).href)));
+if (!parse) {
+  console.error(`no parse function in ${entry}`);
+  process.exit(2);
+}
 
-/** @type {Record<string, any>} */
-const coverage = JSON.parse(readFileSync(coverageArg, 'utf8'));
+const coverage = parseJson(readFileSync(coverageArg, 'utf8'));
+if (!isObject(coverage)) {
+  console.error(`${coverageArg} is not Istanbul coverage (no object of files)`);
+  process.exit(2);
+}
 let functions = 0;
 let errors = 0;
 let synthetic = 0;
 /** @type {{ file: string, name: string, line: number, crap: number, complexity: number, coverage: number }[]} */
 const over = [];
 for (const [key, cov] of Object.entries(coverage)) {
-  const path = String(cov.path ?? key);
+  const path = (isObject(cov) ? asString(cov.path) : undefined) ?? key;
   const file = relative(pkgDir, path).replaceAll('\\', '/');
   const result = scoreTsCrap({ file, source: readFileSync(path, 'utf8'), coverage: cov, parse, changes: 'all', limit });
   if (result.status === 'ERROR') {
