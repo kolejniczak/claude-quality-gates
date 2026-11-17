@@ -89,6 +89,14 @@ describe('planMutation', () => {
     expect(plan({ changed: ['connector/src/App.Core/App.Core.csproj'] }).widened).toBe('dependency file changed: connector/src/App.Core/App.Core.csproj');
   });
 
+  test('a dependency or config file in a folder above the stack widens too; one beside it does not', () => {
+    const above = (/** @type {string} */ f) => plan({ stackPaths: ['connector/src', 'connector/tests'], changed: [f] }).widened;
+    expect(above('Directory.Build.props')).toBe('config file changed: Directory.Build.props');
+    expect(above('connector/dotnet-tools.json')).toBe('dependency file changed: connector/dotnet-tools.json');
+    expect(above('PriceTracker.slnx')).toBe('config file changed: PriceTracker.slnx');
+    expect(above('tools/Directory.Build.props')).toBeNull();
+  });
+
   test('a docs change mutates nothing', () => {
     expect(plan({ changed: ['connector/README.md'] })).toEqual({ files: [], widened: null });
   });
