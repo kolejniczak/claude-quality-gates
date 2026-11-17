@@ -182,7 +182,10 @@ export async function runGates(input) {
           timeoutMs: policy.timeoutSeconds * 1000,
         });
         writeFileSync(join(outDir, 'command.log'), `${run.commandLine}\nexit ${run.exitCode}\n--- stdout\n${run.stdout}\n--- stderr\n${run.stderr}\n`, { flag: 'a' });
-        if (run.timedOut) throw new TimeoutError(`${check.name} timed out after ${policy.timeoutSeconds}s: ${run.commandLine}`);
+        if (run.timedOut) {
+          const stillRunning = run.survivors.length ? ` (still running after the kill: pid ${run.survivors.join(', ')})` : '';
+          throw new TimeoutError(`${check.name} timed out after ${policy.timeoutSeconds}s${stillRunning}: ${run.commandLine}`);
+        }
         return run;
       },
     });

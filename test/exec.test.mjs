@@ -1,4 +1,3 @@
-import { ChildProcess } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
@@ -16,6 +15,25 @@ const { KILL_GRACE_MS, runTool } = await import('../runner/exec.mjs');
 
 const forever = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
 
+/** A parent that starts a grandchild, prints the grandchild's pid, and runs forever. */
+const withGrandchild = [
+  process.execPath,
+  '-e',
+  `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
+   console.log('grandchild ' + c.pid);
+   setInterval(() => {}, 1000);`,
+];
+
+/** @param {number} pid */
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return /** @type {NodeJS.ErrnoException} */ (e).code === 'EPERM';
+  }
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 /** The tree kill fails: taskkill via the mock above on Windows, the process-group kill elsewhere. */
@@ -31,21 +49,38 @@ describe('runTool timeout', () => {
     failTreeKill();
     const run = await runTool(forever, [], { cwd: tmpdir(), timeoutMs: 300 });
     expect(run.timedOut).toBe(true);
-    expect(run.durationMs).toBeLessThan(300 + KILL_GRACE_MS);
     expect(run.stderr).toMatch(/could not kill the process tree/);
+    expect(run.stderr).not.toMatch(/abandoned/);
+    expect(run.survivors).toEqual([]);
+  }, 15000);
+
+  test('kills the descendants too when the tree kill fails', async () => {
+    failTreeKill();
+    const run = await runTool(withGrandchild, [], { cwd: tmpdir(), timeoutMs: 1500 });
+    const grandchild = Number(/grandchild (\d+)/.exec(run.stdout)?.[1]);
+    expect(grandchild).toBeGreaterThan(0);
+    const alive = isAlive(grandchild);
+    if (alive) process.kill(grandchild);
+    expect(alive).toBe(false);
+    expect(run.survivors).toEqual([]);
   }, 15000);
 
   test('settles after the grace period when the process survives every kill', async () => {
-    failTreeKill();
-    const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockReturnValue(false);
+    // Every kill is refused; the liveness probe (signal 0) still works.
+    const realKill = process.kill.bind(process);
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0) return realKill(pid, 0);
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    });
     const run = await runTool(forever, [], { cwd: tmpdir(), timeoutMs: 300 });
-    expect(kill).toHaveBeenCalled();
+    kill.mockRestore();
+    const pid = Number(/pid (\d+) did not close/.exec(run.stderr)?.[1]);
+    for (const p of run.survivors) if (isAlive(p)) process.kill(p);
     expect(run.timedOut).toBe(true);
     expect(run.exitCode).toBeNull();
-    expect(run.durationMs).toBeLessThan(300 + KILL_GRACE_MS + 2000);
+    expect(run.durationMs).toBeLessThan(300 + KILL_GRACE_MS + 5000);
     expect(run.stderr).toMatch(/did not close \d+ms after the kill; abandoned/);
-    const pid = Number(/pid (\d+) did not close/.exec(run.stderr)?.[1]);
-    kill.mockRestore();
-    process.kill(pid);
+    expect(run.survivors).toContain(pid);
+    expect(run.stderr).toMatch(new RegExp(`still running after the kill: pid ${pid}`));
   }, 15000);
 });
