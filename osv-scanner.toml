@@ -1,0 +1,8 @@
+# OSV-Scanner exceptions for the engine's own dependencies. Each entry needs id, reason, an
+# unquoted effectiveUntil and a `# package:` comment (see README, OSV-Scanner exceptions).
+
+[[IgnoredVulns]]
+id = "GHSA-fc5q-39xc-vjpf"
+# package: npm/picomatch
+reason = "Dev-only (vitest, vite, typescript-estree); it matches only globs written in this repo, never untrusted input. 4.0.7 is the latest release and no fix exists. Approved 2026-11-17 for 30 days."
+effectiveUntil = 2026-12-17
