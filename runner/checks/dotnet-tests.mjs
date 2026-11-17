@@ -1,0 +1,49 @@
+import { join } from 'node:path';
+import { ToolMissingError, findOnPath, parseVersion } from '../exec.mjs';
+import { tail } from './gitleaks.mjs';
+
+/**
+ * Changed files under the .NET stack's paths.
+ * @param {import('../run.mjs').CheckContext} ctx
+ */
+export function dotnetChanges(ctx) {
+  const paths = ctx.config.stacks.dotnet?.paths ?? [];
+  return Object.keys(ctx.scope.changes).filter((f) => paths.some((p) => p === '.' || f === p || f.startsWith(`${p}/`)));
+}
+
+/** @type {import('../run.mjs').Check} */
+export const dotnetTests = {
+  name: 'dotnet-tests',
+  kind: 'whole-area',
+  applies: (config) => Boolean(config.stacks.dotnet),
+  async run(ctx) {
+    const dotnet = /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet);
+    if (dotnetChanges(ctx).length === 0) {
+      return { status: 'SKIP', skipReason: `no change under ${dotnet.paths.join(', ')} in scope` };
+    }
+    const exe = ctx.config.tools.dotnet?.command ?? (findOnPath('dotnet') ? ['dotnet'] : null);
+    if (!exe) throw new ToolMissingError('dotnet', 'the .NET SDK pinned by global.json: https://dotnet.microsoft.com/download');
+    const version = parseVersion((await ctx.exec(exe, ['--version'])).stdout) ?? 'unknown';
+    const coverageDir = join(ctx.outDir, 'coverage');
+    const run = await ctx.exec(exe, [
+      'test',
+      join(ctx.repoRoot, dotnet.solution),
+      '--collect',
+      'Code Coverage;Format=cobertura',
+      '--results-directory',
+      coverageDir,
+    ]);
+    const base = { toolVersion: `dotnet ${version}`, reportPath: ctx.rel(coverageDir), details: { coverageDir } };
+    if (run.exitCode === 0) return { ...base, status: 'PASS' };
+    const failures = `${run.stdout}\n${run.stderr}`
+      .split(/\r?\n/)
+      .filter((l) => /\berror\b|^\s*Failed\s|Failed!/.test(l))
+      .slice(0, 30)
+      .map((l) => ({ message: l.trim() }));
+    return {
+      ...base,
+      status: 'FAIL',
+      findings: failures.length ? failures : [{ message: `dotnet test exited ${run.exitCode}: ${tail(run.stdout)}` }],
+    };
+  },
+};
