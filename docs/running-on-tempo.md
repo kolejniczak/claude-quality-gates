@@ -1,18 +1,19 @@
 # Running the quality gates on tempo
 
-How to run the phase-1 engine against `C:\src\tempo` by hand. This guide stands on its own, so a
+How to run the phase-2 engine against `C:\src\tempo` by hand. This guide stands on its own, so a
 new session can follow it without other context.
 
-- **What phase 1 is.** The engine runs report-only. There are no hooks and no plugin commands
-  yet; those come in phase 3.
+- **What phase 2 is.** The engine runs report-only. There are no hooks and no plugin commands
+  yet; those come in phase 3. ub-mode stays in use until then.
 - **The design.** See `C:\src\tempo\.scratch\shared-quality-gates\spec.md`.
-- **Engine reference.** See [README.md](../README.md).
+- **Engine reference.** See [README.md](../README.md). The same guide for cebularz2 is
+  [running-on-cebularz2.md](running-on-cebularz2.md).
 
 ## Rules for a session working on tempo
 
 - **No tracked file in tempo changes.** Compare `git status --porcelain` before and after.
-- **No global tools are installed.** gitleaks and osv-scanner report `ERROR` until the user
-  installs them at the pinned versions, and that is the expected behaviour.
+- **Never install a global tool without the user's OK.** The installed tools are listed in
+  section 4.
 - **All output goes under `connector\.metrics\`.** It is gitignored through `connector/.gitignore`.
 
 ## Setup (already done)
@@ -35,7 +36,8 @@ the file is not committed; recreate it if it is missing:
   "checks": {
     "jscpd": { "paths": ["connector/src"], "format": "csharp" },
     "osv-scanner": { "paths": ["connector"], "config": "connector/osv-scanner.toml" }
-  }
+  },
+  "criticalPaths": ["connector/src/TempoConnector.Core/**", "connector/src/TempoConnector.Http/**"]
 }
 ```
 
@@ -43,6 +45,11 @@ the file is not committed; recreate it if it is missing:
 `excludeAssemblies` (added 2026-11-17). Without that line, every change to Stdio makes the CRAP
 check `ERROR` ("changed but missing from coverage"). The cost is that Stdio changes are not
 CRAP-checked at all. Adding a Stdio test project and removing the exclusion closes that gap.
+
+`criticalPaths` (added 2026-11-17) limits mutation to Core and Http, the projects with tests.
+With the default (`**`), `mutate --all` also asks Stryker for files in Stdio and
+`tools/OracleCheck`. Stryker never mutates those, so the check is `ERROR`
+("not in the report: … belongs to nothing Stryker.NET mutated").
 
 ## 1. Run
 
@@ -58,8 +65,15 @@ node $qg --mode manual --base origin/main --report-only
 # Default manual scope: @{u}..HEAD. Nearly empty when the branch is level with its upstream.
 node $qg --mode manual --report-only
 
-# Some checks only: dotnet-tests, crap, jscpd, gitleaks, osv-scanner
+# Some checks only (tempo has no TypeScript stack, so tsc, eslint, prettier, vitest, ts-crap,
+# semgrep and stryker-js do not apply): dotnet-tests, crap, jscpd, gitleaks, codescene,
+# osv-scanner, stryker-net
 node $qg --mode manual --base origin/main --only dotnet-tests,crap --report-only
+
+# Mutation (Stryker.NET): changed critical-path files, one path, or all of Core and Http
+node $qg mutate --report-only
+node $qg mutate connector/src/TempoConnector.Core/Tools/WorklogTools.cs --report-only
+node $qg mutate --all --report-only
 
 # What a push hook would do. It refuses while gated paths (connector\) have uncommitted or untracked files.
 node $qg --mode push --report-only
@@ -140,22 +154,40 @@ git worktree remove ..\tempo-qg --force
 git branch -D qg-try
 ```
 
-## 4. Gitleaks and OSV-Scanner
+## 4. Global tools
 
 The runner checks the version of each tool and prints its install command when it is missing:
 
-| Tool | Pinned | Install |
-|---|---|---|
-| gitleaks | 8.30.1 | `go install github.com/zricethezav/gitleaks/v8@v8.30.1`, or the release binary |
-| osv-scanner | 2.7.1 | `go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1`, or the release binary |
+| Tool | Pinned | Install | On this machine |
+|---|---|---|---|
+| gitleaks | 8.30.1 | `go install github.com/zricethezav/gitleaks/v8@v8.30.1`, or the release binary | `C:\Users\kolej\bin` |
+| osv-scanner | 2.7.1 | `go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1`, or the release binary | `C:\Users\kolej\bin` |
+| semgrep | 1.185.0 | `pipx install semgrep==1.185.0`, plus the user env var `PYTHONUTF8=1` | pipx venv; shim in `C:\Users\kolej\.local\bin` |
+| cs (CodeScene) | 1.0.58 | `install-cs-tool.ps1 1.0.58` | not installed: the codescene check is SKIP |
 
-**Installed on 2026-11-17.** Both are release binaries, checked against each release's SHA-256
-checksum file and copied into `C:\Users\kolej\bin`. Git Bash puts that folder on PATH by
-itself; for PowerShell and every other Windows program it was added to the user PATH. Open a new
-terminal after changing PATH. Go is not installed here,
-so the `go install` hints don't apply. On tempo, gitleaks passes the branch's commits, and
-osv-scanner reports "no packages" (exit 128): with central package management, no `.csproj` or
-`Directory.*.props` file shows resolved versions.
+**gitleaks and osv-scanner, installed on 2026-11-17.**
+
+- Both are release binaries. Each was checked against its release's SHA-256 checksum file and
+  copied into `C:\Users\kolej\bin`.
+- Git Bash puts that folder on PATH by itself. For PowerShell and every other Windows program it
+  was added to the user PATH. Open a new terminal after changing PATH.
+- Go is not installed here, so the `go install` hints don't apply.
+
+**semgrep, installed on 2026-11-17.**
+
+- pipx 1.18.18 came first, with `py -m pip install --user` from its wheel. Its SHA-256 matched
+  PyPI.
+- Then `py -m pipx install <wheel>`, with the semgrep 1.185.0 `win_amd64` wheel. Its SHA-256
+  matched PyPI too: `91812ac0856cfe5b6135a4dffde3052a04c36a46e4e82e78793e3a07e51d7894`.
+- pipx fetched semgrep's own dependencies from PyPI over TLS, without pinned hashes.
+- The venv is in `C:\Users\kolej\AppData\Local\pipx\pipx\venvs\semgrep`. The shim is in
+  `C:\Users\kolej\.local\bin`, which was already on the user PATH, so PATH did not change.
+- The user environment variable `PYTHONUTF8=1` is new, as the Semgrep docs ask on Windows. The
+  runner also sets it for its own semgrep runs.
+
+On tempo, gitleaks passes the branch's commits. osv-scanner passes now that NuGet lock files are
+committed (PR #15). Before that it reported "no packages", because with central package
+management no `.csproj` or `Directory.*.props` file shows resolved versions.
 
 With gitleaks installed:
 
@@ -163,9 +195,6 @@ With gitleaks installed:
   skipping it.
 - **A manual check in the worktree.** Stage a file containing `AKIALALEMEL33243OLIB` and run
   `node $qg --mode commit --only gitleaks`. It should FAIL. Do not commit that file.
-
-OSV-Scanner reports "no packages" (`ERROR`) until tempo commits NuGet lock files
-(`RestorePackagesWithLockFile`).
 
 OSV exceptions go in `connector\osv-scanner.toml`. Each `[[IgnoredVulns]]` entry needs:
 
@@ -199,7 +228,108 @@ Results on 2026-11-17:
 | Earlier ub-mode reports (`.metrics\coverage` with `.metrics\crap`, from 2026-11-03) | 860 of 860 |
 | Fresh coverage | 938 of 938 |
 
-## 6. Prove nothing tracked changed
+## 6. Mutation testing (Stryker.NET) and parity with ub-mode
+
+Stryker.NET 5.0.0 comes from `connector\dotnet-tools.json`. The runner starts it as
+`dotnet stryker` from `connector\`, with:
+
+- `--solution TempoConnector.slnx`;
+- one `-m **/<file>` per planned file;
+- `--break-at 100 --threshold-high 100 --threshold-low 100`;
+- the JSON, HTML and cleartext reporters, written into the run's `stryker-net\stryker\` folder.
+
+ub-mode ran `--since:main --break-at 100` and kept the default thresholds (80/60).
+
+**Results on 2026-11-17.**
+
+- **Manual run against `ceccdd7`.** It widened to all 85 Core and Http files, because
+  `connector/Directory.Build.props` changed. Counts: 918 killed, 4 timeout, 5 survived,
+  1 no coverage, 216 ignored and 195 compile errors. That's a FAIL, at a score of 99.35%.
+- **`mutate --all`.** The same six mutants, and the same verdict.
+- **The six.** These are the survivors and the no-coverage mutant ub-mode's last runs left
+  (`mutation-followups-final-core`, `mutation-followups-base-http`):
+
+| File | Line | Status | Mutator |
+|---|---|---|---|
+| `Core/Tempo/TempoHttpClient.cs` | 285 | Survived | String |
+| `Core/Tools/AuditedToolCall.cs` | 122 | NoCoverage | String |
+| `Core/Tools/ToolEffects.cs` | 86 | Survived | String |
+| `Core/Tools/WorklogTools.cs` | 325, 326 | Survived | Equality |
+| `Http/Authorization/ConnectEndpoints.cs` | 110 (113 in ub-mode's run, before later edits) | Survived | Statement |
+
+- **Zero mutants** (`mutate connector/src/TempoConnector.Core/Auditing/IAuditLog.cs`): SKIP,
+  "1 file in scope, but Stryker.NET produced no mutant to test".
+
+**Parity proof.** Run from `C:\src\claude-quality-gates`:
+
+```powershell
+# 1. The runner's counts against Stryker's own log summary, for every earlier ub-mode run
+node tools\mutation-parity.mjs logs C:\src\tempo\connector\.metrics
+
+# 2. A fresh runner run against an earlier ub-mode report, mutant by mutant, for files whose
+#    source is byte-identical in both (each report embeds its sources)
+$new = (Get-ChildItem C:\src\tempo\connector\.metrics\quality-gates\*\stryker-net\stryker\reports\mutation-report.json | Select-Object -Last 1).FullName
+node tools\mutation-parity.mjs runs C:\src\tempo\connector\.metrics\mutation-followups-final-core\reports\mutation-report.json $new
+```
+
+| Comparison | Result |
+|---|---|
+| Runner counts vs Stryker's log, 21 finished ub-mode runs | 21 agree: tested, no coverage and score. In 16 runs, ignored and compile errors too. |
+| Fresh run vs `mutation-followups-final-core` (Core) | 51 identical files, 586 mutants, 0 different |
+| Fresh run vs `mutation-followups-base-http` (Http) | 26 identical files, 337 mutants, 0 different |
+
+Two things showed up along the way:
+
+- **`--mutate` runs.** In the 5 ub-mode runs made with `--mutate`, Stryker's log counts ignored
+  and compile-error mutants over every file. The JSON report leaves out the ones the mutate
+  filter removed. So for those runs only the counts that decide the gate are compared.
+- **Timeout vs killed.** One mutant flips between Killed and Timeout from run to run (in
+  `OutboundCallResilience.cs`). Both count as detected, so the verdict does not change.
+
+## 7. CodeScene
+
+`cs` is not installed, so the codescene check is SKIP: "cs (CodeScene CLI) is not installed; Code
+Health not checked". With `cs` installed and logged in:
+
+- It runs `cs delta` against the merge-base and wants 10.0 for every changed source file.
+- No login, or `License check failed: [401|403]` (cs's message for an invalid or expired licence),
+  is SKIP.
+- Any other cs error is ERROR.
+
+`CS_ACCESS_TOKEN` is set on this machine for the CodeScene MCP, and it counts as a login. Until
+cs is installed, keep following the "Code Health (CodeScene MCP)" section of tempo's
+`CLAUDE.md`.
+
+## 8. Semgrep C# trial (`p/csharp`)
+
+The scan ran on `connector\src`, `tests` and `tools` with Semgrep 1.185.0. Semgrep's default
+`.semgrepignore` skipped the 133 files under `tests`.
+
+- 89 C# files scanned, 79 parsed without errors (88.8%; ~98.7% of lines).
+- The 10 partial parses are C# 12 primary constructors (`class PeriodGate(ITempoClient tempo)`)
+  and `public partial class Program;`.
+- 0 findings, so nothing beyond the Roslyn analyzers.
+
+Together with cebularz2 (1 false positive, 95.3% parsed):
+
+- **Verdict:** `p/csharp` does not earn its place. It found nothing new, and it only partly
+  analyses modern C#.
+- **Decision:** the Semgrep check stays TypeScript-only.
+
+```powershell
+cd C:\src\tempo\connector
+$env:PYTHONUTF8 = '1'
+semgrep scan --config p/csharp --metrics=off --json --output $env:TEMP\semgrep-cs.json src tests tools
+node C:\src\claude-quality-gates\tools\semgrep-trial.mjs $env:TEMP\semgrep-cs.json
+```
+
+## 9. Gitleaks or Betterleaks
+
+Gitleaks 8.30.1 stays. The spec moves to Betterleaks only once v2 is stable. On 2026-11-17 the
+newest v2 was `v2.0.0-rc.8` (2026-11-13), a prerelease like every v2 tag before it. The latest
+stable release is `v1.10.1`. Look again before phase 3.
+
+## 10. Prove nothing tracked changed
 
 ```powershell
 cd C:\src\tempo
@@ -208,9 +338,19 @@ git status --porcelain > $env:TEMP\qg-before.txt
 git status --porcelain | Compare-Object (Get-Content $env:TEMP\qg-before.txt)   # no output = unchanged
 ```
 
+## Results on 2026-11-17 (`--mode manual --base ceccdd7`, 10 commits, 47 files)
+
+| Check | Result |
+|---|---|
+| dotnet-tests | PASS |
+| crap | PASS (7 changed methods; worst `Program.Main` 6) |
+| jscpd | PASS |
+| gitleaks | PASS |
+| codescene | SKIP (`cs` not installed) |
+| osv-scanner | PASS |
+| stryker-net | FAIL (the six mutants in section 6) |
+| TypeScript checks and semgrep | not run: tempo has no TypeScript stack |
+
 ## Not covered yet
 
-- **CodeScene Code Health.** It comes in phase 2 as `cs delta`. Until then, follow the "Code
-  Health (CodeScene MCP)" section of tempo's `CLAUDE.md`.
-- **Semgrep, mutation testing and the TypeScript recipe.** These come in phase 2.
-- **Hooks and `/quality-gates:*` commands.** These come in phase 3.
+- **Hooks and `/quality-gates:*` commands.** These come in phase 3. ub-mode stays until then.
