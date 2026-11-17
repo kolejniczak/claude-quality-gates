@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { ToolMissingError, findOnPath, tail, errorMessage } from '../exec.mjs';
+import { asString, isObject, parseJson } from '../json.mjs';
 import { auditFiles, targetLabel, trackedFiles } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
 import { evaluateMutation } from '../mutation/report.mjs';
@@ -65,7 +66,7 @@ export const strykerNet = {
     }
     let report;
     try {
-      report = JSON.parse(readFileSync(reportFile, 'utf8'));
+      report = parseJson(readFileSync(reportFile, 'utf8'));
     } catch (e) {
       return { ...base, status: 'ERROR', error: `Stryker.NET report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}` };
     }
@@ -90,8 +91,10 @@ function manifestVersion(repoRoot, from) {
   for (let dir = from; ; dir = dirname(dir)) {
     for (const file of [join(dir, 'dotnet-tools.json'), join(dir, '.config', 'dotnet-tools.json')]) {
       if (!existsSync(file)) continue;
-      const version = JSON.parse(readFileSync(file, 'utf8')).tools?.['dotnet-stryker']?.version;
-      if (version) return String(version);
+      const manifest = parseJson(readFileSync(file, 'utf8'));
+      const tool = isObject(manifest) && isObject(manifest.tools) ? manifest.tools['dotnet-stryker'] : undefined;
+      const version = isObject(tool) ? asString(tool.version) : undefined;
+      if (version) return version;
     }
     if (resolve(dir) === resolve(repoRoot) || dirname(dir) === dir) break;
   }
