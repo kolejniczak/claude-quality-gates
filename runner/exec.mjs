@@ -21,9 +21,9 @@ export const PINNED = /** @type {const} */ ({
 });
 
 export class ToolMissingError extends Error {
-  /** @param {string} tool @param {string} install */
-  constructor(tool, install) {
-    super(`${tool} is not installed (not found on PATH). Install: ${install}`);
+  /** @param {string} tool @param {string} install @param {string} [where] where it was looked for */
+  constructor(tool, install, where = 'not found on PATH') {
+    super(`${tool} is not installed (${where}). Install: ${install}`);
     this.tool = tool;
   }
 }

@@ -360,7 +360,7 @@ describe('jscpd', () => {
     const call = repo.calls('jscpd').at(-1) ?? [];
     expect(call[0]).toBe('app');
     expect(call[call.indexOf('--baseline-from-ref') + 1]).toBe(base);
-    expect(call).toEqual(expect.arrayContaining(['--fail-on-new-clones', '--fail-on-empty', '--ignore', '**/bin/**,**/obj/**']));
+    expect(call).toEqual(expect.arrayContaining(['--fail-on-new-clones', '--fail-on-empty', '--ignore', '**/bin/**,**/obj/**,**/node_modules/**,**/dist/**,**/coverage/**']));
     expect(result('jscpd')).toMatchObject({
       status: 'FAIL',
       toolVersion: 'jscpd 5.4.2',

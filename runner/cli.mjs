@@ -3,17 +3,24 @@
 //
 //   node runner/cli.mjs --mode <commit|push|manual> [--base <ref>] [--repo <dir>]
 //                       [--only <check,...>] [--report-only]
+//   node runner/cli.mjs mutate [<path> | --all] [--base <ref>] [--repo <dir>] [--report-only]
+//
+// mutate runs the mutation checks on a manual scope: with no argument, the critical-path files
+// changed in scope; with a path, the source files under it; with --all, every critical path.
 //
 // Exit codes: 0 = no required check failed; 1 = blocked (a required check is FAIL or ERROR, or
 // the config or scope is unusable); 2 = bad arguments. --report-only always exits 0.
 
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { git } from './git.mjs';
-import { CHECKS, runGates } from './run.mjs';
+import { CHECKS, MUTATION_CHECKS, runGates } from './run.mjs';
 
-export const USAGE = 'usage: cli.mjs --mode <commit|push|manual> [--base <ref>] [--repo <dir>] [--only <check,...>] [--report-only]';
+export const USAGE = [
+  'usage: cli.mjs --mode <commit|push|manual> [--base <ref>] [--repo <dir>] [--only <check,...>] [--report-only]',
+  '       cli.mjs mutate [<path> | --all] [--base <ref>] [--repo <dir>] [--report-only]',
+].join('\n');
 
 /**
  * @param {string[]} argv
@@ -23,54 +30,76 @@ export const USAGE = 'usage: cli.mjs --mode <commit|push|manual> [--base <ref>] 
 export async function main(argv, io = {}) {
   const log = io.log ?? ((/** @type {string} */ line) => console.log(line));
   const reportOnly = argv.includes('--report-only');
+  const usage = (/** @type {string} */ message) => {
+    log(`${message}\n${USAGE}`);
+    return reportOnly ? 0 : 2;
+  };
   try {
     let values;
+    /** @type {string[]} */
+    let positionals;
     try {
-      ({ values } = parseArgs({
+      ({ values, positionals } = parseArgs({
         args: argv,
         options: {
           mode: { type: 'string' },
           base: { type: 'string' },
           repo: { type: 'string' },
           only: { type: 'string' },
+          all: { type: 'boolean' },
           'report-only': { type: 'boolean' },
         },
-        allowPositionals: false,
+        allowPositionals: true,
       }));
     } catch (e) {
-      log(`${e instanceof Error ? e.message : e}\n${USAGE}`);
-      return reportOnly ? 0 : 2;
+      return usage(String(e instanceof Error ? e.message : e));
     }
-    const mode = values.mode;
-    if (mode !== 'commit' && mode !== 'push' && mode !== 'manual') {
-      log(`--mode must be commit, push or manual\n${USAGE}`);
-      return reportOnly ? 0 : 2;
+    const mutate = positionals[0] === 'mutate';
+    if (mutate) positionals = positionals.slice(1);
+    else if (positionals.length > 0) return usage(`unexpected argument: ${positionals[0]}`);
+    /** @type {import('./mutation/plan.mjs').MutateTarget | undefined} */
+    let mutateTarget;
+    let mode = values.mode;
+    let only = values.only?.split(',').map((s) => s.trim()).filter(Boolean);
+    if (mutate) {
+      if (values.mode || values.only) return usage('mutate takes no --mode or --only');
+      if (positionals.length > 1 || (positionals.length === 1 && values.all)) return usage('mutate takes one path or --all, not both');
+      mode = 'manual';
+      only = [...MUTATION_CHECKS];
+    } else if (values.all) {
+      return usage('--all applies to mutate only');
     }
-    if (values.base !== undefined && mode !== 'manual') {
-      log(`--base applies to --mode manual only\n${USAGE}`);
-      return reportOnly ? 0 : 2;
-    }
-    const only = values.only?.split(',').map((s) => s.trim()).filter(Boolean);
+    if (mode !== 'commit' && mode !== 'push' && mode !== 'manual') return usage('--mode must be commit, push or manual');
+    if (values.base !== undefined && mode !== 'manual') return usage('--base applies to --mode manual only');
     const known = CHECKS.map((c) => c.name);
     const unknown = (only ?? []).filter((name) => !known.includes(/** @type {any} */ (name)));
     if (only && (only.length === 0 || unknown.length > 0)) {
       // A typo must not become a run of no checks that passes.
-      log(`unknown check: ${unknown.join(', ') || '(none given)'}; checks are ${known.join(', ')}\n${USAGE}`);
-      return reportOnly ? 0 : 2;
+      return usage(`unknown check: ${unknown.join(', ') || '(none given)'}; checks are ${known.join(', ')}`);
     }
     const start = resolve(values.repo ?? process.cwd());
     const top = git(start, ['rev-parse', '--show-toplevel'], { allowFail: true });
     const repoRoot = top.ok ? resolve(top.stdout.trim()) : start;
-    log(`quality-gates ${mode}${reportOnly ? ' (report-only: never blocks)' : ''} in ${repoRoot}`);
+    if (mutate) {
+      if (values.all) mutateTarget = { kind: 'all' };
+      else if (positionals.length === 1) {
+        const path = relative(repoRoot, resolve(repoRoot, positionals[0])).replaceAll('\\', '/');
+        if (!path || path.startsWith('..')) return usage(`${positionals[0]} is outside the repo`);
+        mutateTarget = { kind: 'path', path };
+      } else mutateTarget = { kind: 'scope' };
+    }
+    log(`quality-gates ${mutate ? 'mutate' : mode}${reportOnly ? ' (report-only: never blocks)' : ''} in ${repoRoot}`);
     const report = await runGates({
       repoRoot,
       mode,
       base: values.base,
       only,
       reportOnly,
+      mutateTarget,
       log,
       now: io.now,
     });
+    if (report.usageError) return reportOnly ? 0 : 2;
     const counts = ['PASS', 'FAIL', 'ERROR', 'SKIP']
       .map((s) => `${report.results.filter((r) => r.status === s).length} ${s}`)
       .join(', ');

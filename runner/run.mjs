@@ -18,6 +18,11 @@ import { eslint } from './checks/eslint.mjs';
 import { prettier } from './checks/prettier.mjs';
 import { vitest } from './checks/vitest.mjs';
 import { tsCrapCheck } from './checks/ts-crap-check.mjs';
+import { strykerNet } from './checks/stryker-net.mjs';
+import { strykerJs } from './checks/stryker-js.mjs';
+import { fileKind } from './file-kinds.mjs';
+import { globMatch } from './glob.mjs';
+import { trackedFiles } from './mutation/common.mjs';
 
 /**
  * @typedef {'PASS' | 'FAIL' | 'ERROR' | 'SKIP'} Status
@@ -40,6 +45,7 @@ import { tsCrapCheck } from './checks/ts-crap-check.mjs';
  *   exec: (command: string[], args: string[], options?: { cwd?: string }) => Promise<import('./exec.mjs').ToolRun>,
  *   rel: (path: string) => string,
  *   now: () => Date,
+ *   mutateTarget: import('./mutation/plan.mjs').MutateTarget,
  * }} CheckContext
  * @typedef {{
  *   name: import('./config.mjs').CheckName,
@@ -51,8 +57,13 @@ import { tsCrapCheck } from './checks/ts-crap-check.mjs';
 
 export class TimeoutError extends Error {}
 
-/** In run order: the CRAP check reads the coverage the test check produced. */
-export const CHECKS = /** @type {Check[]} */ ([dotnetTests, crapCheck, tsc, eslint, prettier, vitest, tsCrapCheck, jscpd, gitleaks, osvScanner]);
+/** In run order: each CRAP check reads the coverage its test check produced; mutation runs last. */
+export const CHECKS = /** @type {Check[]} */ ([
+  dotnetTests, crapCheck, tsc, eslint, prettier, vitest, tsCrapCheck, jscpd, gitleaks, osvScanner, strykerNet, strykerJs,
+]);
+
+/** The checks the mutate entry point runs. */
+export const MUTATION_CHECKS = ['stryker-net', 'stryker-js'];
 
 /**
  * @param {{
@@ -61,6 +72,7 @@ export const CHECKS = /** @type {Check[]} */ ([dotnetTests, crapCheck, tsc, esli
  *   base?: string,
  *   only?: string[],
  *   reportOnly?: boolean,
+ *   mutateTarget?: import('./mutation/plan.mjs').MutateTarget,
  *   log?: (line: string) => void,
  *   now?: () => Date,
  * }} input
@@ -80,6 +92,7 @@ export async function runGates(input) {
     /** @type {string[]} */ uncommitted: [],
     /** @type {CheckResult[]} */ results: [],
     /** @type {string | null} */ error: null,
+    /** @type {string | null} */ usageError: null,
     /** @type {'PASS' | 'BLOCK'} */ verdict: 'BLOCK',
     /** @type {string | null} */ reportPath: null,
   };
@@ -95,6 +108,12 @@ export async function runGates(input) {
   }
   const { config, hash } = loaded;
   report.configHash = hash;
+  const mutateTarget = input.mutateTarget ?? { kind: 'scope' };
+  if (mutateTarget.kind === 'path' && !holdsSource(input.repoRoot, config, mutateTarget.path)) {
+    report.usageError = `${mutateTarget.path} holds no source file of a gated stack`;
+    log(`ERROR ${report.usageError}`);
+    return report;
+  }
 
   const outputRoot = join(input.repoRoot, config.outputDir);
   const ignored = git(input.repoRoot, ['check-ignore', '-q', '--no-index', `${config.outputDir}/probe`], { allowFail: true });
@@ -152,6 +171,7 @@ export async function runGates(input) {
       results,
       now: input.now ?? (() => new Date()),
       rel: (p) => relative(input.repoRoot, p).replaceAll('\\', '/'),
+      mutateTarget,
       tool: (name, fallback) => resolvePinnedTool(name, config, input.repoRoot, fallback),
       exec: async (command, args, options = {}) => {
         const run = await runTool(command, args, {
@@ -239,6 +259,17 @@ async function resolvePinnedTool(name, config, cwd, fallback) {
     throw new Error(`${name} ${version} is installed; the plugin pins ${pin.version}. Install: ${pin.install}`);
   }
   return { command: full, version };
+}
+
+/**
+ * Whether a mutate path holds a .NET or TypeScript source file.
+ * @param {string} repoRoot @param {import('./config.mjs').Config} config @param {string} path
+ */
+function holdsSource(repoRoot, config, path) {
+  const stacks = /** @type {const} */ (['dotnet', 'typescript']).filter((s) => config.stacks[s]);
+  return trackedFiles(repoRoot).some(
+    (f) => globMatch(path, f) && stacks.some((s) => config.stacks[s]?.paths.some((p) => p === '.' || globMatch(p, f)) && fileKind(s, f) === 'source'),
+  );
 }
 
 /** @param {CheckResult} r */

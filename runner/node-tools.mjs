@@ -79,7 +79,7 @@ export function lockedPackage(repoRoot, pkgDir, name) {
   const lockFile = findLock(repoRoot, pkgDir);
   const locked = lockedVersion(lockFile, pkgDir, name);
   const where = relative(repoRoot, pkgDir).replaceAll('\\', '/') || '.';
-  if (!locked) throw new ToolMissingError(name, `add it to ${where} (npm install --save-dev ${name}) and commit the lock file`);
+  if (!locked) throw new ToolMissingError(name, `add it to ${where} (npm install --save-dev ${name}) and commit the lock file`, 'not in the lock file');
   const installed = installedPackage(lockFile.dir, pkgDir, name);
   if (!installed) throw new NodeToolError(`${name} ${locked} is in the lock file but not installed in ${where}. Run: npm ci`);
   if (installed.manifest.version !== locked) {
