@@ -123,3 +123,31 @@ describe('eslint', () => {
     expect((await empty.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/linted no files/) });
   });
 });
+
+describe('prettier', () => {
+  test('is SKIP, with its reason, in a package that does not use Prettier', async () => {
+    const repo = tsRepo({});
+    const { result } = await repo.gate(only('prettier'));
+    expect(result('prettier')).toMatchObject({ status: 'SKIP', skipReason: 'web does not use Prettier (no prettier in its lock file or config)' });
+  });
+
+  test('a Prettier config without Prettier in the lock file is ERROR', async () => {
+    const repo = tsRepo({}, { before: (r) => r.write('web/.prettierrc', '{}\n') });
+    const { result } = await repo.gate(only('prettier'));
+    expect(result('prettier')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/prettier is not installed/) });
+  });
+
+  test('FAILs listing each unformatted file; exit 2 is ERROR', async () => {
+    const withPrettier = { ...LOCKED, prettier: '3.4.2' };
+    const unformatted = tsRepo(
+      { prettier: fake('3.4.2', "console.log('Checking formatting...'); console.warn('[warn] src/app.ts'); console.warn('[warn] Code style issues found in the above file. Run Prettier with --write to fix.'); process.exit(1);") },
+      { locked: withPrettier },
+    );
+    const { result } = await unformatted.gate(only('prettier'));
+    expect(result('prettier')).toMatchObject({ status: 'FAIL', toolVersion: 'prettier 3.4.2', findings: [{ file: 'web/src/app.ts', message: 'not formatted with Prettier' }] });
+    expect(unformatted.calls('prettier').at(-1)).toEqual(['--check', '.']);
+
+    const broken = tsRepo({ prettier: fake('3.4.2', "console.error('[error] Invalid configuration'); process.exit(2);") }, { locked: withPrettier });
+    expect((await broken.gate(only('prettier'))).result('prettier')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 2.*Invalid configuration/s) });
+  });
+});
