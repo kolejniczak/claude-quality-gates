@@ -1,0 +1,106 @@
+import { readFileSync } from 'node:fs';
+import { parse } from '@typescript-eslint/typescript-estree';
+import { describe, expect, test } from 'vitest';
+import { scoreTsCrap } from '../runner/checks/ts-crap.mjs';
+
+const dir = new URL('./fixtures/ts-crap/', import.meta.url);
+const source = readFileSync(new URL('src/fixture.tsx', dir), 'utf8');
+/** Real Istanbul output from Vitest (tools/ts-crap-fixture.mjs regenerates it). */
+const coverage = () => structuredClone(JSON.parse(readFileSync(new URL('coverage-final.json', dir), 'utf8'))['src/fixture.tsx']);
+
+/** @param {Partial<Parameters<typeof scoreTsCrap>[0]>} [o] */
+const score = (o = {}) => scoreTsCrap({ file: 'web/src/fixture.tsx', source, coverage: coverage(), parse, changes: 'all', limit: 10, ...o });
+
+// Hand-calculated from the fixture and what fixture.spec.ts calls. CRAP = c² × (1 − cov)³ + c.
+//  h          c=1 (arrow)                              body not run: 0/1      2
+//  Badge      c=5 (if, ??, ?:, &&)                     returns at the if: 2/4 25 × 0.125 + 5 = 8.125
+//  Cart.add   c=2 (if)                                 no throw: 2/3          4 × (1/3)³ + 2 = 2.148…
+//  Cart.total c=2 (for-of; getter)                     not called: 0/4        4 + 2 = 6
+//  Cart.discount c=2 (?:; class-property arrow)        not called: 0/1        6
+//  outer      c=3 (for-of, if; keep's && not counted)  6/6 on a shared line   3
+//  keep       c=2 (&&; nested, same line as outer)     1/1                    2
+//  unused     c=3 (default parameter, ??)              0/1                    9 + 3 = 12 → fails at 10
+//  noop       c=1, no statements                       called once            1
+//  first      c=2 (?.)                                 1/1                    2
+const EXPECTED = [
+  { name: 'h', line: 2, complexity: 1, statements: 1, covered: 0, crap: 2 },
+  { name: 'Badge', line: 4, complexity: 5, statements: 4, covered: 2, crap: 8.125 },
+  { name: 'Cart.add', line: 13, complexity: 2, statements: 3, covered: 2, crap: 2 + 4 / 27 },
+  { name: 'Cart.total', line: 18, complexity: 2, statements: 4, covered: 0, crap: 6 },
+  { name: 'Cart.discount', line: 24, complexity: 2, statements: 1, covered: 0, crap: 6 },
+  { name: 'outer', line: 27, complexity: 3, statements: 6, covered: 6, crap: 3 },
+  { name: 'keep (in outer)', line: 28, complexity: 2, statements: 1, covered: 1, crap: 2 },
+  { name: 'unused', line: 32, complexity: 3, statements: 1, covered: 0, crap: 12 },
+  { name: 'noop', line: 34, complexity: 1, statements: 0, covered: 0, crap: 1 },
+  { name: 'first', line: 36, complexity: 2, statements: 1, covered: 1, crap: 2 },
+];
+
+describe('scoreTsCrap on real Istanbul output', () => {
+  test('scores every function to the hand-calculated values', () => {
+    const result = score();
+    expect(result.error).toBeUndefined();
+    expect(
+      result.functions.map((f) => ({ name: f.name, line: f.startLine, complexity: f.complexity, statements: f.statements, covered: f.covered })),
+    ).toEqual(EXPECTED.map(({ crap: _, ...rest }) => rest));
+    for (const [i, f] of result.functions.entries()) expect(f.crap, f.name).toBeCloseTo(EXPECTED[i].crap, 10);
+  });
+
+  test('fails the function at or over the limit, naming it', () => {
+    const result = score();
+    expect(result.status).toBe('FAIL');
+    expect(result.findings).toEqual([{ file: 'web/src/fixture.tsx', line: 32, function: 'unused', crap: 12, message: 'unused: CRAP 12.00 >= 10 (complexity 3, coverage 0%)' }]);
+  });
+
+  test('a function with no statements takes its coverage from the call count', () => {
+    const cov = coverage();
+    cov.f['9'] = 0;
+    expect(score({ coverage: cov }).functions.find((f) => f.name === 'noop')).toMatchObject({ coverage: 0, crap: 2 });
+  });
+
+  test('scores only functions that overlap changed lines', () => {
+    const result = score({ changes: [5, 28] });
+    expect(result.status).toBe('PASS');
+    expect(result.functions.filter((f) => f.changed).map((f) => f.name)).toEqual(['Badge', 'outer', 'keep (in outer)']);
+  });
+
+  test('names the synthetic constructor that holds class field initializers, and does not score it', () => {
+    expect(score().synthetic).toEqual([{ line: 10, reason: 'class field initializers (no constructor in the source)' }]);
+  });
+});
+
+describe('a missing or ambiguous mapping is ERROR, never a score', () => {
+  test('a source function with no Istanbul function', () => {
+    const cov = coverage();
+    delete cov.fnMap['1'];
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Badge \(line 4\): no Istanbul function maps to it/) });
+  });
+
+  test('a source function with two Istanbul functions', () => {
+    const cov = coverage();
+    cov.fnMap['99'] = structuredClone(cov.fnMap['1']);
+    cov.f['99'] = 0;
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Badge \(line 4\): 2 Istanbul functions map to it/) });
+  });
+
+  test('an Istanbul function the source does not have (stale coverage)', () => {
+    const cov = coverage();
+    cov.fnMap['99'] = { name: 'gone', decl: { start: { line: 40, column: 0 }, end: { line: 40, column: 4 } }, loc: { start: { line: 40, column: 0 }, end: { line: 41, column: 1 } }, line: 40 };
+    cov.f['99'] = 1;
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Istanbul function "gone" at 40:0 matches no function in the source/) });
+  });
+
+  test('a statement that starts in one function and ends in another', () => {
+    const cov = coverage();
+    cov.statementMap['99'] = { start: { line: 5, column: 2 }, end: { line: 14, column: 10 } };
+    cov.s['99'] = 1;
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/statement at 5:2-14:10 straddles a function boundary/) });
+  });
+
+  test('a changed file with no coverage at all', () => {
+    expect(score({ coverage: undefined })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/fixture\.tsx has no Istanbul coverage/) });
+  });
+
+  test('source that does not parse', () => {
+    expect(score({ source: 'export function (' })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cannot be parsed/) });
+  });
+});
