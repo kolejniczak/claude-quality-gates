@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail } from '../exec.mjs';
-import { findLock, lockedVersion } from '../node-tools.mjs';
 import { forChangedPackages, inRepo, packageTool } from './ts-packages.mjs';
 
 const CONFIG = /^(\.prettierrc(\..+)?|prettier\.config\.(c|m)?(js|ts))$/;
@@ -14,10 +13,10 @@ export const prettier = {
   run: (ctx) =>
     forChangedPackages(
       ctx,
-      // A package uses Prettier when its lock file has it or it has a Prettier config.
-      async (pkg) => (usesPrettier(ctx.repoRoot, pkg.dir) ? packageTool(ctx, pkg, 'prettier', 'prettier') : null),
+      // Only a package that declares Prettier runs it; its version still comes from the lock file.
+      async (pkg) => (usesPrettier(pkg.dir) ? packageTool(ctx, pkg, 'prettier', 'prettier') : null),
       async (pkg, tool) => {
-        if (!tool) return { status: 'SKIP', skipReason: `${pkg.path} does not use Prettier (no prettier in its lock file or config)` };
+        if (!tool) return { status: 'SKIP', skipReason: `${pkg.path} does not use Prettier (no prettier in its package.json or config)` };
         const run = await ctx.exec(tool.command, ['--check', '.'], { cwd: pkg.dir });
         const output = `${run.stdout}\n${run.stderr}`;
         const files = output
@@ -42,10 +41,15 @@ export const prettier = {
     ),
 };
 
-/** @param {string} repoRoot @param {string} pkgDir */
-function usesPrettier(repoRoot, pkgDir) {
-  if (lockedVersion(findLock(repoRoot, pkgDir), pkgDir, 'prettier')) return true;
+/**
+ * The package declares Prettier itself: as a dependency, as a `prettier` key or with a config
+ * file. A transitive prettier in the lock file does not count.
+ * @param {string} pkgDir
+ */
+function usesPrettier(pkgDir) {
   if (readdirSync(pkgDir).some((f) => CONFIG.test(f))) return true;
-  const manifest = join(pkgDir, 'package.json');
-  return existsSync(manifest) && 'prettier' in JSON.parse(readFileSync(manifest, 'utf8'));
+  const file = join(pkgDir, 'package.json');
+  if (!existsSync(file)) return false;
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  return 'prettier' in manifest || Boolean(manifest.dependencies?.prettier ?? manifest.devDependencies?.prettier);
 }

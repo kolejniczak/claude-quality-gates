@@ -154,7 +154,19 @@ describe('prettier', () => {
   test('is SKIP, with its reason, in a package that does not use Prettier', async () => {
     const repo = tsRepo({});
     const { result } = await repo.gate(only('prettier'));
-    expect(result('prettier')).toMatchObject({ status: 'SKIP', skipReason: 'web does not use Prettier (no prettier in its lock file or config)' });
+    expect(result('prettier')).toMatchObject({ status: 'SKIP', skipReason: 'web does not use Prettier (no prettier in its package.json or config)' });
+  });
+
+  test('a transitive prettier in the lock file does not mean the package uses Prettier', async () => {
+    const repo = tsRepo({}, {
+      before: (r) => {
+        const lock = JSON.parse(readFileSync(join(r.root, 'web/package-lock.json'), 'utf8'));
+        lock.packages['node_modules/prettier'] = { version: '3.4.2', dev: true };
+        r.write('web/package-lock.json', JSON.stringify(lock));
+        r.write('web/node_modules/prettier/package.json', JSON.stringify({ name: 'prettier', version: '3.4.2' }));
+      },
+    });
+    expect((await repo.gate(only('prettier'))).result('prettier')).toMatchObject({ status: 'SKIP' });
   });
 
   test('a Prettier config without Prettier in the lock file is ERROR', async () => {
