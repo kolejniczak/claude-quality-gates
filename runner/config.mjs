@@ -14,6 +14,7 @@ const SCHEMA = JSON.parse(readFileSync(new URL('../schema/quality-gates.schema.j
  *   outputDir: string,
  *   stacks: {
  *     dotnet?: { paths: string[], solution: string, excludeAssemblies: string[] },
+ *     typescript?: { paths: string[] },
  *     python?: { paths: string[] },
  *   },
  *   criticalPaths: string[],
@@ -23,6 +24,15 @@ const SCHEMA = JSON.parse(readFileSync(new URL('../schema/quality-gates.schema.j
  *     jscpd: Policy & { paths: string[], format?: string, ignore: string[], minTokens?: number },
  *     gitleaks: Policy,
  *     'osv-scanner': Policy & { config: string, paths: string[] },
+ *     tsc: Policy & { projects?: string[] },
+ *     eslint: Policy,
+ *     prettier: Policy,
+ *     vitest: Policy,
+ *     'ts-crap': Policy & { limit: number },
+ *     'stryker-net': Policy,
+ *     'stryker-js': Policy,
+ *     codescene: Policy & { target: number },
+ *     semgrep: Policy & { configs: string[] },
  *   },
  *   tools: Record<string, { command: string[] }>,
  * }} Config
@@ -73,18 +83,32 @@ function withDefaults(raw) {
   return {
     ...(raw.baseBranch ? { baseBranch: raw.baseBranch } : {}),
     outputDir: raw.outputDir ?? '.metrics/quality-gates',
-    stacks: { ...(dotnet ? { dotnet } : {}), ...(raw.stacks.python ? { python: raw.stacks.python } : {}) },
+    stacks: {
+      ...(dotnet ? { dotnet } : {}),
+      ...(raw.stacks.typescript ? { typescript: raw.stacks.typescript } : {}),
+      ...(raw.stacks.python ? { python: raw.stacks.python } : {}),
+    },
     criticalPaths: raw.criticalPaths ?? ['**'],
     checks: {
       'dotnet-tests': policy(ALL, 1800, checks['dotnet-tests']),
       crap: policy(PUSH, 60, { limit: 10, ...checks.crap }),
       jscpd: policy(PUSH, 600, {
         paths: gatedPaths(raw.stacks),
-        ignore: ['**/bin/**', '**/obj/**'],
+        ignore: ['**/bin/**', '**/obj/**', '**/node_modules/**', '**/dist/**', '**/coverage/**'],
         ...checks.jscpd,
       }),
       gitleaks: policy(ALL, 300, checks.gitleaks),
       'osv-scanner': policy(PUSH, 600, { config: 'osv-scanner.toml', paths: ['.'], ...checks['osv-scanner'] }),
+      tsc: policy(ALL, 600, checks.tsc),
+      eslint: policy(ALL, 600, checks.eslint),
+      prettier: policy(ALL, 300, checks.prettier),
+      vitest: policy(ALL, 1800, checks.vitest),
+      // Advisory until the TypeScript CRAP proof of concept passes (spec: TypeScript recipe).
+      'ts-crap': policy(PUSH, 60, { required: false, limit: 10, ...checks['ts-crap'] }),
+      'stryker-net': policy(PUSH, 7200, checks['stryker-net']),
+      'stryker-js': policy(PUSH, 7200, checks['stryker-js']),
+      codescene: policy(ALL, 600, { target: 10, ...checks.codescene }),
+      semgrep: policy(PUSH, 900, { configs: ['p/typescript', 'p/react', 'p/javascript'], ...checks.semgrep }),
     },
     tools: raw.tools ?? {},
   };
@@ -92,10 +116,10 @@ function withDefaults(raw) {
 
 /**
  * Paths covered by a stack with a recipe (Python has none).
- * @param {{ dotnet?: { paths: string[] } }} stacks
+ * @param {{ dotnet?: { paths: string[] }, typescript?: { paths: string[] } }} stacks
  */
 export function gatedPaths(stacks) {
-  return [...(stacks.dotnet?.paths ?? [])];
+  return [...(stacks.dotnet?.paths ?? []), ...(stacks.typescript?.paths ?? [])];
 }
 
 /** @param {unknown} value @returns {string} */

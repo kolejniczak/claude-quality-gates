@@ -64,11 +64,24 @@
               "$ref": "#/$defs/paths"
             }
           }
+        },
+        "typescript": {
+          "description": "Node/TypeScript packages: each path is a folder with package.json and a lock file.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "paths"
+          ],
+          "properties": {
+            "paths": {
+              "$ref": "#/$defs/paths"
+            }
+          }
         }
       }
     },
     "criticalPaths": {
-      "description": "Paths where mutation testing applies (phase 2). Default: everything.",
+      "description": "Repo-relative globs where mutation testing applies (** spans folders, * stays inside one). Default: everything.",
       "$ref": "#/$defs/paths"
     },
     "checks": {
@@ -178,6 +191,178 @@
             },
             "paths": {
               "$ref": "#/$defs/paths"
+            }
+          }
+        },
+        "tsc": {
+          "description": "tsc --noEmit in each TypeScript package.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            },
+            "projects": {
+              "description": "tsconfig files to check, relative to each package. Default: tsconfig.json, or the projects it references when it lists no files.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "eslint": {
+          "description": "ESLint over each TypeScript package; any error or warning fails.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            }
+          }
+        },
+        "prettier": {
+          "description": "prettier --check in packages that use Prettier.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            }
+          }
+        },
+        "vitest": {
+          "description": "vitest run with Istanbul coverage in each TypeScript package.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            }
+          }
+        },
+        "ts-crap": {
+          "description": "TypeScript CRAP from typescript-estree and Istanbul. Advisory (required: false) until the proof of concept passes.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            },
+            "limit": {
+              "description": "First failing CRAP score. Default 10.",
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "stryker-net": {
+          "description": "Stryker.NET on the critical-path files in scope; 100% of evaluated mutants.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            }
+          }
+        },
+        "stryker-js": {
+          "description": "StrykerJS (Vitest runner) on the critical-path files in scope; 100% of evaluated mutants.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            }
+          }
+        },
+        "codescene": {
+          "description": "cs delta: Code Health of changed files. SKIP when cs is missing or not logged in.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            },
+            "target": {
+              "description": "Lowest Code Health a changed file may have. Default 10.0.",
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "semgrep": {
+          "description": "Semgrep CE on the changed TypeScript files.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            },
+            "configs": {
+              "description": "Rule sets. Default p/typescript, p/react, p/javascript.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         }

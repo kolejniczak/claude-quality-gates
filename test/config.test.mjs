@@ -27,7 +27,17 @@ describe('loadConfig', () => {
     expect(config.checks['dotnet-tests']).toMatchObject({ required: true, runOn: ['commit', 'push', 'manual'] });
     expect(config.checks.gitleaks.runOn).toEqual(['commit', 'push', 'manual']);
     expect(config.checks['osv-scanner']).toMatchObject({ config: 'osv-scanner.toml', paths: ['.'] });
-    expect(config.checks.jscpd).toMatchObject({ paths: ['connector'], ignore: ['**/bin/**', '**/obj/**'] });
+    expect(config.checks.jscpd).toMatchObject({ paths: ['connector'], ignore: ['**/bin/**', '**/obj/**', '**/node_modules/**', '**/dist/**', '**/coverage/**'] });
+  });
+
+  test('gates TypeScript packages, and TS CRAP is advisory until its proof of concept passes', () => {
+    const { config } = loadConfig(repoWith({ stacks: { typescript: { paths: ['frontend'] } } }));
+    expect(config.stacks.typescript).toEqual({ paths: ['frontend'] });
+    expect(config.checks['ts-crap']).toMatchObject({ required: false, limit: 10, runOn: ['push', 'manual'] });
+    expect(config.checks.codescene).toMatchObject({ required: true, target: 10, runOn: ['commit', 'push', 'manual'] });
+    expect(config.checks.semgrep.configs).toEqual(['p/typescript', 'p/react', 'p/javascript']);
+    expect(config.checks['stryker-js'].runOn).toEqual(['push', 'manual']);
+    expect(config.checks.jscpd.paths).toEqual(['frontend']);
   });
 
   test('keeps what the repo sets over the defaults', () => {
