@@ -10,7 +10,7 @@ const ENTITIES = /** @type {Record<string, string>} */ ({ lt: '<', gt: '>', amp:
 
 /** @param {string} value */
 function decode(value) {
-  return value.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (whole, ref) => {
+  return value.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (/** @type {string} */ whole, /** @type {string} */ ref) => {
     if (ref.startsWith('#x')) return String.fromCodePoint(parseInt(ref.slice(2), 16));
     if (ref.startsWith('#')) return String.fromCodePoint(parseInt(ref.slice(1), 10));
     const named = ENTITIES[ref];
