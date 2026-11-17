@@ -3,6 +3,16 @@
 // Anything else throws, so an unreadable config is an ERROR, not an empty one. Comments inside
 // a table are kept (commentsOf) because the plugin reads a `# package:` note from them.
 
+import { parseJson } from './json.mjs';
+
+/**
+ * A value read from TOML. Arrays nest (one-line arrays of arrays); below the first level their
+ * items are unknown, as a JSDoc type alias cannot recurse through an array.
+ * @typedef {string | number | boolean | TomlDateTime} TomlScalar
+ * @typedef {{ [key: string]: TomlValue }} TomlTable
+ * @typedef {TomlScalar | TomlTable | Array<TomlScalar | TomlTable | unknown[]>} TomlValue
+ */
+
 export class TomlDateTime {
   /** @param {string} text */
   constructor(text) {
@@ -16,14 +26,14 @@ export class TomlDateTime {
 
 /**
  * @param {string} text
- * @returns {{ data: Record<string, any>, commentsOf: WeakMap<object, string[]> }}
+ * @returns {{ data: TomlTable, commentsOf: WeakMap<object, string[]> }}
  */
 export function parseToml(text) {
-  /** @type {Record<string, any>} */
+  /** @type {TomlTable} */
   const data = {};
   /** @type {WeakMap<object, string[]>} */
   const commentsOf = new WeakMap();
-  /** @type {Record<string, any>} */
+  /** @type {TomlTable} */
   let table = data;
   commentsOf.set(data, []);
   text.split(/\r?\n/).forEach((raw, index) => {
@@ -39,9 +49,10 @@ export function parseToml(text) {
       const parent = descend(data, keys.slice(0, -1), lineNo);
       const last = /** @type {string} */ (keys.at(-1));
       if (parent[last] === undefined) parent[last] = [];
-      if (!Array.isArray(parent[last])) throw new Error(`line ${lineNo}: ${last} is not an array of tables`);
+      const tables = parent[last];
+      if (!Array.isArray(tables)) throw new Error(`line ${lineNo}: ${last} is not an array of tables`);
       table = {};
-      parent[last].push(table);
+      tables.push(table);
       commentsOf.set(table, []);
       return;
     }
@@ -110,18 +121,21 @@ function splitKey(key, lineNo) {
 }
 
 /**
- * @param {Record<string, any>} from
+ * @param {TomlTable} from
  * @param {string[]} keys
  * @param {number} lineNo
+ * @returns {TomlTable}
  */
 function descend(from, keys, lineNo) {
   let node = from;
   for (const k of keys) {
     if (node[k] === undefined) node[k] = {};
-    node = Array.isArray(node[k]) ? node[k].at(-1) : node[k];
-    if (typeof node !== 'object' || node === null || node instanceof TomlDateTime) {
+    const child = node[k];
+    const next = Array.isArray(child) ? child.at(-1) : child;
+    if (typeof next !== 'object' || next instanceof TomlDateTime || Array.isArray(next)) {
       throw new Error(`line ${lineNo}: ${k} is not a table`);
     }
+    node = next;
   }
   return node;
 }
@@ -131,12 +145,13 @@ const DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]
 /**
  * @param {string} text
  * @param {number} lineNo
- * @returns {any}
+ * @returns {TomlValue}
  */
 function parseValue(text, lineNo) {
   if (text.startsWith('"')) {
     if (!/^"(?:[^"\\]|\\.)*"$/.test(text)) throw new Error(`line ${lineNo}: bad string ${text}`);
-    return JSON.parse(text);
+    // The pattern admits only a quoted string, so JSON reads it as one (or throws on a bad escape).
+    return /** @type {string} */ (parseJson(text));
   }
   if (text.startsWith("'")) {
     if (!/^'[^']*'$/.test(text)) throw new Error(`line ${lineNo}: bad literal string ${text}`);
