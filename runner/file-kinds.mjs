@@ -1,0 +1,38 @@
+// What a file in a stack is: source, test, dependency, config or other. Mutation uses it to pick
+// files and to decide when to widen; TS CRAP uses the TypeScript source and test rules.
+
+/** @typedef {'dotnet' | 'typescript'} Stack */
+/** @typedef {'test' | 'dependency' | 'config' | 'source' | 'other'} FileKind */
+
+const RULES = {
+  dotnet: {
+    test: [/(^|\/)[^/]*\.Tests?\//i, /(^|\/)tests?\//i],
+    dependency: [/\.(cs|fs|vb)proj$/i, /(^|\/)Directory\.Packages\.props$/i, /(^|\/)packages\.lock\.json$/i, /(^|\/)global\.json$/i, /(^|\/)dotnet-tools\.json$/i, /(^|\/)nuget\.config$/i],
+    config: [/(^|\/)\.editorconfig$/, /(^|\/)stryker-config[^/]*\.json$/i, /\.slnx?$/i, /\.(props|targets)$/i, /\.runsettings$/i],
+    source: [/\.cs$/i],
+    notSource: [/(^|\/)(bin|obj)\//i, /\.g\.cs$/i, /\.g\.i\.cs$/i, /\.Designer\.cs$/i, /\.generated\.cs$/i],
+  },
+  typescript: {
+    test: [/\.(test|spec)\.[cm]?[jt]sx?$/, /(^|\/)(test|tests|__tests__|__mocks__)\//, /(^|\/)setupTests\.[cm]?[jt]sx?$/],
+    dependency: [/(^|\/)package\.json$/, /(^|\/)package-lock\.json$/, /(^|\/)\.npmrc$/],
+    config: [/(^|\/)tsconfig[^/]*\.json$/, /(^|\/)[^/]*\.config\.[cm]?[jt]s$/, /(^|\/)\.babelrc$/],
+    source: [/\.[cm]?[jt]sx?$/],
+    notSource: [/\.d\.[cm]?ts$/, /(^|\/)(node_modules|dist|coverage)\//],
+  },
+};
+
+/**
+ * @param {Stack} stack
+ * @param {string} file repo-relative, forward slashes
+ * @returns {FileKind}
+ */
+export function fileKind(stack, file) {
+  const r = RULES[stack];
+  const any = (/** @type {RegExp[]} */ res) => res.some((re) => re.test(file));
+  if (any(r.notSource) && !any(r.dependency) && !any(r.config)) return 'other';
+  if (any(r.test)) return 'test';
+  if (any(r.dependency)) return 'dependency';
+  if (any(r.config)) return 'config';
+  if (any(r.source)) return 'source';
+  return 'other';
+}

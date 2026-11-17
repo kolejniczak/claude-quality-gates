@@ -2,15 +2,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { fileKind } from '../file-kinds.mjs';
 import { lockedPackage } from '../node-tools.mjs';
 import { displayScore, relativeTo } from './crap.mjs';
 import { scoreTsCrap } from './ts-crap.mjs';
 import { tsPackages } from './ts-packages.mjs';
 
 const PARSER = '@typescript-eslint/typescript-estree';
-const SOURCE = /\.(?:[cm]?[jt]sx?)$/;
-// Files Vitest leaves out of coverage by default: tests, declarations, configs and test helpers.
-const NOT_COVERED = [/\.d\.[cm]?ts$/, /\.(test|spec)\.[cm]?[jt]sx?$/, /(^|\/)[^/]*\.config\.[cm]?[jt]s$/, /(^|\/)(test|tests|__tests__|__mocks__)\//];
 
 /** @type {import('../run.mjs').Check} */
 export const tsCrapCheck = {
@@ -39,7 +37,8 @@ export const tsCrapCheck = {
     const findings = [];
     const synthetic = [];
     for (const [i, pkg] of packages.entries()) {
-      const changed = pkg.changed.filter((f) => SOURCE.test(f) && !NOT_COVERED.some((re) => re.test(f)));
+      // Tests, configs and declarations are not in Vitest's coverage; only source files are scored.
+      const changed = pkg.changed.filter((f) => fileKind('typescript', f) === 'source');
       if (changed.length === 0) continue;
       const coverageFile = coverageOf.get(pkg.path);
       if (!coverageFile) return { status: 'ERROR', toolVersion, error: `vitest produced no coverage for ${pkg.path}` };
