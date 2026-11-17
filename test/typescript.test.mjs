@@ -60,6 +60,14 @@ describe('tsc', () => {
     expect(repo.calls('tsc').filter((c) => c.includes('--noEmit')).map((c) => c.at(-1))).toEqual(['tsconfig.app.json', 'tsconfig.node.json']);
   });
 
+  test('a solution tsconfig with a reference that has no path is ERROR naming it', async () => {
+    const repo = tsRepo({ tsc: tscFake('process.exit(0);') }, {
+      before: (r) => r.write('web/tsconfig.json', '{ "files": [], "references": [{ "prepend": true }] }\n'),
+    });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: 'web: tsconfig.json has a reference without a path: {"prepend":true}' });
+  });
+
   test('a project without strict: true FAILs, as the recipe requires strict', async () => {
     const repo = tsRepo({ tsc: tscFake('process.exit(0);', false) });
     const { result } = await repo.gate(only('tsc'));

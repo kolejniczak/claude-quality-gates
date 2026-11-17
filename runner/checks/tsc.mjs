@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
+import { isObject, parseJson } from '../json.mjs';
 import { forChangedPackages, inRepo, packageTool } from './ts-packages.mjs';
 
 /** @type {import('../run.mjs').Check} */
@@ -26,11 +27,11 @@ export const tsc = {
           const shown = await ctx.exec(tool.command, ['--showConfig', '-p', project], { cwd: pkg.dir });
           let resolved;
           try {
-            resolved = JSON.parse(shown.stdout);
+            resolved = parseJson(shown.stdout);
           } catch {
             return { status: 'ERROR', error: `${pkg.path}/${project}: tsc --showConfig exited ${shown.exitCode}: ${tail(shown.stdout + shown.stderr)}` };
           }
-          if (resolved?.compilerOptions?.strict !== true) {
+          if (!(isObject(resolved) && isObject(resolved.compilerOptions) && resolved.compilerOptions.strict === true)) {
             findings.push({ file: inRepo(pkg, project), message: 'strict is not enabled (the recipe requires strict: true)' });
           }
           const run = await ctx.exec(tool.command, ['--noEmit', '--pretty', 'false', '-p', project], { cwd: pkg.dir });
@@ -64,14 +65,29 @@ export function defaultProjects(pkgDir) {
   const root = join(pkgDir, 'tsconfig.json');
   if (!existsSync(root)) throw new Error('no tsconfig.json; set checks.tsc.projects');
   const config = parseJsonc(readFileSync(root, 'utf8'));
+  if (!isObject(config)) throw new Error('tsconfig.json is not a JSON object');
   const solution = Array.isArray(config.files) && config.files.length === 0 && !config.include;
   if (!solution) return ['tsconfig.json'];
-  const refs = (config.references ?? []).map((/** @type {{ path: string }} */ r) => {
-    const p = join(pkgDir, r.path);
-    return existsSync(p) && statSync(p).isDirectory() ? `${r.path.replace(/\/$/, '')}/tsconfig.json` : r.path;
+  const refs = referencePaths(config.references).map((path) => {
+    const p = join(pkgDir, path);
+    return existsSync(p) && statSync(p).isDirectory() ? `${path.replace(/\/$/, '')}/tsconfig.json` : path;
   });
   if (refs.length === 0) throw new Error('tsconfig.json lists no files and references no projects, so tsc would check nothing');
-  return refs.map((/** @type {string} */ r) => r.replace(/^\.\//, ''));
+  return refs.map((r) => r.replace(/^\.\//, ''));
+}
+
+/**
+ * The paths of tsconfig `references`, checked: a list of `{ path: string }`.
+ * @param {unknown} references
+ * @returns {string[]}
+ */
+function referencePaths(references) {
+  if (references === undefined || references === null) return [];
+  if (!Array.isArray(references)) throw new Error('tsconfig.json references is not a list');
+  return references.map((r) => {
+    if (!isObject(r) || typeof r.path !== 'string') throw new Error(`tsconfig.json has a reference without a path: ${JSON.stringify(r)}`);
+    return r.path;
+  });
 }
 
 /**
@@ -93,7 +109,11 @@ function parseDiagnostics(output) {
   return out;
 }
 
-/** JSON with comments and trailing commas, as tsconfig allows. @param {string} text */
+/**
+ * JSON with comments and trailing commas, as tsconfig allows.
+ * @param {string} text
+ * @returns {unknown}
+ */
 export function parseJsonc(text) {
   let out = '';
   for (let i = 0; i < text.length; i++) {
@@ -111,5 +131,5 @@ export function parseJsonc(text) {
       i++;
     } else out += c;
   }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
+  return parseJson(out.replace(/,(\s*[}\]])/g, '$1'));
 }
