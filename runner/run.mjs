@@ -20,6 +20,7 @@ import { vitest } from './checks/vitest.mjs';
 import { tsCrapCheck } from './checks/ts-crap-check.mjs';
 import { strykerNet } from './checks/stryker-net.mjs';
 import { strykerJs } from './checks/stryker-js.mjs';
+import { codescene } from './checks/codescene.mjs';
 import { fileKind } from './file-kinds.mjs';
 import { globMatch } from './glob.mjs';
 import { trackedFiles } from './mutation/common.mjs';
@@ -42,7 +43,7 @@ import { trackedFiles } from './mutation/common.mjs';
  *   scope: import('./scope.mjs').Scope, outDir: string, policy: import('./config.mjs').Policy,
  *   results: Map<string, CheckResult>,
  *   tool: (name: keyof typeof PINNED, fallback?: string[]) => Promise<{ command: string[], version: string }>,
- *   exec: (command: string[], args: string[], options?: { cwd?: string }) => Promise<import('./exec.mjs').ToolRun>,
+ *   exec: (command: string[], args: string[], options?: { cwd?: string, env?: NodeJS.ProcessEnv }) => Promise<import('./exec.mjs').ToolRun>,
  *   rel: (path: string) => string,
  *   now: () => Date,
  *   mutateTarget: import('./mutation/plan.mjs').MutateTarget,
@@ -59,7 +60,7 @@ export class TimeoutError extends Error {}
 
 /** In run order: each CRAP check reads the coverage its test check produced; mutation runs last. */
 export const CHECKS = /** @type {Check[]} */ ([
-  dotnetTests, crapCheck, tsc, eslint, prettier, vitest, tsCrapCheck, jscpd, gitleaks, osvScanner, strykerNet, strykerJs,
+  dotnetTests, crapCheck, tsc, eslint, prettier, vitest, tsCrapCheck, jscpd, gitleaks, codescene, osvScanner, strykerNet, strykerJs,
 ]);
 
 /** The checks the mutate entry point runs. */
@@ -176,6 +177,7 @@ export async function runGates(input) {
       exec: async (command, args, options = {}) => {
         const run = await runTool(command, args, {
           cwd: options.cwd ?? input.repoRoot,
+          env: options.env,
           timeoutMs: policy.timeoutSeconds * 1000,
         });
         writeFileSync(join(outDir, 'command.log'), `${run.commandLine}\nexit ${run.exitCode}\n--- stdout\n${run.stdout}\n--- stderr\n${run.stderr}\n`, { flag: 'a' });
