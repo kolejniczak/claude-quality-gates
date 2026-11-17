@@ -251,6 +251,34 @@ process.exit(1);`,
     });
   });
 
+  test('zero mutants over fewer files than planned is ERROR: the selection missed some', async () => {
+    const repo = jsRepo({
+      stryker: `if (args.includes('--version')) { console.log('10.1.1'); process.exit(0); }
+console.log('INFO Instrumenter Instrumented 1 source file(s) with 0 mutant(s)');
+process.exit(1);`,
+    });
+    repo.write('web/src/other.ts', 'export const two = 2;\n');
+    repo.commitAll('second file');
+    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
+      status: 'ERROR',
+      error: expect.stringMatching(/StrykerJS instrumented 1 of 2 planned files/),
+    });
+  });
+
+  test('the zero-mutant SKIP still audits suppressions', async () => {
+    const repo = jsRepo({
+      stryker: `if (args.includes('--version')) { console.log('10.1.1'); process.exit(0); }
+console.log('INFO Instrumenter Instrumented 1 source file(s) with 0 mutant(s)');
+process.exit(1);`,
+    });
+    repo.write('web/src/app.ts', '// Stryker disable next-line all: lazy\nexport type T = string;\n');
+    repo.commitAll('blanket');
+    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
+      status: 'FAIL',
+      findings: [{ file: 'web/src/app.ts', line: 1, message: expect.stringMatching(/disables all mutators/) }],
+    });
+  });
+
   test('exit 1 with a survivor FAILs; exit 1 without one is ERROR', async () => {
     const survived = jsRepo({ stryker: strykerJs({ mutants: [mutant('Survived', 1, 'ArrowFunction')], exit: 1 }) });
     expect((await survived.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({ status: 'FAIL', findings: [{ file: 'web/src/app.ts', line: 1 }] });

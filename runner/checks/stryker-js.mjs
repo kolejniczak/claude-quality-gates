@@ -115,7 +115,19 @@ async function runPackage(ctx, pkg, command, plan) {
     const instrumented = /Instrumented (\d+) source file\(s\) with 0 mutant\(s\)/.exec(run.stdout + run.stderr);
     if (instrumented) {
       const n = plan.files.length;
-      return { status: 'SKIP', skipReason: `${n} file${n === 1 ? '' : 's'} in scope, but StrykerJS instrumented 0 mutants (0 evaluated)`, details: { package: pkg.path, files: plan.files } };
+      if (Number(instrumented[1]) !== n) {
+        return { status: 'ERROR', error: `${pkg.path}: StrykerJS instrumented ${instrumented[1]} of ${n} planned files: the mutate selection missed some` };
+      }
+      const audit = auditFiles(ctx, 'typescript', plan.files);
+      const details = {
+        package: pkg.path,
+        files: plan.files,
+        newSuppressions: audit.suppressions.filter((s) => s.isNew).map((s) => `${s.file}:${s.line} ${s.mutators.join(',')}: ${s.reason}`),
+      };
+      if (audit.problems.length > 0) {
+        return { status: 'FAIL', findings: audit.problems.map((p) => ({ file: p.file, line: p.line, message: p.message })), details };
+      }
+      return { status: 'SKIP', skipReason: `${n} file${n === 1 ? '' : 's'} in scope, but StrykerJS instrumented 0 mutants (0 evaluated)`, details };
     }
     return { ...base, status: 'ERROR', error: `${pkg.path}: StrykerJS report cannot be read (exit ${run.exitCode}): ${e instanceof Error ? e.message : e}. ${tail(run.stdout + run.stderr)}` };
   }
