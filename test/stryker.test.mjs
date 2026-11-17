@@ -238,6 +238,19 @@ describe('stryker-js', () => {
     });
   });
 
+  test('zero mutants is SKIP even though StrykerJS then fails its dry run without a report', async () => {
+    const repo = jsRepo({
+      stryker: `if (args.includes('--version')) { console.log('10.1.1'); process.exit(0); }
+console.log('16:03:20 (48280) INFO Instrumenter Instrumented 1 source file(s) with 0 mutant(s)');
+console.error('ERROR Stryker No tests were executed. Stryker will exit prematurely. Please check your configuration.');
+process.exit(1);`,
+    });
+    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
+      status: 'SKIP',
+      skipReason: '1 file in scope, but StrykerJS instrumented 0 mutants (0 evaluated)',
+    });
+  });
+
   test('exit 1 with a survivor FAILs; exit 1 without one is ERROR', async () => {
     const survived = jsRepo({ stryker: strykerJs({ mutants: [mutant('Survived', 1, 'ArrowFunction')], exit: 1 }) });
     expect((await survived.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({ status: 'FAIL', findings: [{ file: 'web/src/app.ts', line: 1 }] });

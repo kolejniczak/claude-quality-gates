@@ -110,6 +110,13 @@ async function runPackage(ctx, pkg, command, plan) {
   try {
     report = JSON.parse(readFileSync(reportFile, 'utf8'));
   } catch (e) {
+    // With nothing to mutate, StrykerJS still starts its dry run, finds no related test and stops
+    // without a report. Its instrumenter has already said there are no mutants: the spec's SKIP.
+    const instrumented = /Instrumented (\d+) source file\(s\) with 0 mutant\(s\)/.exec(run.stdout + run.stderr);
+    if (instrumented) {
+      const n = plan.files.length;
+      return { status: 'SKIP', skipReason: `${n} file${n === 1 ? '' : 's'} in scope, but StrykerJS instrumented 0 mutants (0 evaluated)`, details: { package: pkg.path, files: plan.files } };
+    }
     return { ...base, status: 'ERROR', error: `${pkg.path}: StrykerJS report cannot be read (exit ${run.exitCode}): ${e instanceof Error ? e.message : e}. ${tail(run.stdout + run.stderr)}` };
   }
   const outcome = evaluateMutation({
