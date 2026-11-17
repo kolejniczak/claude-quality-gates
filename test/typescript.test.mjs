@@ -105,8 +105,14 @@ describe('tsc', () => {
 });
 
 /** @param {object[]} report @param {number} code */
-const eslintTool = (report, code) =>
-  fake('v9.17.0', `fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}.replaceAll('{PKG}', process.cwd().replaceAll(path.sep, '/'))); process.exit(${code});`);
+const RECIPE_RULES = { '@typescript-eslint/no-floating-promises': ['error'], 'react-hooks/rules-of-hooks': ['error'] };
+/** @param {object[]} report @param {number} code @param {Record<string, unknown>} [rules] what --print-config shows */
+const eslintTool = (report, code, rules = RECIPE_RULES) =>
+  fake(
+    'v9.17.0',
+    `if (args.includes('--print-config')) { console.log(JSON.stringify({ rules: ${JSON.stringify(rules)} })); process.exit(0); }
+fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}.replaceAll('{PKG}', process.cwd().replaceAll(path.sep, '/'))); process.exit(${code});`,
+  );
 
 const lintResult = (/** @type {object[]} */ messages) => ({
   filePath: '{PKG}/src/app.ts',
@@ -134,6 +140,21 @@ describe('eslint', () => {
       ],
     });
     expect(repo.calls('eslint').at(-1)).toEqual(expect.arrayContaining(['.', '--format', 'json', '--output-file']));
+  });
+
+  test('a config without recommendedTypeChecked FAILs, and so does a React package without react-hooks', async () => {
+    const plain = tsRepo({ eslint: eslintTool([lintResult([])], 0, { 'no-unused-vars': 'error', '@typescript-eslint/no-floating-promises': 'off' }) });
+    expect((await plain.gate(only('eslint'))).result('eslint')).toMatchObject({
+      status: 'FAIL',
+      findings: [{ file: 'web/package.json', message: expect.stringMatching(/recommendedTypeChecked.*no-floating-promises is off/) }],
+    });
+    expect(plain.calls('eslint')).toContainEqual(['--print-config', 'src/app.ts']);
+
+    const react = tsRepo({ eslint: eslintTool([lintResult([])], 0, { '@typescript-eslint/no-floating-promises': [2] }) }, { locked: { ...LOCKED, react: '18.3.1' } });
+    expect((await react.gate(only('eslint'))).result('eslint')).toMatchObject({
+      status: 'FAIL',
+      findings: [{ file: 'web/package.json', message: expect.stringMatching(/react-hooks recommended.*rules-of-hooks is off/) }],
+    });
   });
 
   test('passes when every linted file is clean', async () => {
