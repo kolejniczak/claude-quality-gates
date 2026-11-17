@@ -399,6 +399,13 @@ ignore = true
     expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/found no packages.*lock files/) });
   });
 
+  test('a report with a malformed package is ERROR, not a finding about "undefined"', async () => {
+    const report = { results: [{ source: { path: 'packages.lock.json' }, packages: [{ package: { name: 'P' }, vulnerabilities: [{ summary: 'no id' }] }] }] };
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool(report, 1) } });
+    const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
+    expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report cannot be read: a result with a malformed/) });
+  });
+
   test('a config it cannot read is ERROR', async () => {
     const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
     repo.write('osv-scanner.toml', '[[IgnoredVulns]\nid = \n');

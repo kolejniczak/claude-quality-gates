@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TomlDateTime, parseToml } from '../toml.mjs';
 import { tail, errorMessage } from '../exec.mjs';
+import { isObject, parseJson } from '../json.mjs';
 
 const VULNS_FOUND = 1;
 const NO_PACKAGES = 128;
@@ -78,21 +79,63 @@ export const osvScanner = {
 };
 
 /**
+ * The part of OSV-Scanner's JSON report the check reads.
+ * @typedef {{ name?: string, version?: string, ecosystem?: string }} OsvPackageInfo
+ * @typedef {{ package?: OsvPackageInfo, groups?: { ids?: string[] }[], vulnerabilities?: { id: string }[] }} OsvPackage
+ * @typedef {{ source?: { path?: string }, packages?: OsvPackage[] }} OsvResult
+ * @typedef {{ results: OsvResult[] }} OsvReport
+ */
+
+/** @param {unknown} v */
+const optionalString = (v) => v === undefined || typeof v === 'string';
+/** @param {unknown} v */
+const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+/** An optional list whose every item passes the test. @param {unknown} v @param {(item: unknown) => boolean} test */
+const optionalList = (v, test) => v === undefined || (Array.isArray(v) && v.every(test));
+
+/** @param {unknown} info */
+const isPackageInfo = (info) => isObject(info) && optionalString(info.name) && optionalString(info.version) && optionalString(info.ecosystem);
+
+/** @param {unknown} p */
+const isPackage = (p) =>
+  isObject(p) &&
+  (p.package === undefined || isPackageInfo(p.package)) &&
+  optionalList(p.groups, (g) => isObject(g) && (g.ids === undefined || isStringArray(g.ids))) &&
+  optionalList(p.vulnerabilities, (v) => isObject(v) && typeof v.id === 'string');
+
+/** @param {unknown} r */
+const isResult = (r) =>
+  isObject(r) && (r.source === undefined || (isObject(r.source) && optionalString(r.source.path))) && optionalList(r.packages, isPackage);
+
+/**
+ * OSV-Scanner's report, checked: the results list and, in each result, the source path, the
+ * packages' name/version/ecosystem, group ids and vulnerability ids.
+ * @param {string} text
+ * @returns {OsvReport}
+ */
+function readReport(text) {
+  const raw = parseJson(text);
+  if (!isObject(raw) || !Array.isArray(raw.results)) throw new Error('no results array');
+  for (const r of raw.results) {
+    if (!isResult(r)) throw new Error(`a result with a malformed source, package, group or vulnerability: ${JSON.stringify(r).slice(0, 200)}`);
+  }
+  return /** @type {OsvReport} */ (raw);
+}
+
+/**
  * @param {string} text
  * @param {string} configName
  * @returns {import('../run.mjs').Finding[]}
  */
 function readVulnerabilities(text, configName) {
-  const report = JSON.parse(text);
-  if (!report || !Array.isArray(report.results)) throw new Error('no results array');
+  const report = readReport(text);
   /** @type {import('../run.mjs').Finding[]} */
   const findings = [];
   for (const result of report.results) {
     for (const p of result.packages ?? []) {
       const pkg = p.package ?? {};
-      const ids = (p.groups ?? []).length
-        ? p.groups.map((/** @type {any} */ g) => (g.ids ?? []).join('/'))
-        : (p.vulnerabilities ?? []).map((/** @type {any} */ v) => v.id);
+      const groups = p.groups ?? [];
+      const ids = groups.length ? groups.map((g) => (g.ids ?? []).join('/')) : (p.vulnerabilities ?? []).map((v) => v.id);
       if (ids.length === 0) continue;
       findings.push({
         file: result.source?.path,
@@ -116,7 +159,9 @@ function readVulnerabilities(text, configName) {
  * @param {Date} today
  */
 export function auditExceptions(text, file, today) {
-  const { data, commentsOf } = parseToml(text);
+  const parsed = parseToml(text);
+  const data = /** @type {Record<string, unknown>} */ (parsed.data);
+  const { commentsOf } = parsed;
   /** @type {import('../run.mjs').Finding[]} */
   const problems = [];
   /** @type {Exception[]} */
@@ -125,7 +170,7 @@ export function auditExceptions(text, file, today) {
 
   /**
    * @param {'IgnoredVulns' | 'PackageOverrides'} kind
-   * @param {Record<string, any>} entry
+   * @param {Record<string, unknown>} entry
    * @param {string} id
    * @param {string} pkg
    */
@@ -158,7 +203,7 @@ export function auditExceptions(text, file, today) {
     check('IgnoredVulns', entry, typeof entry.id === 'string' ? entry.id : '', note ?? '');
   }
   for (const entry of asArray(data.PackageOverrides)) {
-    const ignores = entry.ignore === true || entry.vulnerability?.ignore === true;
+    const ignores = entry.ignore === true || (isObject(entry.vulnerability) && entry.vulnerability.ignore === true);
     if (!ignores) continue;
     const name = typeof entry.name === 'string' ? entry.name : '(no name)';
     // An exception names one advisory; a package-wide ignore would hide every future one.
@@ -167,5 +212,5 @@ export function auditExceptions(text, file, today) {
   return { problems, exceptions };
 }
 
-/** @param {unknown} v @returns {Record<string, any>[]} */
-const asArray = (v) => (Array.isArray(v) ? v : []);
+/** The tables of a TOML array of tables. @param {unknown} v @returns {Record<string, unknown>[]} */
+const asArray = (v) => (Array.isArray(v) ? v.filter(isObject) : []);
