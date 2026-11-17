@@ -21,7 +21,7 @@ const badFiles = new Set(parseErrors.map((/** @type {any} */ e) => String(e.path
 for (const e of parseErrors) {
   for (const s of Array.isArray(e.type) ? (e.type[1] ?? []) : []) if (s?.path) badFiles.add(String(s.path).replaceAll('\\', '/'));
 }
-const clean = scanned.length - [...badFiles].filter((f) => scanned.some((s) => s.replaceAll('\\', '/') === f)).length;
+const clean = scanned.length - [...badFiles].filter((f) => scanned.some((/** @type {string} */ s) => s.replaceAll('\\', '/') === f)).length;
 console.log(`semgrep ${report.version}: ${scanned.length} C# files scanned, ${clean} parsed without errors (${scanned.length ? ((100 * clean) / scanned.length).toFixed(1) : '0'}%)`);
 console.log(`errors by type: ${JSON.stringify(Object.fromEntries(Object.entries(Object.groupBy(report.errors, (/** @type {any} */ e) => String(kind(e)))).map(([k, v]) => [k, v?.length])))}`);
 console.log(`findings: ${report.results.length}`);
