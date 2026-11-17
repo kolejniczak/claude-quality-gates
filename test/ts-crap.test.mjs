@@ -5,11 +5,14 @@ import { scoreTsCrap } from '../runner/checks/ts-crap.mjs';
 
 const dir = new URL('./fixtures/ts-crap/', import.meta.url);
 const source = readFileSync(new URL('src/fixture.tsx', dir), 'utf8');
-/** Real Istanbul output from Vitest (tools/ts-crap-fixture.mjs regenerates it). */
-const coverage = () => structuredClone(JSON.parse(readFileSync(new URL('coverage-final.json', dir), 'utf8'))['src/fixture.tsx']);
-
-/** @param {Partial<Parameters<typeof scoreTsCrap>[0]>} [o] */
-const score = (o = {}) => scoreTsCrap({ file: 'web/src/fixture.tsx', source, coverage: coverage(), parse, changes: 'all', limit: 10, ...o });
+/**
+ * Real Istanbul output from Vitest for the same source, from both of Vite's transforms. They differ
+ * in where an arrow function's declaration sits and in class fields (esbuild moves them into a
+ * synthetic constructor; oxc keeps them), so every hand-calculated number is checked on each.
+ * - esbuild: Vitest 3.2.7 (Vite 7), as cebularz2's Vitest 2 uses.
+ * - oxc: Vitest 5.1 (Vite 8); tools/ts-crap-fixture.mjs regenerates it with this repo's Vitest.
+ */
+const FIXTURES = /** @type {const} */ (['esbuild', 'oxc']);
 
 // Hand-calculated from the fixture and what fixture.spec.ts calls. CRAP = c² × (1 − cov)³ + c.
 //  h          c=1 (arrow)                              body not run: 0/1      2
@@ -35,6 +38,13 @@ const EXPECTED = [
   { name: 'first', line: 36, complexity: 2, statements: 1, covered: 1, crap: 2 },
 ];
 
+describe.each(FIXTURES)('%s coverage', (transform) => {
+  const coverage = () => structuredClone(JSON.parse(readFileSync(new URL(`coverage-final.${transform}.json`, dir), 'utf8'))['src/fixture.tsx']);
+  /** @param {Partial<Parameters<typeof scoreTsCrap>[0]>} [o] */
+  const score = (o = {}) => scoreTsCrap({ file: 'web/src/fixture.tsx', source, coverage: coverage(), parse, changes: 'all', limit: 10, ...o });
+  /** The id of the Istanbul function declared on a line. @param {any} cov @param {number} line */
+  const fnAt = (cov, line) => Object.keys(cov.fnMap).find((id) => cov.fnMap[id].decl.start.line === line);
+
 describe('scoreTsCrap on real Istanbul output', () => {
   test('scores every function to the hand-calculated values', () => {
     const result = score();
@@ -53,7 +63,7 @@ describe('scoreTsCrap on real Istanbul output', () => {
 
   test('a function with no statements takes its coverage from the call count', () => {
     const cov = coverage();
-    cov.f['9'] = 0;
+    cov.f[/** @type {string} */ (fnAt(cov, 34))] = 0;
     expect(score({ coverage: cov }).functions.find((f) => f.name === 'noop')).toMatchObject({ coverage: 0, crap: 2 });
   });
 
@@ -63,8 +73,9 @@ describe('scoreTsCrap on real Istanbul output', () => {
     expect(result.functions.filter((f) => f.changed).map((f) => f.name)).toEqual(['Badge', 'outer', 'keep (in outer)']);
   });
 
-  test('names the synthetic constructor that holds class field initializers, and does not score it', () => {
-    expect(score().synthetic).toEqual([{ line: 10, reason: 'class field initializers (no constructor in the source)' }]);
+  test('names the synthetic constructor esbuild writes for class field initializers, and does not score it', () => {
+    const expected = transform === 'esbuild' ? [{ line: 10, reason: 'class field initializers (no constructor in the source)' }] : [];
+    expect(score().synthetic).toEqual(expected);
   });
 });
 
@@ -129,4 +140,5 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
   test('source that does not parse', () => {
     expect(score({ source: 'export function (' })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cannot be parsed/) });
   });
+});
 });

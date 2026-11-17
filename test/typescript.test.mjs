@@ -290,7 +290,7 @@ describe('vitest', () => {
 describe('ts-crap', () => {
   const estree = JSON.parse(readFileSync(new URL('../node_modules/@typescript-eslint/typescript-estree/package.json', import.meta.url), 'utf8')).version;
   const fixtureSource = readFileSync(new URL('./fixtures/ts-crap/src/fixture.tsx', import.meta.url), 'utf8');
-  const fixtureCoverage = readFileSync(new URL('./fixtures/ts-crap/coverage-final.json', import.meta.url), 'utf8');
+  const fixtureCoverage = readFileSync(new URL('./fixtures/ts-crap/coverage-final.esbuild.json', import.meta.url), 'utf8');
 
   /** A vitest fake whose coverage is the fixture's real Istanbul output, placed at web/src/fixture.tsx. */
   const coveringVitest = fake(

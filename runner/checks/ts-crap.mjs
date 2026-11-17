@@ -49,7 +49,7 @@ import { isObject } from '../json.mjs';
  *   findings: { file: string, line: number, function: string, crap: number, message: string }[],
  *   synthetic: { line: number, reason: string }[],
  * }} TsCrapResult
- * @typedef {{ node: Fn, owner: Fn | Member, name: string, start: Pos, end: Pos, ownerStart: Pos, ownerEnd: Pos, complexity: number, fns: string[], statements: string[] }} Unit
+ * @typedef {{ node: Fn, owner: Fn | Member | import('@typescript-eslint/types').TSESTree.VariableDeclarator, name: string, start: Pos, end: Pos, ownerStart: Pos, ownerEnd: Pos, complexity: number, fns: string[], statements: string[] }} Unit
  */
 
 const FUNCTION = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
@@ -92,7 +92,10 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
     if (isClass(node)) classes.push(node);
     if (!isFunction(node) || !node.body) return;
     const parent = parents.at(-1);
-    const owner = parent && isMember(parent) && parent.value === node ? parent : node;
+    // Istanbul records a function's declaration at its owner: the key of a method or class
+    // property, and, for `const f = () => …` under Vite 8's oxc transform, the variable's name.
+    const owner =
+      parent && ((isMember(parent) && parent.value === node) || (is(parent, 'VariableDeclarator') && parent.init === node)) ? parent : node;
     const enclosing = [...parents].reverse().find((p) => isFunction(p) && p.body);
     const outerUnit = enclosing && units.find((u) => u.node === enclosing);
     const own = nameOf(node, owner, parents, source);
@@ -258,7 +261,7 @@ function decisions(fn) {
   return n;
 }
 
-/** @param {Fn} fn @param {Fn | Member} owner @param {Node[]} parents @param {string} source */
+/** @param {Fn} fn @param {Unit['owner']} owner @param {Node[]} parents @param {string} source */
 function nameOf(fn, owner, parents, source) {
   const key = (/** @type {Node} */ k) => (is(k, 'Identifier') ? k.name : is(k, 'PrivateIdentifier') ? `#${k.name}` : source.slice(k.range[0], k.range[1]));
   if (is(owner, 'MethodDefinition') || is(owner, 'PropertyDefinition')) {

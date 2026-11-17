@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Regenerates test/fixtures/ts-crap/coverage-final.json: real Istanbul output from Vitest for
+// Regenerates test/fixtures/ts-crap/coverage-final.oxc.json: real Istanbul output from this repo's
+// Vitest (5.x, Vite 8 with the oxc transform) for
 // the TS CRAP fixture, with absolute paths made relative to the fixture folder. The expected
 // scores in test/ts-crap.test.mjs are hand-calculated, not derived from this file.
 //
@@ -43,5 +44,5 @@ const relativeCoverage = Object.fromEntries(
     return [path, { ...file, path }];
   }),
 );
-writeFileSync(join(fixture, 'coverage-final.json'), `${JSON.stringify(relativeCoverage, null, 1)}\n`);
-console.log(`wrote ${join(fixture, 'coverage-final.json')}`);
+writeFileSync(join(fixture, 'coverage-final.oxc.json'), `${JSON.stringify(relativeCoverage, null, 1)}\n`);
+console.log(`wrote ${join(fixture, 'coverage-final.oxc.json')}`);
