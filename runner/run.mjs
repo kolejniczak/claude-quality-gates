@@ -13,6 +13,7 @@ import { dotnetTests } from './checks/dotnet-tests.mjs';
 import { gitleaks } from './checks/gitleaks.mjs';
 import { jscpd } from './checks/jscpd.mjs';
 import { osvScanner } from './checks/osv-scanner.mjs';
+import { tsc } from './checks/tsc.mjs';
 
 /**
  * @typedef {'PASS' | 'FAIL' | 'ERROR' | 'SKIP'} Status
@@ -47,7 +48,7 @@ import { osvScanner } from './checks/osv-scanner.mjs';
 export class TimeoutError extends Error {}
 
 /** In run order: the CRAP check reads the coverage the test check produced. */
-export const CHECKS = /** @type {Check[]} */ ([dotnetTests, crapCheck, jscpd, gitleaks, osvScanner]);
+export const CHECKS = /** @type {Check[]} */ ([dotnetTests, crapCheck, tsc, jscpd, gitleaks, osvScanner]);
 
 /**
  * @param {{

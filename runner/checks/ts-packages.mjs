@@ -1,0 +1,83 @@
+import { join } from 'node:path';
+import { resolveNodeTool } from '../node-tools.mjs';
+
+/**
+ * @typedef {{ path: string, dir: string, changed: string[] }} TsPackage
+ *   path: repo-relative package folder; dir: absolute; changed: repo-relative changed files in it
+ */
+
+/**
+ * Every TypeScript package of the stack, with its changed files.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @returns {TsPackage[]}
+ */
+export function tsPackages(ctx) {
+  const paths = ctx.config.stacks.typescript?.paths ?? [];
+  const files = Object.keys(ctx.scope.changes);
+  return paths.map((p) => ({
+    path: p,
+    dir: join(ctx.repoRoot, p),
+    changed: files.filter((f) => p === '.' || f === p || f.startsWith(`${p}/`)),
+  }));
+}
+
+/**
+ * A package's tool, from its lock file; `tools.<bin>.command` replaces how it starts.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @param {TsPackage} pkg
+ * @param {string} npmName
+ * @param {string} bin
+ */
+export function packageTool(ctx, pkg, npmName, bin) {
+  return resolveNodeTool({ repoRoot: ctx.repoRoot, pkgDir: pkg.dir, pkg: npmName, bin, override: ctx.config.tools[bin]?.command });
+}
+
+/**
+ * Runs `perPackage` for every package with a change; SKIP with the reason when none changed.
+ * Tools are resolved for every package first, so an empty scope never hides a missing tool.
+ * @template T
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @param {(pkg: TsPackage) => Promise<T>} resolve
+ * @param {(pkg: TsPackage, tool: T) => Promise<import('../run.mjs').Outcome>} perPackage
+ * @param {(tools: T[]) => string} version
+ * @returns {Promise<import('../run.mjs').Outcome>}
+ */
+export async function forChangedPackages(ctx, resolve, perPackage, version) {
+  const packages = tsPackages(ctx);
+  /** @type {T[]} */
+  const tools = [];
+  for (const pkg of packages) tools.push(await resolve(pkg));
+  const toolVersion = version(tools);
+  const changed = packages.map((pkg, i) => ({ pkg, tool: tools[i] })).filter(({ pkg }) => pkg.changed.length > 0);
+  if (changed.length === 0) {
+    return { status: 'SKIP', skipReason: `no change under ${packages.map((p) => p.path).join(', ')} in scope`, toolVersion };
+  }
+  /** @type {import('../run.mjs').Outcome[]} */
+  const outcomes = [];
+  for (const { pkg, tool } of changed) outcomes.push(await perPackage(pkg, tool));
+  return { ...combine(outcomes), toolVersion };
+}
+
+/**
+ * One outcome from several packages: ERROR beats FAIL beats PASS; SKIP only when all skip.
+ * @param {import('../run.mjs').Outcome[]} outcomes
+ * @returns {import('../run.mjs').Outcome}
+ */
+export function combine(outcomes) {
+  if (outcomes.length === 1) return outcomes[0];
+  const rank = { ERROR: 3, FAIL: 2, PASS: 1, SKIP: 0 };
+  const status = outcomes.reduce((s, o) => (rank[o.status] > rank[s] ? o.status : s), /** @type {import('../run.mjs').Status} */ ('SKIP'));
+  const errors = outcomes.filter((o) => o.error).map((o) => o.error);
+  const skips = outcomes.filter((o) => o.skipReason).map((o) => o.skipReason);
+  return {
+    status,
+    findings: outcomes.flatMap((o) => o.findings ?? []),
+    ...(errors.length ? { error: errors.join('; ') } : {}),
+    ...(status === 'SKIP' ? { skipReason: skips.join('; ') } : {}),
+    reportPath: outcomes.find((o) => o.reportPath)?.reportPath,
+    details: { packages: outcomes.map((o) => ({ status: o.status, ...o.details })) },
+  };
+}
+
+/** Repo-relative path of a file named relative to a package. @param {TsPackage} pkg @param {string} file */
+export const inRepo = (pkg, file) => (pkg.path === '.' ? file : `${pkg.path}/${file}`).replaceAll('\\', '/').replace(/\/\.\//g, '/');
