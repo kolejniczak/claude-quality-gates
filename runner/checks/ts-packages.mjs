@@ -2,8 +2,9 @@ import { join } from 'node:path';
 import { resolveNodeTool } from '../node-tools.mjs';
 
 /**
- * @typedef {{ path: string, dir: string, changed: string[] }} TsPackage
- *   path: repo-relative package folder; dir: absolute; changed: repo-relative changed files in it
+ * @typedef {{ path: string, dir: string, changed: string[], deleted: string[] }} TsPackage
+ *   path: repo-relative package folder; dir: absolute; changed: repo-relative changed files in it;
+ *   deleted: repo-relative files the scope removes from it
  */
 
 /**
@@ -14,10 +15,13 @@ import { resolveNodeTool } from '../node-tools.mjs';
 export function tsPackages(ctx) {
   const paths = ctx.config.stacks.typescript?.paths ?? [];
   const files = Object.keys(ctx.scope.changes);
+  /** @param {string} p @returns {(f: string) => boolean} */
+  const inside = (p) => (f) => p === '.' || f === p || f.startsWith(`${p}/`);
   return paths.map((p) => ({
     path: p,
     dir: join(ctx.repoRoot, p),
-    changed: files.filter((f) => p === '.' || f === p || f.startsWith(`${p}/`)),
+    changed: files.filter(inside(p)),
+    deleted: ctx.scope.deleted.filter(inside(p)),
   }));
 }
 
@@ -33,7 +37,8 @@ export function packageTool(ctx, pkg, npmName, bin) {
 }
 
 /**
- * Runs `perPackage` for every package with a change; SKIP with the reason when none changed.
+ * Runs `perPackage` for every package with a change (a deletion counts: it can break the
+ * package); SKIP with the reason when none changed.
  * Tools are resolved for every package first, so an empty scope never hides a missing tool.
  * @template T
  * @param {import('../run.mjs').CheckContext} ctx
@@ -48,7 +53,7 @@ export async function forChangedPackages(ctx, resolve, perPackage, version) {
   const tools = [];
   for (const pkg of packages) tools.push(await resolve(pkg));
   const toolVersion = version(tools);
-  const changed = packages.map((pkg, i) => ({ pkg, tool: tools[i] })).filter(({ pkg }) => pkg.changed.length > 0);
+  const changed = packages.map((pkg, i) => ({ pkg, tool: tools[i] })).filter(({ pkg }) => pkg.changed.length > 0 || pkg.deleted.length > 0);
   if (changed.length === 0) {
     return { status: 'SKIP', skipReason: `no change under ${packages.map((p) => p.path).join(', ')} in scope`, toolVersion };
   }

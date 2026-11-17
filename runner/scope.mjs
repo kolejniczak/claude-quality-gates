@@ -17,8 +17,12 @@ export class ScopeError extends Error {}
  *   stateId: string,
  *   commits: { base: string | null, head: string, count: number } | null,
  *   changes: Record<string, FileChange>,
+ *   deleted: string[],
  *   dirty: string[],
  * }} Scope
+ *   changes: files that exist in the checked state, with their changed lines.
+ *   deleted: files the scope removes (deleted, or renamed away); they are not in `changes`, since
+ *   there is nothing left to read, but a whole-area check must still run for them.
  */
 
 /**
@@ -50,8 +54,10 @@ function commitScope({ repoRoot, gatedPaths }) {
   refuseUnchecked(unstagedIn(repoRoot, gatedPaths), 'Gated paths differ from the index, so the checks would not see what is committed. Stage or stash them first.');
   const tree = git(repoRoot, ['write-tree']).stdout.trim();
   const head = revParse(repoRoot, 'HEAD');
-  const changes = diffChanges(repoRoot, ['--cached', head ?? EMPTY_TREE]);
-  const count = Object.keys(changes).length;
+  const diffArgs = ['--cached', head ?? EMPTY_TREE];
+  const changes = diffChanges(repoRoot, diffArgs);
+  const deleted = removedFiles(repoRoot, diffArgs);
+  const count = Object.keys(changes).length + deleted.length;
   return {
     mode: 'commit',
     via: 'index',
@@ -59,6 +65,7 @@ function commitScope({ repoRoot, gatedPaths }) {
     stateId: `index:${tree}`,
     commits: null,
     changes,
+    deleted,
     dirty: [],
   };
 }
@@ -91,6 +98,8 @@ function pushScope({ repoRoot, mode, gatedPaths, baseBranch, base }) {
   /** @type {Record<string, FileChange>} */
   let changes;
   /** @type {string[]} */
+  let deleted;
+  /** @type {string[]} */
   let dirty = [];
   let stateId = `commit:${head}`;
   if (mode === 'push') {
@@ -99,16 +108,22 @@ function pushScope({ repoRoot, mode, gatedPaths, baseBranch, base }) {
       unstagedIn(repoRoot, gatedPaths, { includeStaged: true }),
       'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first.',
     );
-    changes = diffChanges(repoRoot, [from.base ?? EMPTY_TREE, head]);
+    const diffArgs = [from.base ?? EMPTY_TREE, head];
+    changes = diffChanges(repoRoot, diffArgs);
+    deleted = removedFiles(repoRoot, diffArgs);
   } else {
     // A manual run checks the working tree: committed and uncommitted changes, anywhere.
-    changes = diffChanges(repoRoot, [from.base ?? EMPTY_TREE]);
+    const diffArgs = [from.base ?? EMPTY_TREE];
+    changes = diffChanges(repoRoot, diffArgs);
+    deleted = removedFiles(repoRoot, diffArgs);
     const notCommitted = unstagedIn(repoRoot, ['.'], { includeStaged: true });
     for (const file of notCommitted.untracked) changes[file] = 'all';
+    // A file removed from the index but still on disk (untracked) is a change, not a deletion.
+    deleted = deleted.filter((f) => !(f in changes));
     dirty = [...new Set([...notCommitted.modified, ...notCommitted.untracked])].sort();
     if (dirty.length > 0) stateId += `+dirty:${dirtyHash(repoRoot, notCommitted.untracked)}`;
   }
-  const files = Object.keys(changes).length;
+  const files = Object.keys(changes).length + deleted.length;
   const range = from.base ? `${from.base.slice(0, 12)}..${head.slice(0, 12)}` : `root..${head.slice(0, 12)}`;
   const description =
     `${mode}: ${from.label}, ${range}, ${plural(count, 'commit')}, ${plural(files, 'file')}` +
@@ -120,6 +135,7 @@ function pushScope({ repoRoot, mode, gatedPaths, baseBranch, base }) {
     stateId,
     commits: { base: from.base, head, count },
     changes: sortKeys(changes),
+    deleted,
     dirty,
   };
 }
@@ -193,6 +209,25 @@ function diffChanges(repoRoot, diffArgs) {
     if (Array.isArray(change)) changes[name] = [...new Set(change)].filter((n) => n > 0).sort((a, b) => a - b);
   }
   return changes;
+}
+
+/**
+ * Files the diff removes: deleted ones and the old side of renames.
+ * @param {string} repoRoot
+ * @param {string[]} diffArgs
+ * @returns {string[]}
+ */
+function removedFiles(repoRoot, diffArgs) {
+  const out = git(repoRoot, ['diff', '--no-color', '--no-ext-diff', '-M', '--name-status', '-z', '--diff-filter=DR', ...diffArgs]).stdout;
+  const fields = out.split('\0').filter(Boolean);
+  /** @type {string[]} */
+  const removed = [];
+  for (let i = 0; i < fields.length; ) {
+    const status = fields[i];
+    removed.push(fields[i + 1]);
+    i += status.startsWith('R') ? 3 : 2;
+  }
+  return [...new Set(removed)].sort();
 }
 
 /**

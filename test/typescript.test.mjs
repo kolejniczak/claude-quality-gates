@@ -95,6 +95,14 @@ describe('tsc', () => {
     });
   });
 
+  test('runs when a commit only deletes a file in the package', async () => {
+    const repo = tsRepo({ tsc: tscFake('process.exit(0);') });
+    repo.git('rm', '-q', 'web/src/app.ts');
+    repo.commitAll('delete app.ts');
+    const { result } = await repo.gate(['--mode', 'manual', '--base', 'HEAD~1', '--only', 'tsc']);
+    expect(result('tsc')).toMatchObject({ status: 'PASS' });
+  });
+
   test('is SKIP, with its reason, when nothing under the package changed', async () => {
     const repo = tsRepo({ tsc: tscFake('process.exit(0);') });
     repo.write('docs/readme.md', 'changed\n');

@@ -2,12 +2,14 @@ import { join } from 'node:path';
 import { ToolMissingError, findOnPath, parseVersion, tail } from '../exec.mjs';
 
 /**
- * Changed files under the .NET stack's paths.
+ * Changed files under the .NET stack's paths; with `includeDeleted`, also the files the scope removes.
  * @param {import('../run.mjs').CheckContext} ctx
+ * @param {{ includeDeleted?: boolean }} [options]
  */
-export function dotnetChanges(ctx) {
+export function dotnetChanges(ctx, options = {}) {
   const paths = ctx.config.stacks.dotnet?.paths ?? [];
-  return Object.keys(ctx.scope.changes).filter((f) => paths.some((p) => p === '.' || f === p || f.startsWith(`${p}/`)));
+  const files = [...Object.keys(ctx.scope.changes), ...(options.includeDeleted ? ctx.scope.deleted : [])];
+  return files.filter((f) => paths.some((p) => p === '.' || f === p || f.startsWith(`${p}/`)));
 }
 
 /** @type {import('../run.mjs').Check} */
@@ -21,7 +23,8 @@ export const dotnetTests = {
     const exe = ctx.config.tools.dotnet?.command ?? (findOnPath('dotnet') ? ['dotnet'] : null);
     if (!exe) throw new ToolMissingError('dotnet', 'the .NET SDK pinned by global.json: https://dotnet.microsoft.com/download');
     const version = parseVersion((await ctx.exec(exe, ['--version'])).stdout) ?? 'unknown';
-    if (dotnetChanges(ctx).length === 0) {
+    // A deletion alone can break the build, so it runs the tests too.
+    if (dotnetChanges(ctx, { includeDeleted: true }).length === 0) {
       return { status: 'SKIP', skipReason: `no change under ${dotnet.paths.join(', ')} in scope`, toolVersion: `dotnet ${version}` };
     }
     const coverageDir = join(ctx.outDir, 'coverage');

@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
@@ -61,6 +61,14 @@ describe('commit scope: the index', () => {
     repo.git('add', '-A');
     const scope = resolveScope({ repoRoot: repo.root, mode: 'commit', gatedPaths: GATED });
     expect(scope.changes).toEqual({ 'app/a.cs': [1, 2, 3] });
+  });
+
+  test('lists a staged deletion as deleted', () => {
+    const repo = baseRepo();
+    repo.git('rm', '-q', 'app/a.cs');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'commit', gatedPaths: GATED });
+    expect(scope.changes).toEqual({});
+    expect(scope.deleted).toEqual(['app/a.cs']);
   });
 });
 
@@ -159,6 +167,27 @@ describe('push scope', () => {
     const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
     expect(scope.changes['app/a.cs']).toEqual([5, 6]);
   });
+
+  test('lists a deleted file in deleted, not in changes, and counts it', () => {
+    const repo = baseRepo();
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.git('rm', '-q', 'app/a.cs');
+    repo.commitAll('delete a.cs');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.changes).toEqual({});
+    expect(scope.deleted).toEqual(['app/a.cs']);
+    expect(scope.description).toMatch(/1 commit, 1 file$/);
+  });
+
+  test('lists the old side of a rename as deleted', () => {
+    const repo = baseRepo();
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.git('mv', 'app/a.cs', 'docs/a.cs');
+    repo.commitAll('move a.cs out of app');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.deleted).toEqual(['app/a.cs']);
+    expect(Object.keys(scope.changes)).toEqual(['docs/a.cs']);
+  });
 });
 
 describe('manual scope', () => {
@@ -182,6 +211,22 @@ describe('manual scope', () => {
     expect(scope.changes).toEqual({ 'app/a.cs': [5], 'app/b.cs': 'all' });
     expect(scope.dirty).toEqual(['app/a.cs', 'app/b.cs']);
     expect(scope.stateId).toMatch(new RegExp(`^commit:${head}\\+dirty:[0-9a-f]{12}$`));
+  });
+
+  test('lists an uncommitted deletion as deleted', () => {
+    const repo = baseRepo();
+    rmSync(join(repo.root, 'app/a.cs'));
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+    expect(scope.deleted).toEqual(['app/a.cs']);
+    expect(scope.dirty).toEqual(['app/a.cs']);
+  });
+
+  test('a file removed from the index but kept on disk is a change, not a deletion', () => {
+    const repo = baseRepo();
+    repo.git('rm', '-q', '--cached', 'app/a.cs');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+    expect(scope.changes['app/a.cs']).toBe('all');
+    expect(scope.deleted).toEqual([]);
   });
 
   test('the dirty state id changes with an uncommitted edit outside gated paths', () => {

@@ -11,6 +11,13 @@ fs.writeFileSync(arg('--report-path'), '[]'); process.exit(0);`,
   leak: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
 fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', File: 'app/src/Demo.Core/Keys.cs', StartLine: 3, Commit: '', Secret: 'REDACTED' }]));
 process.exit(2);`,
+  leakInDir: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
+if (args[0] !== 'dir') { fs.writeFileSync(arg('--report-path'), '[]'); process.exit(0); }
+fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', File: args[1], StartLine: 1, Commit: '', Fingerprint: args[1] + ':aws-access-token:1' }]));
+process.exit(2);`,
+  swallowedError: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
+console.error('\\x1b[90m7:01PM\\x1b[0m \\x1b[31mERR\\x1b[0m [git] warning: LF will be replaced by CRLF error="stderr is not empty"');
+fs.writeFileSync(arg('--report-path'), '[]'); process.exit(0);`,
   garbage: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
 fs.writeFileSync(arg('--report-path'), 'not json'); process.exit(0);`,
   slow: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
@@ -221,6 +228,56 @@ describe('gitleaks', () => {
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
     expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 1: fatal: bad revision/) });
+  });
+
+  test('a manual run scans uncommitted work: staged and unstaged edits, and each untracked file', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    changeCalcLine(repo, 5);
+    repo.write('docs/readme.md', 'edited\n');
+    repo.write('app/src/Demo.Core/New.cs', 'class New {}\n');
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks')).toMatchObject({ status: 'PASS', details: { scans: ['commits', 'staged', 'unstaged', 'untracked-1'] } });
+    const scans = repo.calls('gitleaks').filter((c) => c[0] !== 'version');
+    expect(scans.map((c) => c.slice(0, c[0] === 'dir' ? 2 : 3))).toEqual([
+      ['git', '--log-opts', expect.stringMatching(/^[0-9a-f]{40}\.\.[0-9a-f]{40}$/)],
+      ['git', '--pre-commit', '--staged'],
+      ['git', '--pre-commit', repo.root],
+      ['dir', 'app/src/Demo.Core/New.cs'],
+    ]);
+  });
+
+  test('a manual run with no commits still scans an uncommitted file, and FAILs on its leak', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.leakInDir } });
+    repo.write('app/src/Demo.Core/Keys.cs', 'secret\n');
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks')).toMatchObject({
+      status: 'FAIL',
+      details: { scans: ['untracked-1'] },
+      findings: [expect.objectContaining({ file: 'app/src/Demo.Core/Keys.cs', message: expect.stringMatching(/\(uncommitted\)$/) })],
+    });
+  });
+
+  test('is SKIP in a manual run with no commits and a clean working tree', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks')).toMatchObject({ status: 'SKIP', skipReason: 'no commits and no uncommitted files in scope' });
+  });
+
+  test('an ERR that gitleaks logs is ERROR even when it exits 0 with an empty report', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.swallowedError } });
+    changeCalcLine(repo, 5);
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/logged an error.*stderr is not empty/) });
+  });
+
+  test.skipIf(!findOnPath('gitleaks'))('the real gitleaks finds uncommitted secrets in a manual run', async () => {
+    const repo = gateRepo();
+    const fakeKey = ['AKIA', 'LALEMEL3', '3243OLIB'].join('');
+    repo.write('app/src/Demo.Core/Keys.cs', `class Keys { const string Id = "${fakeKey}"; }\n`);
+    repo.write('docs/readme.md', `hello\nkey = "${fakeKey}"\n`);
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks').status).toBe('FAIL');
+    expect(result('gitleaks').findings.map((/** @type {any} */ f) => f.file).sort()).toEqual(['app/src/Demo.Core/Keys.cs', 'docs/readme.md']);
   });
 
   test.skipIf(!findOnPath('gitleaks'))('the real gitleaks fails a commit with a planted fake secret', async () => {
@@ -450,6 +507,18 @@ describe('dotnet-tests and crap', () => {
     const { result } = await repo.gate(only('dotnet-tests,crap'));
     expect(result('dotnet-tests')).toMatchObject({ status: 'SKIP', skipReason: 'no change under app in scope' });
     expect(result('crap')).toMatchObject({ status: 'SKIP', skipReason: expect.stringMatching(/dotnet-tests skipped/) });
+  });
+
+  test('a push that only deletes a .NET file still runs the tests', async () => {
+    const repo = gateRepo({ tools: { dotnet: dotnetTool(0) } });
+    repo.write('app/src/Demo.Core/Old.cs', 'class Old {}\n');
+    repo.commitAll('old');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.git('rm', '-q', 'app/src/Demo.Core/Old.cs');
+    repo.commitAll('delete Old.cs');
+    const { result } = await repo.gate(only('dotnet-tests'));
+    expect(result('dotnet-tests')).toMatchObject({ status: 'PASS' });
+    expect(repo.calls('dotnet').some((c) => c[0] === 'test')).toBe(true);
   });
 
   test('a changed project missing from coverage is ERROR', async () => {

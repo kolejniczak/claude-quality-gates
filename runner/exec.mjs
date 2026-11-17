@@ -70,8 +70,12 @@ function isFile(p) {
  * @typedef {{ exitCode: number | null, stdout: string, stderr: string, timedOut: boolean, durationMs: number, commandLine: string }} ToolRun
  */
 
+/** How long a timed-out run waits for its process to close after the kill before giving up on it. */
+export const KILL_GRACE_MS = 3000;
+
 /**
- * Run a command with a timeout. A timeout kills the whole process tree.
+ * Run a command with a timeout. A timeout kills the whole process tree; the run settles at the
+ * timeout plus at most KILL_GRACE_MS even when the kill fails or a survivor keeps the pipes open.
  * @param {string[]} command executable (resolved) and its leading arguments
  * @param {string[]} args
  * @param {{ cwd: string, timeoutMs: number, env?: NodeJS.ProcessEnv }} options
@@ -90,34 +94,64 @@ export function runTool(command, args, options) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let settled = false;
+    /** @type {NodeJS.Timeout | undefined} */
+    let grace;
     child.stdout?.setEncoding('utf8').on('data', (d) => (stdout += d));
     child.stderr?.setEncoding('utf8').on('data', (d) => (stderr += d));
+    /** @param {number | null} code */
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      resolve({ exitCode: code, stdout, stderr, timedOut, durationMs: Date.now() - started, commandLine });
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      killTree(child.pid);
+      if (!killTree(child.pid)) {
+        stderr += `\n[quality-gates] could not kill the process tree of pid ${child.pid}; killing the process only`;
+        child.kill('SIGKILL');
+      }
+      grace = setTimeout(() => {
+        // The process or a descendant outlived the kill and holds the pipes: stop waiting for it.
+        stderr += `\n[quality-gates] pid ${child.pid} did not close ${KILL_GRACE_MS}ms after the kill; abandoned`;
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.unref();
+        finish(null);
+      }, KILL_GRACE_MS);
     }, options.timeoutMs);
     child.on('error', (e) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       reject(e);
     });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ exitCode: code, stdout, stderr, timedOut, durationMs: Date.now() - started, commandLine });
-    });
+    child.on('close', (code) => finish(code));
   });
 }
 
-/** @param {number | undefined} pid */
+/**
+ * Kill a process and its descendants. On Windows taskkill is called by its full path, so a PATH
+ * without System32 cannot make it fail.
+ * @param {number | undefined} pid
+ * @returns {boolean} whether the kill was delivered (or the process was already gone)
+ */
 function killTree(pid) {
-  if (!pid) return;
+  if (!pid) return true;
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
-  } else {
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      /* already gone */
-    }
+    const taskkill = join(process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+    const r = spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10000 });
+    // 128: the process is not found, i.e. it has already exited.
+    return !r.error && (r.status === 0 || r.status === 128);
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+    return true;
+  } catch (e) {
+    return /** @type {NodeJS.ErrnoException} */ (e).code === 'ESRCH';
   }
 }
 
