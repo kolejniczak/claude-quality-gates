@@ -145,6 +145,119 @@ skipped. If a changed project is missing from the coverage, the check is `ERROR`
 `tools/crap-parity.mjs <repoRoot> <coberturaDir> <reportGeneratorXmlDir>` compares the runner's
 scores with ReportGenerator's.
 
+## TypeScript recipe
+
+| Check | What it runs | Fails on | ERROR on |
+|---|---|---|---|
+| `tsc` | `tsc --showConfig` and `tsc --noEmit --pretty false -p <project>`, per project | a type error; a project that does not resolve to `strict: true` | a TS5xxx/TS6xxx option or project error; a solution tsconfig with no references |
+| `eslint` | `eslint . --format json --output-file …` | any error **or warning** (like `TreatWarningsAsErrors`) | exit 2; an unreadable report; no file linted |
+| `prettier` | `prettier --check .` (SKIP where the package does not use Prettier) | an unformatted file | exit 2; a Prettier config without Prettier in the lock |
+| `vitest` | `vitest run --coverage.provider=istanbul --coverage.reporter=json --reporter=json …` | a failing test, or any non-zero exit with passing tests (a coverage threshold) | no tests ran; no coverage written; `@vitest/coverage-istanbul` not at vitest's version |
+
+- A `tsconfig.json` with `"files": []` and only `references` is a solution file. `tsc -p` on it
+  checks nothing, so the runner checks each referenced project instead.
+- Every TypeScript check first confirms that `node_modules` matches the lock file. A stale install
+  is one ERROR that says `npm ci`, not a list of misleading type errors.
+
+## TS CRAP (`ts-crap`)
+
+Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pure function.
+
+- **Complexity.** It is 1 plus each decision point in the function's own code. Nested functions
+  are their own units. The decision points are `if`, `?:`, `case`, the loops, `catch`, `&&`,
+  `||`, `??`, the logical assignments, default parameters and `?.`. On cebularz2 this equals
+  ESLint's `complexity` rule for all 246 functions.
+- **Coverage.** Each Istanbul statement is assigned to the innermost function whose range contains
+  its **start**. Vitest's source maps keep starts exact, but ends are only roughly right: often
+  `null`, or a few columns off. So an end is checked by line only. A statement that spans a whole
+  function, such as `const f = () => …`, belongs to the enclosing scope. Coverage is covered
+  statements over the function's own statements. A function with no statements is covered if
+  Istanbul counted a call.
+- **Mapping.** Every source function must match exactly one Istanbul function, by Istanbul's
+  declaration position, and every Istanbul function must match a source function. Anything else
+  is `ERROR`: a missing or doubled function, stale coverage, or a statement that crosses a function
+  boundary. There is one exception. A transform writes a synthetic constructor for class field
+  initialisers when the class has none; it is listed, not scored.
+- **The parser** is `@typescript-eslint/typescript-estree`, loaded from the target package's own
+  `node_modules` at the version its lock file pins. The runner therefore has no runtime
+  dependency, and it parses with the TypeScript the repo uses. typescript-estree comes with
+  `typescript-eslint`, which the recipe's ESLint config needs anyway.
+- **Coverage source.** Coverage comes only from this run's `vitest` check. If vitest did not
+  pass, the check is `ERROR`. A changed source file that is missing from the coverage is `ERROR`.
+  Tests, configs and `.d.ts` files are not scored.
+- **Fixture and PoC tools.**
+  - The fixture in `test/fixtures/ts-crap/` is real Vitest/Istanbul output, regenerated with
+    `node tools/ts-crap-fixture.mjs`. The expected scores in `test/ts-crap.test.mjs` are
+    hand-calculated.
+  - `node tools/ts-crap-poc.mjs <packageDir> <coverage-final.json>` scores a whole package.
+- **Status.** The proof of concept passed, so `ts-crap` is required by default.
+
+## Mutation (`stryker-net`, `stryker-js`)
+
+- **Which files are mutated** (`runner/mutation/plan.mjs`):
+  - **Normal run:** the changed source files under `criticalPaths`.
+  - **Widened run:** if a test, dependency or config file of the stack changed, every critical
+    source file.
+  - **`mutate --all`:** every critical source file.
+  - **`mutate <path>`:** the source files under that path.
+- **Stryker.NET.** The runner runs `dotnet stryker --solution … -m **/<file> … --break-at 100
+  --threshold-high 100 --threshold-low 100 -r json -O …` from the solution folder.
+  - Exit 0 means done, and 2 means the score is below break-at. Anything else is `ERROR`.
+  - A requested file missing from the report is `ERROR`: the selection was wrong, or the file
+    belongs to no project Stryker mutated (a project without tests).
+- **StrykerJS.** The runner writes the config itself: the Vitest runner, `thresholds {high: 100,
+  low: 100, break: 100}` and a JSON reporter. So the repo cannot weaken the thresholds.
+  - StrykerJS exits 1 both when the break threshold fails and on its own errors. So exit 1
+    without a survivor is `ERROR`.
+  - With zero mutants, StrykerJS still starts its dry run and stops without a report. Its
+    "Instrumented N source file(s) with 0 mutant(s)" line makes that a SKIP.
+  - `sandbox: "repo"` handles tests that import files outside the package. See
+    [running-on-cebularz2.md](docs/running-on-cebularz2.md#4-the-proof-branch).
+- **Results**, per the spec's table:
+  - zero evaluated mutants is `SKIP`, with the file count;
+  - a survivor or a no-coverage mutant is `FAIL`;
+  - a report whose thresholds are not 100/100 is `ERROR`;
+  - a file outside the plan with tested mutants is `ERROR`;
+  - an exit code that disagrees with the report is `ERROR`.
+  Every result counts killed, survived, no-coverage, timeout and ignored mutants.
+- **Suppressions** (`runner/mutation/suppressions.mjs`):
+  - Stryker.NET: `// Stryker disable once <Mutator> : <reason>`.
+  - StrykerJS: `// Stryker disable next-line <Mutator>: <reason>`.
+  - A suppression fails without a known mutator name or a reason, and with `all`. Stryker.NET
+    silently reads an unknown name as `Statement`.
+  - New suppressions (on changed lines) are listed in every result.
+- **Parity.** `node tools/mutation-parity.mjs logs <metricsDir>` compares the runner's counts
+  with Stryker's own log summaries. `node tools/mutation-parity.mjs runs <old> <new>` compares
+  two reports mutant by mutant for files whose source is identical.
+
+## CodeScene (`codescene`)
+
+`cs delta --output-format json --include-metadata <merge-base>` (`--staged` at commit), target
+10.0 for every changed .NET or TypeScript source file.
+
+- Changed files that delta does not list are scored with `cs review`.
+- It is SKIP with a one-line notice when:
+  - `cs` is missing;
+  - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset;
+  - or any cs command prints `License check failed: [<status>] …`. That is how cs reports an
+    invalid or expired licence or token.
+- The same prefix without a status (`could not reach CodeScene servers`, SSL errors) is a network
+  problem, and `ERROR`, like any other cs error.
+- None of this cs behaviour is in CodeScene's docs. It comes from CodeScene's own MCP server,
+  which wraps cs, and it is proven here with fake tools only, since `cs` is not installed.
+
+## Semgrep (`semgrep`)
+
+`semgrep scan --config p/typescript --config p/react --config p/javascript --metrics=off
+--disable-version-check --json` runs on the changed TypeScript source files, with
+`PYTHONUTF8=1`.
+
+- Findings on changed lines fail. The rest of a touched file is only counted.
+- A parse or rule error, a requested file it did not scan, or a non-zero exit is `ERROR`.
+- Suppress a reviewed finding in place with `// nosemgrep: <rule-id>`.
+- Most of these registry rules are taint rules that need a recognised source, such as an Express
+  request. On plain React code they rarely fire.
+
 ## OSV-Scanner exceptions
 
 Each `[[IgnoredVulns]]` entry needs all of the following, or the check fails:
