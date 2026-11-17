@@ -203,6 +203,12 @@ describe('gitleaks', () => {
     expect(result('gitleaks')).toMatchObject({ status: 'SKIP', skipReason: 'no commits in the push scope' });
   });
 
+  test('a missing gitleaks is ERROR even when the push scope has no commits', async () => {
+    const repo = gateRepo({ config: { tools: { gitleaks: { command: ['/no/such/dir/gitleaks'] } } } });
+    const { result } = await repo.gate(['--mode', 'push', '--only', 'gitleaks']);
+    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/not installed/) });
+  });
+
   test('exit 1 is a gitleaks error, not a leak', async () => {
     const repo = gateRepo({ tools: { gitleaks: GITLEAKS.crash } });
     changeCalcLine(repo, 5);

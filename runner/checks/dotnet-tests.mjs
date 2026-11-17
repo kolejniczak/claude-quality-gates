@@ -18,12 +18,13 @@ export const dotnetTests = {
   applies: (config) => Boolean(config.stacks.dotnet),
   async run(ctx) {
     const dotnet = /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet);
-    if (dotnetChanges(ctx).length === 0) {
-      return { status: 'SKIP', skipReason: `no change under ${dotnet.paths.join(', ')} in scope` };
-    }
+    // Resolve the tool first: an empty scope must not hide a missing SDK.
     const exe = ctx.config.tools.dotnet?.command ?? (findOnPath('dotnet') ? ['dotnet'] : null);
     if (!exe) throw new ToolMissingError('dotnet', 'the .NET SDK pinned by global.json: https://dotnet.microsoft.com/download');
     const version = parseVersion((await ctx.exec(exe, ['--version'])).stdout) ?? 'unknown';
+    if (dotnetChanges(ctx).length === 0) {
+      return { status: 'SKIP', skipReason: `no change under ${dotnet.paths.join(', ')} in scope`, toolVersion: `dotnet ${version}` };
+    }
     const coverageDir = join(ctx.outDir, 'coverage');
     const run = await ctx.exec(exe, [
       'test',

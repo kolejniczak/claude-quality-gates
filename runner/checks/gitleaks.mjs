@@ -11,16 +11,19 @@ export const gitleaks = {
   applies: () => true,
   async run(ctx) {
     const { scope } = ctx;
+    // Resolve the tool first: an empty scope must not hide a missing or wrong tool.
+    const tool = await ctx.tool('gitleaks');
     /** @type {string[]} */
     let target;
     if (scope.mode === 'commit') {
       target = ['--pre-commit', '--staged'];
     } else {
       const commits = /** @type {NonNullable<typeof scope.commits>} */ (scope.commits);
-      if (commits.count === 0) return { status: 'SKIP', skipReason: 'no commits in the push scope' };
+      if (commits.count === 0) {
+        return { status: 'SKIP', skipReason: 'no commits in the push scope', toolVersion: `gitleaks ${tool.version}` };
+      }
       target = ['--log-opts', commits.base ? `${commits.base}..${commits.head}` : commits.head];
     }
-    const tool = await ctx.tool('gitleaks');
     const reportFile = join(ctx.outDir, 'gitleaks.json');
     const run = await ctx.exec(tool.command, [
       'git',
