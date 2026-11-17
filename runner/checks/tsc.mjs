@@ -22,6 +22,17 @@ export const tsc = {
         /** @type {import('../run.mjs').Finding[]} */
         const findings = [];
         for (const project of projects) {
+          // The recipe requires strict: true. --showConfig resolves `extends`.
+          const shown = await ctx.exec(tool.command, ['--showConfig', '-p', project], { cwd: pkg.dir });
+          let resolved;
+          try {
+            resolved = JSON.parse(shown.stdout);
+          } catch {
+            return { status: 'ERROR', error: `${pkg.path}/${project}: tsc --showConfig exited ${shown.exitCode}: ${tail(shown.stdout + shown.stderr)}` };
+          }
+          if (resolved?.compilerOptions?.strict !== true) {
+            findings.push({ file: inRepo(pkg, project), message: 'strict is not enabled (the recipe requires strict: true)' });
+          }
           const run = await ctx.exec(tool.command, ['--noEmit', '--pretty', 'false', '-p', project], { cwd: pkg.dir });
           const diagnostics = parseDiagnostics(`${run.stdout}\n${run.stderr}`);
           // TS5xxx/TS6xxx are option and project errors: tsc did not check the code.

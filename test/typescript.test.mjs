@@ -29,10 +29,17 @@ const only = (/** @type {string} */ checks) => ['--mode', 'manual', '--only', ch
 const fake = (/** @type {string} */ version, /** @type {string} */ body) =>
   `if (args.includes('--version')) { console.log(${JSON.stringify(version)}); process.exit(0); }\n${body}`;
 
+/** A fake tsc: --showConfig prints the resolved config with `strict`; other runs execute `body`. */
+const tscFake = (/** @type {string} */ body, strict = true) =>
+  fake(
+    'Version 5.6.3',
+    `if (args.includes('--showConfig')) { console.log(JSON.stringify({ compilerOptions: { strict: ${strict} } })); process.exit(0); }\n${body}`,
+  );
+
 describe('tsc', () => {
   test('a type error FAILs with its file and line; tsc runs --noEmit on the package tsconfig', async () => {
     const repo = tsRepo({
-      tsc: fake('Version 5.6.3', `console.log("src/app.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'."); process.exit(2);`),
+      tsc: tscFake(`console.log("src/app.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'."); process.exit(2);`),
     });
     const { result } = await repo.gate(only('tsc'));
     expect(result('tsc')).toMatchObject({
@@ -44,17 +51,24 @@ describe('tsc', () => {
   });
 
   test('a solution tsconfig (no files, only references) is checked through each referenced project', async () => {
-    const repo = tsRepo({ tsc: fake('Version 5.6.3', 'process.exit(0);') }, {
+    const repo = tsRepo({ tsc: tscFake('process.exit(0);') }, {
       before: (r) =>
         r.write('web/tsconfig.json', '{\n  // solution file\n  "files": [],\n  "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.node.json" },],\n}\n'),
     });
     const { result } = await repo.gate(only('tsc'));
     expect(result('tsc')).toMatchObject({ status: 'PASS' });
-    expect(repo.calls('tsc').slice(1).map((c) => c.at(-1))).toEqual(['tsconfig.app.json', 'tsconfig.node.json']);
+    expect(repo.calls('tsc').filter((c) => c.includes('--noEmit')).map((c) => c.at(-1))).toEqual(['tsconfig.app.json', 'tsconfig.node.json']);
+  });
+
+  test('a project without strict: true FAILs, as the recipe requires strict', async () => {
+    const repo = tsRepo({ tsc: tscFake('process.exit(0);', false) });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({ status: 'FAIL', findings: [{ file: 'web/tsconfig.json', message: 'strict is not enabled (the recipe requires strict: true)' }] });
+    expect(repo.calls('tsc')).toContainEqual(['--showConfig', '-p', 'tsconfig.json']);
   });
 
   test('an option or project error (TS5xxx) is ERROR: tsc checked no code', async () => {
-    const repo = tsRepo({ tsc: fake('Version 5.6.3', `console.log("error TS5058: The specified path does not exist: 'tsconfig.json'."); process.exit(1);`) });
+    const repo = tsRepo({ tsc: tscFake(`console.log("error TS5058: The specified path does not exist: 'tsconfig.json'."); process.exit(1);`) });
     const { result } = await repo.gate(only('tsc'));
     expect(result('tsc')).toMatchObject({ status: 'ERROR', error: expect.stringContaining('TS5058') });
   });
@@ -73,7 +87,7 @@ describe('tsc', () => {
   });
 
   test('is SKIP, with its reason, when nothing under the package changed', async () => {
-    const repo = tsRepo({ tsc: fake('Version 5.6.3', 'process.exit(0);') });
+    const repo = tsRepo({ tsc: tscFake('process.exit(0);') });
     repo.write('docs/readme.md', 'changed\n');
     repo.commitAll('docs only');
     const { result } = await repo.gate(['--mode', 'manual', '--base', 'HEAD~1', '--only', 'tsc']);
