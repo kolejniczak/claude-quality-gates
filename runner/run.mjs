@@ -72,6 +72,7 @@ export async function runGates(input) {
     /** @type {string | null} */ stateId: null,
     /** @type {string | null} */ configHash: null,
     /** @type {string[]} */ notGated: [],
+    /** @type {string[]} */ uncommitted: [],
     /** @type {CheckResult[]} */ results: [],
     /** @type {string | null} */ error: null,
     /** @type {'PASS' | 'BLOCK'} */ verdict: 'BLOCK',
@@ -115,10 +116,12 @@ export async function runGates(input) {
   }
   report.scope = scope.description;
   report.stateId = scope.stateId;
+  report.uncommitted = scope.dirty;
   log(`scope   ${scope.description}`);
   log(`state   ${scope.stateId}`);
   log(`config  ${hash.slice(0, 12)}`);
-  for (const file of scope.dirty) log(`warning uncommitted: ${file}`);
+  for (const file of scope.dirty.slice(0, 5)) log(`warning uncommitted: ${file}`);
+  if (scope.dirty.length > 5) log(`warning … and ${scope.dirty.length - 5} more uncommitted files (listed in result.json)`);
   report.notGated = config.stacks.python?.paths ?? [];
   if (report.notGated.length) log(`not gated (no recipe): ${report.notGated.join(', ')}`);
 
