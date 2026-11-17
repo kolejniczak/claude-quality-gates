@@ -77,3 +77,49 @@ describe('tsc', () => {
     expect(result('tsc')).toMatchObject({ status: 'SKIP', skipReason: 'no change under web in scope', toolVersion: 'typescript 5.6.3' });
   });
 });
+
+/** @param {object[]} report @param {number} code */
+const eslintTool = (report, code) =>
+  fake('v9.17.0', `fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}.replaceAll('{PKG}', process.cwd().replaceAll(path.sep, '/'))); process.exit(${code});`);
+
+const lintResult = (/** @type {object[]} */ messages) => ({
+  filePath: '{PKG}/src/app.ts',
+  messages,
+  errorCount: messages.filter((/** @type {any} */ m) => m.severity === 2).length,
+  warningCount: messages.filter((/** @type {any} */ m) => m.severity === 1).length,
+});
+
+describe('eslint', () => {
+  test('an error or a warning FAILs, each with its rule, file and line', async () => {
+    const report = [
+      lintResult([
+        { ruleId: '@typescript-eslint/no-floating-promises', severity: 2, line: 3, message: 'Promises must be awaited' },
+        { ruleId: 'react-hooks/exhaustive-deps', severity: 1, line: 7, message: 'missing dependency' },
+      ]),
+    ];
+    const repo = tsRepo({ eslint: eslintTool(report, 1) });
+    const { result } = await repo.gate(only('eslint'));
+    expect(result('eslint')).toMatchObject({
+      status: 'FAIL',
+      toolVersion: 'eslint 9.17.0',
+      findings: [
+        { file: 'web/src/app.ts', line: 3, message: expect.stringMatching(/^error @typescript-eslint\/no-floating-promises: Promises/) },
+        { file: 'web/src/app.ts', line: 7, message: expect.stringMatching(/^warning react-hooks\/exhaustive-deps/) },
+      ],
+    });
+    expect(repo.calls('eslint').at(-1)).toEqual(expect.arrayContaining(['.', '--format', 'json', '--output-file']));
+  });
+
+  test('passes when every linted file is clean', async () => {
+    const repo = tsRepo({ eslint: eslintTool([lintResult([])], 0) });
+    const { result } = await repo.gate(only('eslint'));
+    expect(result('eslint')).toMatchObject({ status: 'PASS', details: { package: 'web', files: 1 } });
+  });
+
+  test('a config error (exit 2) is ERROR, and so is a run that linted no files', async () => {
+    const crash = tsRepo({ eslint: fake('v9.17.0', `console.error('ESLint could not find an eslint.config.(js|mjs|cjs) file.'); process.exit(2);`) });
+    expect((await crash.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 2.*eslint\.config/s) });
+    const empty = tsRepo({ eslint: eslintTool([], 0) });
+    expect((await empty.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/linted no files/) });
+  });
+});
