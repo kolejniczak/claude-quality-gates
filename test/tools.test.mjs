@@ -18,6 +18,33 @@ function runTool(/** @type {string} */ tool, /** @type {(string | object)[]} */ 
   return { code: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
+const at = (/** @type {number} */ line) => ({ start: { line, column: 1 }, end: { line, column: 9 } });
+/** A mutation-testing-elements report with one file holding `mutants`. */
+const mutationReport = (/** @type {object[]} */ mutants) => ({ schemaVersion: '1', thresholds: { high: 80, low: 60 }, files: { 'C:/a/src/App/Calc.cs': { language: 'cs', source: 'class Calc {}', mutants } } });
+
+describe('mutation-parity runs', () => {
+  test('compares the statuses of mutants in identical files, matched by location and mutator', () => {
+    const older = mutationReport([
+      { id: '1', mutatorName: 'Equality', status: 'Killed', location: at(1) },
+      { id: '2', mutatorName: 'Arithmetic', replacement: '-', status: 'Survived', location: at(2) },
+    ]);
+    const newer = mutationReport([
+      { id: '1', mutatorName: 'Equality', status: 'Killed', location: at(1) },
+      { id: '2', mutatorName: 'Arithmetic', replacement: '-', status: 'Killed', location: at(2) },
+    ]);
+    const run = runTool('mutation-parity.mjs', ['runs', older, newer]);
+    expect(run.code).toBe(0);
+    expect(run.stdout).toContain('identical files 1 (0 changed since), mutants compared 2, different status 1');
+    expect(run.stdout).toContain('  src/App/Calc.cs 2:1-2:9 Arithmetic -: Survived -> Killed');
+  });
+
+  test('a mutant without a location stops the tool naming it', () => {
+    const run = runTool('mutation-parity.mjs', ['runs', mutationReport([{ id: '1', mutatorName: 'Equality', status: 'Killed' }]), mutationReport([])]);
+    expect(run.code).not.toBe(0);
+    expect(run.stderr).toMatch(/Calc\.cs has a mutant without status, mutatorName or location/);
+  });
+});
+
 describe('semgrep-trial', () => {
   test('summarises scanned files, parse errors and findings', () => {
     const run = runTool('semgrep-trial.mjs', [

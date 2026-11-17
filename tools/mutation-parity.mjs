@@ -12,7 +12,15 @@
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { isObject, parseJson } from '../runner/json.mjs';
 import { countMutants } from '../runner/mutation/report.mjs';
+
+/**
+ * The part of a mutation-testing-elements report the tool reads.
+ * @typedef {{ line: number, column: number }} Position
+ * @typedef {{ mutatorName: string, replacement?: string, status: string, location: { start: Position, end: Position } }} Mutant
+ * @typedef {{ source: string, mutants: Mutant[] }} MutantFile
+ */
 
 const [mode, a, b] = process.argv.slice(2);
 if (mode === 'logs' && a) logs(a);
@@ -54,8 +62,7 @@ function logs(dir) {
       delete logged.ignored;
       delete logged.compileError;
     }
-    const report = JSON.parse(readFileSync(reportFile, 'utf8'));
-    const counted = countMutants(Object.values(report.files).map((/** @type {any} */ f) => f.mutants));
+    const counted = countMutants(Object.values(readReport(reportFile)).map((f) => f.mutants));
     if (typeof counted === 'string') throw new Error(`${name}: ${counted}`);
     /** @type {Record<string, number>} */
     const counts = { ...counted, tested: counted.killed + counted.survived + counted.timeout };
@@ -76,11 +83,11 @@ function logs(dir) {
 /** @param {string} oldFile @param {string} newFile */
 function runs(oldFile, newFile) {
   // Runs may come from different worktrees: match files by their path from src/ (or tests/) on.
-  const byTail = (/** @type {Record<string, any>} */ files) =>
+  const byTail = (/** @type {Record<string, MutantFile>} */ files) =>
     Object.fromEntries(Object.entries(files).map(([p, f]) => [p.replaceAll('\\', '/').replace(/^.*\/(src|tests)\/(?=[^/]+\/)/, '$1/'), f]));
-  const older = byTail(JSON.parse(readFileSync(oldFile, 'utf8')).files);
-  const newer = byTail(JSON.parse(readFileSync(newFile, 'utf8')).files);
-  const key = (/** @type {any} */ m) => `${m.location.start.line}:${m.location.start.column}-${m.location.end.line}:${m.location.end.column} ${m.mutatorName} ${m.replacement ?? ''}`;
+  const older = byTail(readReport(oldFile));
+  const newer = byTail(readReport(newFile));
+  const key = (/** @type {Mutant} */ m) => `${m.location.start.line}:${m.location.start.column}-${m.location.end.line}:${m.location.end.column} ${m.mutatorName} ${m.replacement ?? ''}`;
   let files = 0;
   let mutants = 0;
   let changed = 0;
@@ -89,13 +96,13 @@ function runs(oldFile, newFile) {
   for (const [path, file] of Object.entries(newer)) {
     const before = older[path];
     if (!before) continue;
-    if (before.source !== /** @type {any} */ (file).source) {
+    if (before.source !== file.source) {
       changed++;
       continue;
     }
     files++;
-    const was = new Map(before.mutants.map((/** @type {any} */ m) => [key(m), m.status]));
-    for (const m of /** @type {any} */ (file).mutants) {
+    const was = new Map(before.mutants.map((m) => [key(m), m.status]));
+    for (const m of file.mutants) {
       // Ignored mutants depend on each run's filters (--since vs --mutate), not on the tests.
       const old = was.get(key(m));
       if (m.status === 'Ignored' || old === 'Ignored' || old === undefined) continue;
@@ -105,4 +112,41 @@ function runs(oldFile, newFile) {
   }
   console.log(`identical files ${files} (${changed} changed since), mutants compared ${mutants}, different status ${differences.length}`);
   for (const d of differences) console.log(`  ${d}`);
+}
+
+/** @param {unknown} p @returns {p is Position} */
+function isPosition(p) {
+  return isObject(p) && typeof p.line === 'number' && typeof p.column === 'number';
+}
+
+/** @param {unknown} m @returns {m is Mutant} */
+function isMutant(m) {
+  return (
+    isObject(m) &&
+    typeof m.status === 'string' &&
+    typeof m.mutatorName === 'string' &&
+    (m.replacement === undefined || typeof m.replacement === 'string') &&
+    isObject(m.location) &&
+    isPosition(m.location.start) &&
+    isPosition(m.location.end)
+  );
+}
+
+/**
+ * A mutation-testing-elements report's files, checked: each with its source and mutants, each
+ * mutant with its status, mutator and location.
+ * @param {string} file
+ * @returns {Record<string, MutantFile>}
+ */
+function readReport(file) {
+  const raw = parseJson(readFileSync(file, 'utf8'));
+  if (!isObject(raw) || !isObject(raw.files)) throw new Error(`${file}: the report has no files`);
+  for (const [path, f] of Object.entries(raw.files)) {
+    if (!isObject(f) || typeof f.source !== 'string' || !Array.isArray(f.mutants)) throw new Error(`${file}: ${path} has no source or mutants list`);
+    /** @type {unknown[]} */
+    const mutants = f.mutants;
+    const bad = mutants.find((m) => !isMutant(m));
+    if (bad !== undefined) throw new Error(`${file}: ${path} has a mutant without status, mutatorName or location: ${JSON.stringify(bad).slice(0, 200)}`);
+  }
+  return /** @type {Record<string, MutantFile>} */ (raw.files);
 }
