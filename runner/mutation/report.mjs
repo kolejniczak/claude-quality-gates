@@ -10,6 +10,10 @@
  * @typedef {{ killed: number, survived: number, noCoverage: number, timeout: number, ignored: number, compileError: number, runtimeError: number, pending: number }} Counts
  */
 
+// Statuses that mean a test run judged the mutant. Files outside the --mutate filter may still
+// list compile errors and ignored mutants.
+const TESTED = new Set(['Killed', 'Survived', 'NoCoverage', 'Timeout', 'RuntimeError']);
+
 const STATUS = /** @type {const} */ ({
   Killed: 'killed', Survived: 'survived', NoCoverage: 'noCoverage', Timeout: 'timeout', Ignored: 'ignored',
   CompileError: 'compileError', RuntimeError: 'runtimeError', Pending: 'pending',
@@ -42,20 +46,18 @@ export function evaluateMutation({ tool, report, requested, toRepo, exitCode, br
     if (!files.has(f)) return error(`${f} is not in the report: wrong file selection, or the file belongs to nothing ${tool} mutated`);
   }
   for (const [f, mutants] of files) {
-    if (!requested.includes(f) && mutants.some((m) => m.status !== 'Ignored')) {
-      return error(`${f} has mutants but was not asked for: the file selection is wider than planned`);
+    if (!requested.includes(f) && mutants.some((m) => TESTED.has(m.status))) {
+      return error(`${f} has tested mutants but was not asked for: the file selection is wider than planned`);
     }
   }
 
-  /** @type {Counts} */
-  const counts = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
+  const counted = countMutants(requested.map((f) => /** @type {any[]} */ (files.get(f))));
+  if (typeof counted === 'string') return error(counted);
+  const counts = counted;
   /** @type {import('../run.mjs').Finding[]} */
   const findings = [];
   for (const f of requested) {
     for (const m of /** @type {any[]} */ (files.get(f))) {
-      const key = STATUS[/** @type {keyof typeof STATUS} */ (m.status)];
-      if (!key) return error(`${f}: mutant ${m.id} has unknown status ${m.status}`);
-      counts[key]++;
       if (m.status === 'Survived' || m.status === 'NoCoverage') {
         const at = m.location?.start ?? {};
         findings.push({ file: f, line: at.line, mutator: m.mutatorName, message: `${m.status}: ${m.mutatorName} mutant at ${at.line}:${at.column}` });
@@ -81,4 +83,22 @@ export function evaluateMutation({ tool, report, requested, toRepo, exitCode, br
     return { status: 'SKIP', skipReason: `${n} file${n === 1 ? '' : 's'} in scope, but ${tool} produced no mutant to test (0 evaluated)`, details };
   }
   return { status: findings.length ? 'FAIL' : 'PASS', findings, details };
+}
+
+/**
+ * Mutants by status, or an error message for a status the schema does not know.
+ * @param {any[][]} mutantLists
+ * @returns {Counts | string}
+ */
+export function countMutants(mutantLists) {
+  /** @type {Counts} */
+  const counts = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
+  for (const mutants of mutantLists) {
+    for (const m of mutants) {
+      const key = STATUS[/** @type {keyof typeof STATUS} */ (m.status)];
+      if (!key) return `mutant ${m.id} has unknown status ${m.status}`;
+      counts[key]++;
+    }
+  }
+  return counts;
 }

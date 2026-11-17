@@ -7,13 +7,14 @@ const MANIFEST = JSON.stringify({ version: 1, isRoot: true, tools: { 'dotnet-str
 /**
  * A fake Stryker.NET: prints its banner, then writes a mutation-testing-elements report with the
  * given mutants for every file it was asked to mutate (`-m **\/<path>`).
- * @param {{ mutants?: object[], exit?: number, thresholds?: object, files?: string[] | null, version?: string }} o
+ * @param {{ mutants?: object[], exit?: number, thresholds?: object, files?: string[] | null, version?: string, extra?: Record<string, object[]> }} o
  */
 const strykerNet = (o = {}) => `console.log('Version: ${o.version ?? '5.0.0'}');
 const globs = args.flatMap((a, i) => (args[i - 1] === '-m' ? [a] : []));
 const files = ${JSON.stringify(o.files ?? null)} ?? globs.map((g) => g.replace(/^\\*\\*\\//, ''));
 const report = { schemaVersion: '2', thresholds: ${JSON.stringify(o.thresholds ?? { high: 100, low: 100 })},
-  files: Object.fromEntries(files.map((f) => [path.join(process.cwd(), '..', f), { language: 'cs', source: '', mutants: ${JSON.stringify(o.mutants ?? [])} }])) };
+  files: Object.fromEntries([...files.map((f) => [f, ${JSON.stringify(o.mutants ?? [])}]), ...Object.entries(${JSON.stringify(o.extra ?? {})})]
+    .map(([f, mutants]) => [path.join(process.cwd(), '..', f), { language: 'cs', source: '', mutants }])) };
 const out = path.join(arg('-O'), 'reports');
 fs.mkdirSync(out, { recursive: true });
 ${o.exit === 1 ? '' : "fs.writeFileSync(path.join(out, 'mutation-report.json'), JSON.stringify(report));"}
@@ -76,6 +77,13 @@ describe('stryker-net', () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], files: ['app/src/Demo.Core/Other.cs'] }) });
     const { result } = await repo.gate(only('stryker-net'));
     expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/app\/src\/Demo\.Core\/Calc\.cs is not in the report/) });
+  });
+
+  test('a file outside the plan with tested mutants is ERROR; one with only compile errors or ignored mutants is fine', async () => {
+    const wide = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], extra: { 'app/src/Demo.Core/Other.cs': [mutant('Killed', 3)] } }) });
+    expect((await wide.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Other.cs has tested mutants but was not asked for/) });
+    const filtered = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], extra: { 'app/src/Demo.Core/Other.cs': [mutant('CompileError', 3), mutant('Ignored', 4)] } }) });
+    expect((await filtered.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({ status: 'PASS' });
   });
 
   test('a report whose thresholds are not 100 is ERROR: the config was not applied', async () => {
