@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail } from '../exec.mjs';
+import { isObject, parseJson } from '../json.mjs';
 import { forChangedPackages, inRepo, packageTool } from './ts-packages.mjs';
 
 const CONFIG = /^(\.prettierrc(\..+)?|prettier\.config\.(c|m)?(js|ts))$/;
@@ -50,6 +51,15 @@ function usesPrettier(pkgDir) {
   if (readdirSync(pkgDir).some((f) => CONFIG.test(f))) return true;
   const file = join(pkgDir, 'package.json');
   if (!existsSync(file)) return false;
-  const manifest = JSON.parse(readFileSync(file, 'utf8'));
-  return 'prettier' in manifest || Boolean(manifest.dependencies?.prettier ?? manifest.devDependencies?.prettier);
+  const manifest = parseJson(readFileSync(file, 'utf8'));
+  if (!isObject(manifest)) throw new Error(`${file} is not a JSON object`);
+  return 'prettier' in manifest || dependsOn(manifest, 'prettier');
 }
+
+/**
+ * The manifest lists `name` in dependencies or devDependencies.
+ * @param {Record<string, unknown>} manifest
+ * @param {string} name
+ */
+export const dependsOn = (manifest, name) =>
+  [manifest.dependencies, manifest.devDependencies].some((deps) => isObject(deps) && Boolean(deps[name]));
