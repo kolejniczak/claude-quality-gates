@@ -10,5 +10,5 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["runner/**/*.mjs"]
+  "include": ["runner/**/*.mjs", "tools/**/*.mjs"]
 }
