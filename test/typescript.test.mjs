@@ -185,6 +185,16 @@ describe('eslint', () => {
     const empty = tsRepo({ eslint: eslintTool([], 0) });
     expect((await empty.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/linted no files/) });
   });
+
+  test('a report result without messages, or a message without text, is ERROR', async () => {
+    const noMessages = tsRepo({ eslint: eslintTool([{ filePath: '{PKG}/src/app.ts', errorCount: 0 }], 0) });
+    expect((await noMessages.gate(only('eslint'))).result('eslint')).toMatchObject({
+      status: 'ERROR',
+      error: expect.stringMatching(/^web: eslint report cannot be read: a result without filePath, messages/),
+    });
+    const noText = tsRepo({ eslint: eslintTool([lintResult([{ ruleId: 'semi', severity: 2, line: 1 }])], 1) });
+    expect((await noText.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/eslint report cannot be read/) });
+  });
 });
 
 describe('prettier', () => {

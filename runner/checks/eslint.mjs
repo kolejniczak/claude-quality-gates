@@ -3,8 +3,45 @@ import { join, relative } from 'node:path';
 import { fileKind } from '../file-kinds.mjs';
 import { trackedFiles } from '../mutation/common.mjs';
 import { tail, errorMessage } from '../exec.mjs';
+import { hasArrays, isObject, parseJson } from '../json.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
 import { relativeTo } from './crap.mjs';
+import { dependsOn } from './prettier.mjs';
+
+/**
+ * The part of ESLint's JSON formatter output the check reads.
+ * @typedef {{ ruleId?: string | null, severity?: number, line?: number, message: string }} EslintMessage
+ * @typedef {{ filePath: string, messages: EslintMessage[], errorCount?: number }} EslintResult
+ */
+
+/** @param {unknown} m @returns {m is EslintMessage} */
+const isMessage = (m) =>
+  isObject(m) &&
+  typeof m.message === 'string' &&
+  (m.ruleId === undefined || m.ruleId === null || typeof m.ruleId === 'string') &&
+  (m.severity === undefined || typeof m.severity === 'number') &&
+  (m.line === undefined || typeof m.line === 'number');
+
+/**
+ * ESLint's report, checked: a list of results, each with its file path and messages.
+ * @param {string} text
+ * @returns {EslintResult[]}
+ */
+function readReport(text) {
+  const raw = parseJson(text);
+  if (!Array.isArray(raw)) throw new Error('report is not a JSON array');
+  /** @type {unknown[]} */
+  const list = raw;
+  for (const r of list) {
+    const ok =
+      hasArrays(r, ['messages']) &&
+      typeof r.filePath === 'string' &&
+      (r.errorCount === undefined || typeof r.errorCount === 'number') &&
+      r.messages.every(isMessage);
+    if (!ok) throw new Error(`a result without filePath, messages or a message's text: ${JSON.stringify(r).slice(0, 200)}`);
+  }
+  return /** @type {EslintResult[]} */ (list);
+}
 
 /** @type {import('../run.mjs').Check} */
 export const eslint = {
@@ -27,22 +64,22 @@ export const eslint = {
         }
         let results;
         try {
-          results = JSON.parse(readFileSync(reportFile, 'utf8'));
-          if (!Array.isArray(results)) throw new Error('report is not a JSON array');
+          results = readReport(readFileSync(reportFile, 'utf8'));
         } catch (e) {
           return { ...base, status: 'ERROR', error: `${pkg.path}: eslint report cannot be read: ${errorMessage(e)}` };
         }
         if (results.length === 0) return { ...base, status: 'ERROR', error: `${pkg.path}: eslint linted no files` };
         // Warnings fail too, as TreatWarningsAsErrors does in the .NET recipe.
-        const findings = results.flatMap((/** @type {any} */ r) =>
-          (r.messages ?? []).map((/** @type {any} */ m) => ({
-            file: relativeTo(ctx.repoRoot, String(r.filePath)) ?? String(r.filePath),
-            line: Number(m.line) || undefined,
+        /** @type {import('../run.mjs').Finding[]} */
+        const findings = results.flatMap((r) =>
+          r.messages.map((m) => ({
+            file: relativeTo(ctx.repoRoot, r.filePath) ?? r.filePath,
+            line: m.line || undefined,
             rule: m.ruleId ?? null,
             message: `${m.severity === 2 ? 'error' : 'warning'} ${m.ruleId ?? '(no rule)'}: ${m.message}`,
           })),
         );
-        const errors = results.reduce((/** @type {number} */ n, /** @type {any} */ r) => n + (r.errorCount ?? 0), 0);
+        const errors = results.reduce((n, r) => n + (r.errorCount ?? 0), 0);
         if (run.exitCode === 1 && errors === 0) {
           return { ...base, status: 'ERROR', error: `${pkg.path}: eslint exited 1 but its report lists no error` };
         }
@@ -74,14 +111,17 @@ async function recipeProblems(ctx, pkg, command) {
   if (!sample) return `${pkg.path}: no TypeScript source file to read the ESLint config for`;
   const file = relative(pkg.dir, join(ctx.repoRoot, sample)).replaceAll('\\', '/');
   const run = await ctx.exec(command, ['--print-config', file], { cwd: pkg.dir });
+  /** @type {Record<string, unknown>} */
   let rules;
   try {
-    rules = JSON.parse(run.stdout).rules ?? {};
+    const shown = parseJson(run.stdout);
+    if (!isObject(shown)) throw new Error('not a JSON object');
+    rules = isObject(shown.rules) ? shown.rules : {};
   } catch {
     return `${pkg.path}: eslint --print-config ${file} exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}`;
   }
-  const manifest = JSON.parse(readFileSync(join(pkg.dir, 'package.json'), 'utf8'));
-  const usesReact = Boolean(manifest.dependencies?.react ?? manifest.devDependencies?.react);
+  const manifest = parseJson(readFileSync(join(pkg.dir, 'package.json'), 'utf8'));
+  const usesReact = isObject(manifest) && dependsOn(manifest, 'react');
   return SENTINELS.filter((s) => (!s.react || usesReact) && !isOn(rules[s.rule])).map((s) => ({
     file: `${pkg.path}/package.json`,
     message: `the ESLint config does not include ${s.preset} (${s.rule} is off for ${file})`,
@@ -90,6 +130,6 @@ async function recipeProblems(ctx, pkg, command) {
 
 /** An ESLint rule setting that is on: "error", "warn", 1, 2, or an array starting with one. @param {unknown} setting */
 function isOn(setting) {
-  const level = Array.isArray(setting) ? setting[0] : setting;
+  const level = Array.isArray(setting) ? /** @type {unknown[]} */ (setting)[0] : setting;
   return level === 'error' || level === 'warn' || level === 1 || level === 2;
 }
