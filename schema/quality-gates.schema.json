@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kolejniczak/claude-quality-gates/schema/quality-gates.schema.json",
+  "title": "quality-gates configuration (.claude/quality-gates.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "stacks"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "baseBranch": {
+      "description": "Branch the push scope falls back to (merge-base). Default: origin/HEAD, then main.",
+      "type": "string",
+      "minLength": 1
+    },
+    "outputDir": {
+      "description": "Repo-relative folder for reports; must be gitignored. Default: .metrics/quality-gates.",
+      "type": "string",
+      "minLength": 1
+    },
+    "stacks": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "dotnet": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "paths",
+            "solution"
+          ],
+          "properties": {
+            "paths": {
+              "$ref": "#/$defs/paths"
+            },
+            "solution": {
+              "description": "Repo-relative .sln/.slnx the tests run against.",
+              "type": "string",
+              "minLength": 1
+            },
+            "excludeAssemblies": {
+              "description": "Assemblies not scored for CRAP. Default: [\"*.Tests\"].",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "python": {
+          "description": "Python folders: no recipe; every run lists them as not gated.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "paths"
+          ],
+          "properties": {
+            "paths": {
+              "$ref": "#/$defs/paths"
+            }
+          }
+        }
+      }
+    },
+    "criticalPaths": {
+      "description": "Paths where mutation testing applies (phase 2). Default: everything.",
+      "$ref": "#/$defs/paths"
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dotnet-tests": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            }
+          }
+        },
+        "crap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            },
+            "limit": {
+              "description": "First failing CRAP score. Default 10.",
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "jscpd": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            },
+            "paths": {
+              "$ref": "#/$defs/paths"
+            },
+            "format": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ignore": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "minTokens": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "gitleaks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            }
+          }
+        },
+        "osv-scanner": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "$ref": "#/$defs/required"
+            },
+            "runOn": {
+              "$ref": "#/$defs/runOn"
+            },
+            "timeoutSeconds": {
+              "$ref": "#/$defs/timeoutSeconds"
+            },
+            "config": {
+              "description": "Repo-relative osv-scanner.toml. Default: osv-scanner.toml.",
+              "type": "string",
+              "minLength": 1
+            },
+            "paths": {
+              "$ref": "#/$defs/paths"
+            }
+          }
+        }
+      }
+    },
+    "tools": {
+      "description": "Override how a tool is started, e.g. {\"gitleaks\": {\"command\": [\"C:/tools/gitleaks.exe\"]}}.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "paths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\.\\.)[^\\\\]+$"
+      }
+    },
+    "required": {
+      "description": "A FAIL or ERROR of a required check blocks. Default true.",
+      "type": "boolean"
+    },
+    "runOn": {
+      "description": "Which runs include the check.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "commit",
+          "push",
+          "manual"
+        ]
+      }
+    },
+    "timeoutSeconds": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    }
+  }
+}
