@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { crapScore, evaluateCrap } from '../runner/checks/crap.mjs';
+import { crapScore, displayNames, evaluateCrap } from '../runner/checks/crap.mjs';
 
 const ROOT = 'C:\\repo';
 /** @param {string} name */
@@ -203,3 +203,15 @@ function coberturaWith(m) {
       </methods></class></classes></package></packages></coverage>`,
   };
 }
+
+describe('displayNames', () => {
+  test.each([
+    ['Ns.Program', '<Main>$', 'Ns.Program', 'Main'],
+    ['Ns.Program', '<<Main>$>b__0_1', 'Ns.Program', 'Main (lambda 0_1)'],
+    ['Ns.Ext.<>c.<<ConfigureLeg>b__7_1>d', 'MoveNext', 'Ns.Ext', 'ConfigureLeg (lambda 7_1)'],
+    ['Ns.Calc.<>c__DisplayClass4_0', '<RunAsync>b__1', 'Ns.Calc', 'RunAsync (lambda 1)'],
+    ['Ns.Calc.<Items>d__3', 'MoveNext', 'Ns.Calc', 'Items'],
+  ])('%s::%s is %s.%s', (rawClass, rawMethod, className, method) => {
+    expect(displayNames(rawClass, rawMethod)).toEqual({ className, method });
+  });
+});

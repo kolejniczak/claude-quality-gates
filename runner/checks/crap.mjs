@@ -284,6 +284,8 @@ function sourceMethodName(name) {
   if (local) return local[2];
   const lambda = /^<(.*)>b__([\d_]+)$/.exec(name);
   if (lambda) return `${sourceMethodName(lambda[1] || '?')} (lambda ${lambda[2]})`;
+  const topLevel = /^<(.+)>\$$/.exec(name); // top-level statements: <Main>$
+  if (topLevel) return topLevel[1];
   if (name === '.ctor') return 'ctor';
   if (name === '.cctor') return 'cctor';
   return name;
