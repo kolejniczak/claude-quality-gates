@@ -25,7 +25,11 @@ the file is not committed; recreate it if it is missing:
   "$schema": "file:///C:/src/claude-quality-gates/schema/quality-gates.schema.json",
   "outputDir": "connector/.metrics/quality-gates",
   "stacks": {
-    "dotnet": { "paths": ["connector"], "solution": "connector/TempoConnector.slnx" },
+    "dotnet": {
+      "paths": ["connector"],
+      "solution": "connector/TempoConnector.slnx",
+      "excludeAssemblies": ["*.Tests", "TempoConnector.Stdio"]
+    },
     "python": { "paths": ["main.py", "tempo"] }
   },
   "checks": {
@@ -35,13 +39,10 @@ the file is not committed; recreate it if it is missing:
 }
 ```
 
-`TempoConnector.Stdio` has no test project. Every change to it therefore makes the CRAP check
-`ERROR` ("changed but missing from coverage"). To leave it out of CRAP, add this under
-`stacks.dotnet`:
-
-```json
-"excludeAssemblies": ["*.Tests", "TempoConnector.Stdio"]
-```
+`TempoConnector.Stdio` has no test project, so it is left out of CRAP through
+`excludeAssemblies` (added 2026-11-17). Without that line, every change to Stdio makes the CRAP
+check `ERROR` ("changed but missing from coverage"). The cost is that Stdio changes are not
+CRAP-checked at all. Adding a Stdio test project and removing the exclusion closes that gap.
 
 ## 1. Run
 
