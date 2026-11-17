@@ -58,6 +58,11 @@ describe('semgrep', () => {
     expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Syntax error.*web\/src\/app\.ts/) });
   });
 
+  test('a result without a path or line is ERROR, not a finding about "undefined"', async () => {
+    const repo = semgrepRepo({ semgrep: semgrep({ results: [{ check_id: 'x', extra: { message: 'm' } }] }) });
+    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report cannot be read: a result without check_id, path or start\.line/) });
+  });
+
   test('a requested file semgrep did not scan is ERROR', async () => {
     const repo = semgrepRepo({ semgrep: semgrep({ scanned: [] }) });
     expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/did not scan web\/src\/app\.ts/) });

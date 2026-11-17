@@ -2,6 +2,33 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
+import { hasArrays, isObject, parseJson } from '../json.mjs';
+
+/**
+ * The part of semgrep's JSON output the check reads.
+ * @typedef {{ check_id: string, path: string, start: { line: number }, end?: { line: number }, extra?: { message?: string, severity?: string } }} SemgrepResult
+ * @typedef {{ level?: string, type?: string | [string, ...unknown[]], path?: string, rule_id?: string, message?: string }} SemgrepError
+ * @typedef {{ results: SemgrepResult[], errors: SemgrepError[], paths?: { scanned?: string[] } }} SemgrepReport
+ */
+
+/**
+ * Semgrep's report, checked: the results and errors lists, and each result's id, path and line.
+ * @param {string} text
+ * @returns {SemgrepReport}
+ */
+function readReport(text) {
+  const raw = parseJson(text);
+  if (!hasArrays(raw, ['results', 'errors'])) throw new Error('no results or errors list');
+  for (const r of raw.results) {
+    if (!isObject(r) || typeof r.check_id !== 'string' || typeof r.path !== 'string' || !isObject(r.start) || typeof r.start.line !== 'number') {
+      throw new Error(`a result without check_id, path or start.line: ${JSON.stringify(r).slice(0, 200)}`);
+    }
+  }
+  return /** @type {SemgrepReport} */ (raw);
+}
+
+/** A semgrep error's type; PartialParsing comes as ["PartialParsing", locations]. @param {SemgrepError} e */
+const errorType = (e) => (Array.isArray(e.type) ? e.type[0] : (e.type ?? '?'));
 
 /** @type {import('../run.mjs').Check} */
 export const semgrep = {
@@ -36,35 +63,34 @@ export const semgrep = {
     if (run.exitCode !== 0) return { ...base, status: 'ERROR', error: `semgrep exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}` };
     let report;
     try {
-      report = JSON.parse(readFileSync(reportFile, 'utf8'));
-      if (!Array.isArray(report.results) || !Array.isArray(report.errors)) throw new Error('no results or errors list');
+      report = readReport(readFileSync(reportFile, 'utf8'));
     } catch (e) {
       return { ...base, status: 'ERROR', error: `semgrep report cannot be read: ${errorMessage(e)}` };
     }
     // A file semgrep could not parse, or a rule that failed, means code was not looked at.
-    const problems = report.errors.filter((/** @type {any} */ e) => e.level !== 'info');
+    const problems = report.errors.filter((e) => e.level !== 'info');
     if (problems.length > 0) {
-      const shown = problems.slice(0, 5).map((/** @type {any} */ e) => `${Array.isArray(e.type) ? e.type[0] : e.type} in ${e.path ?? e.rule_id ?? '?'}: ${e.message ?? ''}`.trim());
+      const shown = problems.slice(0, 5).map((e) => `${errorType(e)} in ${e.path ?? e.rule_id ?? '?'}: ${e.message ?? ''}`.trim());
       return { ...base, status: 'ERROR', error: `semgrep reported ${problems.length} error(s): ${shown.join('; ')}` };
     }
-    const scanned = new Set((report.paths?.scanned ?? []).map((/** @type {string} */ p) => p.replaceAll('\\', '/')));
+    const scanned = new Set((report.paths?.scanned ?? []).map((p) => p.replaceAll('\\', '/')));
     const missed = files.filter((f) => !scanned.has(f));
     if (missed.length > 0) return { ...base, status: 'ERROR', error: `semgrep did not scan ${missed.join(', ')} (ignored or too large?)` };
 
     // Findings on changed lines fail; the rest of a touched file is counted, not judged.
-    const onChanged = (/** @type {any} */ r) => {
-      const change = ctx.scope.changes[String(r.path).replaceAll('\\', '/')];
+    const onChanged = (/** @type {SemgrepResult} */ r) => {
+      const change = ctx.scope.changes[r.path.replaceAll('\\', '/')];
       if (change === 'all') return true;
-      const from = Number(r.start?.line);
-      const to = Number(r.end?.line ?? from);
+      const from = r.start.line;
+      const to = r.end?.line ?? from;
       return Array.isArray(change) && change.some((l) => l >= from && l <= to);
     };
     const failing = report.results.filter(onChanged);
-    const findings = failing.map((/** @type {any} */ r) => ({
-      file: String(r.path).replaceAll('\\', '/'),
-      line: Number(r.start?.line) || undefined,
+    const findings = failing.map((r) => ({
+      file: r.path.replaceAll('\\', '/'),
+      line: r.start.line,
       rule: r.check_id,
-      message: `${r.extra?.severity ?? '?'} ${r.check_id}: ${String(r.extra?.message ?? '').split('\n')[0]}`,
+      message: `${r.extra?.severity ?? '?'} ${r.check_id}: ${(r.extra?.message ?? '').split('\n')[0]}`,
     }));
     return {
       ...base,

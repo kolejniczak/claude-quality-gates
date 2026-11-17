@@ -1,0 +1,31 @@
+// Reading JSON the runner does not control (tool reports, configs, ASTs). JSON.parse returns
+// `any`; these helpers return `unknown` and narrow it, so a report's shape is checked once at the
+// boundary and the code after it is typed. A report that fails the check is the check's ERROR.
+
+/**
+ * @param {string} text
+ * @returns {unknown}
+ */
+export const parseJson = (text) => /** @type {unknown} */ (JSON.parse(text));
+
+/**
+ * A plain object (not null, not an array).
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+export const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * An object whose listed properties are arrays: the envelope of a tool report.
+ * @template {string} K
+ * @param {unknown} value
+ * @param {K[]} keys
+ * @returns {value is Record<string, unknown> & Record<K, unknown[]>}
+ */
+export const hasArrays = (value, keys) => isObject(value) && keys.every((k) => Array.isArray(value[k]));
+
+/** @param {unknown} value @returns {string | undefined} */
+export const asString = (value) => (typeof value === 'string' ? value : undefined);
+
+/** @param {unknown} value @returns {number | undefined} */
+export const asNumber = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
