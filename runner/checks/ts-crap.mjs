@@ -18,11 +18,28 @@
 
 import { crapScore, displayScore } from './crap.mjs';
 import { errorMessage } from '../exec.mjs';
+import { isObject } from '../json.mjs';
 
 /**
- * @typedef {{ line: number, column: number | null }} Pos
+ * The typescript-estree AST, as types only: the parser is the target repo's, loaded at run time.
+ * @typedef {import('@typescript-eslint/types').TSESTree.Node} Node
+ * @typedef {import('@typescript-eslint/types').TSESTree.FunctionDeclaration
+ *   | import('@typescript-eslint/types').TSESTree.FunctionExpression
+ *   | import('@typescript-eslint/types').TSESTree.ArrowFunctionExpression} Fn
+ * @typedef {import('@typescript-eslint/types').TSESTree.ClassDeclaration | import('@typescript-eslint/types').TSESTree.ClassExpression} Class
+ * @typedef {import('@typescript-eslint/types').TSESTree.MethodDefinition
+ *   | import('@typescript-eslint/types').TSESTree.Property
+ *   | import('@typescript-eslint/types').TSESTree.PropertyDefinition} Member
+ */
+
+/**
+ * The part of Istanbul's file coverage the check reads. Source-mapped end columns can be null.
+ * @typedef {{ line: number, column?: number | null }} Pos
  * @typedef {{ start: Pos, end: Pos }} Loc
- * @typedef {{ statementMap: Record<string, Loc>, s: Record<string, number>, fnMap: Record<string, { name: string, decl: Loc, loc: Loc }>, f: Record<string, number> }} FileCoverage
+ * @typedef {{
+ *   statementMap: Record<string, Loc>, s: Record<string, number | undefined>,
+ *   fnMap: Record<string, { name: string, decl?: Loc, loc: Loc }>, f: Record<string, number | undefined>,
+ * }} FileCoverage
  * @typedef {{
  *   name: string, startLine: number, endLine: number, complexity: number, statements: number,
  *   covered: number, coverage: number, crap: number, changed: boolean,
@@ -32,7 +49,7 @@ import { errorMessage } from '../exec.mjs';
  *   findings: { file: string, line: number, function: string, crap: number, message: string }[],
  *   synthetic: { line: number, reason: string }[],
  * }} TsCrapResult
- * @typedef {{ node: any, owner: any, name: string, start: Pos, end: Pos, ownerStart: Pos, ownerEnd: Pos, complexity: number, fns: string[], statements: string[] }} Unit
+ * @typedef {{ node: Fn, owner: Fn | Member, name: string, start: Pos, end: Pos, ownerStart: Pos, ownerEnd: Pos, complexity: number, fns: string[], statements: string[] }} Unit
  */
 
 const FUNCTION = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
@@ -44,18 +61,20 @@ const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
 
 /**
  * @param {{
- *   file: string, source: string, coverage: FileCoverage | undefined,
- *   parse: (code: string, options: object) => any,
+ *   file: string, source: string, coverage: unknown,
+ *   parse: (code: string, options: object) => unknown,
  *   changes: 'all' | number[], limit: number,
  * }} input
  * @returns {TsCrapResult}
  */
-export function scoreTsCrap({ file, source, coverage, parse, changes, limit }) {
+export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, changes, limit }) {
   /** @type {TsCrapResult} */
   const out = { status: 'PASS', functions: [], findings: [], synthetic: [] };
   /** @param {string} message @returns {TsCrapResult} */
   const mappingError = (message) => ({ ...out, status: 'ERROR', error: `${file}: ${message}` });
-  if (!coverage) return mappingError('no Istanbul coverage for this file; was it excluded from coverage, or not under test?');
+  if (!rawCoverage) return mappingError('no Istanbul coverage for this file; was it excluded from coverage, or not under test?');
+  const coverage = readCoverage(rawCoverage);
+  if (typeof coverage === 'string') return mappingError(`malformed Istanbul coverage: ${coverage}`);
 
   let ast;
   try {
@@ -63,17 +82,18 @@ export function scoreTsCrap({ file, source, coverage, parse, changes, limit }) {
   } catch (e) {
     return mappingError(`cannot be parsed: ${errorMessage(e)}`);
   }
+  if (!isNode(ast)) return mappingError('the parser returned no syntax tree');
 
   /** @type {Unit[]} */
   const units = [];
-  /** @type {any[]} */
+  /** @type {Class[]} */
   const classes = [];
   walk(ast, [], (node, parents) => {
-    if (CLASS.has(node.type)) classes.push(node);
-    if (!FUNCTION.has(node.type) || !node.body) return;
+    if (isClass(node)) classes.push(node);
+    if (!isFunction(node) || !node.body) return;
     const parent = parents.at(-1);
-    const owner = parent && ['MethodDefinition', 'Property', 'PropertyDefinition'].includes(parent.type) && parent.value === node ? parent : node;
-    const enclosing = [...parents].reverse().find((p) => FUNCTION.has(p.type) && p.body);
+    const owner = parent && isMember(parent) && parent.value === node ? parent : node;
+    const enclosing = [...parents].reverse().find((p) => isFunction(p) && p.body);
     const outerUnit = enclosing && units.find((u) => u.node === enclosing);
     const own = nameOf(node, owner, parents, source);
     units.push({
@@ -98,7 +118,7 @@ export function scoreTsCrap({ file, source, coverage, parse, changes, limit }) {
       continue;
     }
     const cls = classes.find((c) => same(c.loc.start, at));
-    if (cls && !cls.body.body.some((/** @type {any} */ m) => m.type === 'MethodDefinition' && m.kind === 'constructor')) {
+    if (cls && !cls.body.body.some((m) => is(m, 'MethodDefinition') && m.kind === 'constructor')) {
       out.synthetic.push({ line: at.line, reason: 'class field initializers (no constructor in the source)' });
       continue;
     }
@@ -140,8 +160,69 @@ export function scoreTsCrap({ file, source, coverage, parse, changes, limit }) {
 }
 
 /**
+ * Istanbul's coverage for one file, checked: each statement and function location, and the hit
+ * counts. Returns the coverage, or what is wrong with it.
+ * @param {unknown} value
+ * @returns {FileCoverage | string}
+ */
+function readCoverage(value) {
+  if (!isObject(value) || !isObject(value.statementMap) || !isObject(value.s) || !isObject(value.fnMap) || !isObject(value.f)) {
+    return 'no statementMap, s, fnMap or f';
+  }
+  for (const [id, st] of Object.entries(value.statementMap)) {
+    if (!isLoc(st)) return `statement ${id} has no start and end line`;
+  }
+  for (const [id, fn] of Object.entries(value.fnMap)) {
+    if (!isObject(fn) || typeof fn.name !== 'string' || !isLoc(fn.loc) || (fn.decl !== undefined && !isLoc(fn.decl))) {
+      return `function ${id} has no name or location`;
+    }
+  }
+  for (const [key, counts] of Object.entries({ s: value.s, f: value.f })) {
+    const bad = Object.entries(counts).find(([, n]) => typeof n !== 'number');
+    if (bad) return `${key}["${bad[0]}"] is not a count`;
+  }
+  return /** @type {FileCoverage} */ (value);
+}
+
+/** @param {unknown} v @returns {v is Pos} */
+const isPos = (v) => isObject(v) && typeof v.line === 'number' && (v.column === undefined || v.column === null || typeof v.column === 'number');
+/** @param {unknown} v @returns {v is Loc} */
+const isLoc = (v) => isObject(v) && isPos(v.start) && isPos(v.end);
+
+/**
+ * The parser's `parse` from its module (ESM, or CommonJS under `default`), or undefined.
+ * @param {unknown} mod
+ * @returns {((code: string, options: object) => unknown) | undefined}
+ */
+export function parserFrom(mod) {
+  if (!isObject(mod)) return undefined;
+  const parse = mod.parse ?? (isObject(mod.default) ? mod.default.parse : undefined);
+  return typeof parse === 'function' ? /** @type {(code: string, options: object) => unknown} */ (parse) : undefined;
+}
+
+/** An AST node: an object with a string `type`. @param {unknown} v @returns {v is Node} */
+const isNode = (v) => isObject(v) && typeof v.type === 'string';
+/**
+ * The nodes whose `type` is the string T. `type` is the AST_NODE_TYPES enum, which exists here
+ * only as a type, so nodes are compared by the enum's string value.
+ * @template {string} T
+ * @typedef {Node extends infer N ? N extends { type: infer K extends string } ? (`${K}` extends T ? N : never) : never : never} NodeOfType
+ */
+/**
+ * @template {`${Node['type']}`} T
+ * @param {Node} node @param {T} type @returns {node is NodeOfType<T>}
+ */
+const is = (node, type) => `${node.type}` === type;
+/** @param {Node} node @returns {node is Fn} */
+const isFunction = (node) => FUNCTION.has(node.type);
+/** @param {Node} node @returns {node is Class} */
+const isClass = (node) => CLASS.has(node.type);
+/** A class or object member, whose value may be a function. @param {Node} node @returns {node is Member} */
+const isMember = (node) => is(node, 'MethodDefinition') || is(node, 'Property') || is(node, 'PropertyDefinition');
+
+/**
  * Visit every node with its ancestors.
- * @param {any} node @param {any[]} parents @param {(node: any, parents: any[]) => void} visit
+ * @param {Node} node @param {Node[]} parents @param {(node: Node, parents: Node[]) => void} visit
  */
 function walk(node, parents, visit) {
   visit(node, parents);
@@ -149,46 +230,46 @@ function walk(node, parents, visit) {
   for (const child of children(node)) walk(child, next, visit);
 }
 
-/** @param {any} node @returns {any[]} */
+/** @param {Node} node @returns {Node[]} */
 function children(node) {
-  /** @type {any[]} */
+  /** @type {Node[]} */
   const out = [];
   for (const [key, value] of Object.entries(node)) {
     if (key === 'parent' || key === 'loc' || key === 'range') continue;
-    if (Array.isArray(value)) out.push(...value.filter((v) => v && typeof v.type === 'string'));
-    else if (value && typeof value.type === 'string') out.push(value);
+    if (Array.isArray(value)) out.push(.../** @type {unknown[]} */ (value).filter(isNode));
+    else if (isNode(value)) out.push(value);
   }
   return out;
 }
 
-/** Decision points in a function's own code (parameters and body, not nested functions). @param {any} fn */
+/** Decision points in a function's own code (parameters and body, not nested functions). @param {Fn} fn */
 function decisions(fn) {
   let n = 0;
-  /** @param {any} node */
+  /** @param {Node} node */
   const visit = (node) => {
-    if (node !== fn && FUNCTION.has(node.type)) return;
+    if (node !== fn && isFunction(node)) return;
     if (DECISION.has(node.type)) n++;
-    else if (node.type === 'SwitchCase' && node.test) n++;
-    else if (node.type === 'AssignmentExpression' && ['&&=', '||=', '??='].includes(node.operator)) n++;
-    else if ((node.type === 'MemberExpression' || node.type === 'CallExpression') && node.optional) n++;
+    else if (is(node, 'SwitchCase') && node.test) n++;
+    else if (is(node, 'AssignmentExpression') && ['&&=', '||=', '??='].includes(node.operator)) n++;
+    else if ((is(node, 'MemberExpression') || is(node, 'CallExpression')) && node.optional) n++;
     for (const child of children(node)) visit(child);
   };
   visit(fn);
   return n;
 }
 
-/** @param {any} fn @param {any} owner @param {any[]} parents @param {string} source */
+/** @param {Fn} fn @param {Fn | Member} owner @param {Node[]} parents @param {string} source */
 function nameOf(fn, owner, parents, source) {
-  const key = (/** @type {any} */ k) => (k.type === 'Identifier' ? k.name : k.type === 'PrivateIdentifier' ? `#${k.name}` : source.slice(k.range[0], k.range[1]));
-  if (owner.type === 'MethodDefinition' || owner.type === 'PropertyDefinition') {
-    const cls = [...parents].reverse().find((p) => CLASS.has(p.type));
+  const key = (/** @type {Node} */ k) => (is(k, 'Identifier') ? k.name : is(k, 'PrivateIdentifier') ? `#${k.name}` : source.slice(k.range[0], k.range[1]));
+  if (is(owner, 'MethodDefinition') || is(owner, 'PropertyDefinition')) {
+    const cls = [...parents].reverse().find(isClass);
     return `${cls?.id?.name ?? '(class)'}.${key(owner.key)}`;
   }
-  if (owner.type === 'Property') return key(owner.key);
+  if (is(owner, 'Property')) return key(owner.key);
   if (fn.id) return fn.id.name;
   const parent = parents.at(-1);
-  if (parent?.type === 'VariableDeclarator' && parent.id.type === 'Identifier') return parent.id.name;
-  if (parent?.type === 'AssignmentExpression') return source.slice(parent.left.range[0], parent.left.range[1]);
+  if (parent && is(parent, 'VariableDeclarator') && is(parent.id, 'Identifier')) return parent.id.name;
+  if (parent && is(parent, 'AssignmentExpression')) return source.slice(parent.left.range[0], parent.left.range[1]);
   return `(anonymous ${fn.loc.start.line}:${fn.loc.start.column})`;
 }
 

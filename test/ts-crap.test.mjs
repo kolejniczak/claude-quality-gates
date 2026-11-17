@@ -100,6 +100,32 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
     expect(score({ coverage: undefined })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/fixture\.tsx: no Istanbul coverage for this file/) });
   });
 
+  test('coverage that is not Istanbul file coverage', () => {
+    expect(score({ coverage: { path: 'src/fixture.tsx' } })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/malformed Istanbul coverage: no statementMap, s, fnMap or f/) });
+  });
+
+  test('a statement without a start line', () => {
+    const cov = coverage();
+    cov.statementMap['0'] = { start: { column: 17 }, end: { line: 2, column: null } };
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/malformed Istanbul coverage: statement 0 has no start and end line/) });
+  });
+
+  test('a function without a location', () => {
+    const cov = coverage();
+    delete cov.fnMap['1'].loc;
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/malformed Istanbul coverage: function 1 has no name or location/) });
+  });
+
+  test('a hit count that is not a number', () => {
+    const cov = coverage();
+    cov.s['0'] = '1';
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/malformed Istanbul coverage: s\["0"\] is not a count/) });
+  });
+
+  test('a parser that returns no syntax tree', () => {
+    expect(score({ parse: () => null })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/the parser returned no syntax tree/) });
+  });
+
   test('source that does not parse', () => {
     expect(score({ source: 'export function (' })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cannot be parsed/) });
   });
