@@ -150,7 +150,9 @@ The runner checks the version of each tool and prints its install command when i
 | osv-scanner | 2.7.1 | `go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1`, or the release binary |
 
 **Installed on 2026-11-17.** Both are release binaries, checked against each release's SHA-256
-checksum file and copied into `C:\Users\kolej\bin`, which is on PATH. Go is not installed here,
+checksum file and copied into `C:\Users\kolej\bin`. Git Bash puts that folder on PATH by
+itself; for PowerShell and every other Windows program it was added to the user PATH. Open a new
+terminal after changing PATH. Go is not installed here,
 so the `go install` hints don't apply. On tempo, gitleaks passes the branch's commits, and
 osv-scanner reports "no packages" (exit 128): with central package management, no `.csproj` or
 `Directory.*.props` file shows resolved versions.
