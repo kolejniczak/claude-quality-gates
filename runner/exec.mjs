@@ -253,3 +253,9 @@ export function parseVersion(text) {
  * @param {string} text
  */
 export const tail = (text) => text.trim().split(/\r?\n/).slice(-15).join('\n').slice(-2000);
+
+/**
+ * The message of a caught value, which need not be an Error.
+ * @param {unknown} e
+ */
+export const errorMessage = (e) => (e instanceof Error ? e.message : String(e));

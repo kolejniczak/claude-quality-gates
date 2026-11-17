@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tail } from '../exec.mjs';
+import { tail, errorMessage } from '../exec.mjs';
 import { git } from '../git.mjs';
 
 // Gitleaks exits 1 for a scan error as well as for leaks by default; --exit-code 2 tells them apart.
@@ -10,7 +10,8 @@ const LEAKS = 2;
 // logs ERR and then reports "no leaks found" with exit 0. Silence that warning, and treat an
 // ERR line as an error so a scan that did not happen can never pass.
 const GIT_ENV = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.safecrlf', GIT_CONFIG_VALUE_0: 'false' };
-const ANSI = /\x1b\[[0-9;]*m/g;
+// Built from the escape code, so the source holds no control character.
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 const LOGGED_ERROR = /^\S+\s+(?:ERR|FTL)\s+(.*)$/m;
 
 /**
@@ -104,7 +105,7 @@ function readScan(run, reportFile) {
     leaks = JSON.parse(readFileSync(reportFile, 'utf8'));
     if (!Array.isArray(leaks)) throw new Error('report is not a JSON array');
   } catch (e) {
-    return `gitleaks report cannot be read: ${e instanceof Error ? e.message : e}`;
+    return `gitleaks report cannot be read: ${errorMessage(e)}`;
   }
   if (run.exitCode === 0 && leaks.length > 0) return `gitleaks exited 0 but its report lists ${leaks.length} leak(s)`;
   if (run.exitCode === LEAKS && leaks.length === 0) return 'gitleaks reported leaks but its report lists none';

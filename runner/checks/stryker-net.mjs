@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { ToolMissingError, findOnPath, tail } from '../exec.mjs';
+import { ToolMissingError, findOnPath, tail, errorMessage } from '../exec.mjs';
 import { auditFiles, targetLabel, trackedFiles } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
 import { evaluateMutation } from '../mutation/report.mjs';
@@ -67,7 +67,7 @@ export const strykerNet = {
     try {
       report = JSON.parse(readFileSync(reportFile, 'utf8'));
     } catch (e) {
-      return { ...base, status: 'ERROR', error: `Stryker.NET report cannot be read (exit ${run.exitCode}): ${e instanceof Error ? e.message : e}` };
+      return { ...base, status: 'ERROR', error: `Stryker.NET report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}` };
     }
     const outcome = evaluateMutation({
       tool: 'Stryker.NET',

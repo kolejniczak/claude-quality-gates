@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tail } from '../exec.mjs';
+import { tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
 
 /** @type {import('../run.mjs').Check} */
@@ -39,7 +39,7 @@ export const semgrep = {
       report = JSON.parse(readFileSync(reportFile, 'utf8'));
       if (!Array.isArray(report.results) || !Array.isArray(report.errors)) throw new Error('no results or errors list');
     } catch (e) {
-      return { ...base, status: 'ERROR', error: `semgrep report cannot be read: ${e instanceof Error ? e.message : e}` };
+      return { ...base, status: 'ERROR', error: `semgrep report cannot be read: ${errorMessage(e)}` };
     }
     // A file semgrep could not parse, or a rule that failed, means code was not looked at.
     const problems = report.errors.filter((/** @type {any} */ e) => e.level !== 'info');

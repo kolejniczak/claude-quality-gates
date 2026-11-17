@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileKind } from '../file-kinds.mjs';
 import { trackedFiles } from '../mutation/common.mjs';
-import { tail } from '../exec.mjs';
+import { tail, errorMessage } from '../exec.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
 import { relativeTo } from './crap.mjs';
 
@@ -30,7 +30,7 @@ export const eslint = {
           results = JSON.parse(readFileSync(reportFile, 'utf8'));
           if (!Array.isArray(results)) throw new Error('report is not a JSON array');
         } catch (e) {
-          return { ...base, status: 'ERROR', error: `${pkg.path}: eslint report cannot be read: ${e instanceof Error ? e.message : e}` };
+          return { ...base, status: 'ERROR', error: `${pkg.path}: eslint report cannot be read: ${errorMessage(e)}` };
         }
         if (results.length === 0) return { ...base, status: 'ERROR', error: `${pkg.path}: eslint linted no files` };
         // Warnings fail too, as TreatWarningsAsErrors does in the .NET recipe.

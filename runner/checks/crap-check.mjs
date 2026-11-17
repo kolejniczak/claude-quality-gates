@@ -9,7 +9,15 @@ export const crapCheck = {
   name: 'crap',
   kind: 'change-scoped',
   applies: (config) => Boolean(config.stacks.dotnet),
-  async run(ctx) {
+  // Reads files only, so the work is synchronous; run returns its promise.
+  run: (ctx) => Promise.resolve(crapOutcome(ctx)),
+};
+
+/**
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @returns {import('../run.mjs').Outcome}
+ */
+function crapOutcome(ctx) {
     const dotnet = /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet);
     const tests = ctx.results.get('dotnet-tests');
     if (!tests) return { status: 'ERROR', error: 'the dotnet-tests check did not run in this run, so there is no coverage' };
@@ -17,7 +25,8 @@ export const crapCheck = {
     if (tests.status !== 'PASS') {
       return { status: 'ERROR', error: `dotnet-tests is ${tests.status}; coverage from this run is not trusted` };
     }
-    const coverageDir = String(tests.details?.coverageDir ?? '');
+    const coverageDir = tests.details?.coverageDir;
+    if (typeof coverageDir !== 'string' || !coverageDir) return { status: 'ERROR', error: 'dotnet-tests recorded no coverage folder' };
     const reports = readdirSync(coverageDir, { recursive: true })
       .map(String)
       .filter((f) => f.endsWith('.cobertura.xml'))
@@ -53,5 +62,4 @@ export const crapCheck = {
         markers: evaluation.markers,
       },
     };
-  },
-};
+}

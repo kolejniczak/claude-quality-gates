@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
-import { tail } from '../exec.mjs';
+import { tail, errorMessage } from '../exec.mjs';
 import { auditFiles, targetLabel, trackedFiles } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
 import { evaluateMutation } from '../mutation/report.mjs';
@@ -129,7 +129,7 @@ async function runPackage(ctx, pkg, command, plan) {
       }
       return { status: 'SKIP', skipReason: `${n} file${n === 1 ? '' : 's'} in scope, but StrykerJS instrumented 0 mutants (0 evaluated)`, details };
     }
-    return { ...base, status: 'ERROR', error: `${pkg.path}: StrykerJS report cannot be read (exit ${run.exitCode}): ${e instanceof Error ? e.message : e}. ${tail(run.stdout + run.stderr)}` };
+    return { ...base, status: 'ERROR', error: `${pkg.path}: StrykerJS report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}. ${tail(run.stdout + run.stderr)}` };
   }
   const outcome = evaluateMutation({
     tool: 'StrykerJS',

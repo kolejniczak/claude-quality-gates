@@ -5,6 +5,7 @@
 // before scoring. Scores are compared unrounded; they are only rounded for display.
 
 import { childrenNamed, parseXml } from '../xml.mjs';
+import { errorMessage } from '../exec.mjs';
 
 /**
  * @typedef {{ path: string, text: string }} Report
@@ -63,7 +64,7 @@ export function evaluateCrap(input) {
   try {
     all = mergeReports(input.reports, repoRoot);
   } catch (e) {
-    return fail(e instanceof Error ? e.message : String(e));
+    return fail(errorMessage(e));
   }
 
   const production = Object.keys(changes)
@@ -170,7 +171,7 @@ function mergeReports(reports, repoRoot) {
     try {
       root = parseXml(report.text);
     } catch (e) {
-      throw new Error(`Coverage report ${report.path} cannot be read: ${e instanceof Error ? e.message : e}`);
+      throw new Error(`Coverage report ${report.path} cannot be read: ${errorMessage(e)}`);
     }
     if (root.name !== 'coverage') throw new Error(`Coverage report ${report.path} is not Cobertura (root <${root.name}>)`);
     for (const packages of childrenNamed(root, 'packages')) {

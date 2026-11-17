@@ -268,7 +268,7 @@ describe('vitest', () => {
   });
 
   test('without @vitest/coverage-istanbul in the lock file it is ERROR naming the install', async () => {
-    const { '@vitest/coverage-istanbul': _, ...noCoverage } = LOCKED;
+    const noCoverage = Object.fromEntries(Object.entries(LOCKED).filter(([name]) => name !== '@vitest/coverage-istanbul'));
     const repo = tsRepo({ vitest: vitestTool({ total: 3 }) }, { locked: noCoverage });
     const { result } = await repo.gate(only('vitest'));
     expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/@vitest\/coverage-istanbul is not installed.*npm install --save-dev @vitest\/coverage-istanbul/) });

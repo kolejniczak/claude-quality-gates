@@ -12,7 +12,7 @@
 //   findings or a score change: `{ metadata, results: [{ name, old-score?, new-score?, findings }] }`.
 //   Other changed files are scored with `cs review --output-format json <file>`.
 
-import { ToolMissingError, tail } from '../exec.mjs';
+import { ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
 
 const NOT_CHECKED = 'Code Health not checked';
@@ -29,7 +29,7 @@ export const codescene = {
       tool = await ctx.tool('cs');
     } catch (e) {
       if (e instanceof ToolMissingError) return { status: 'SKIP', skipReason: `cs (CodeScene CLI) is not installed; ${NOT_CHECKED}` };
-      const skip = noLicence(String(e instanceof Error ? e.message : e));
+      const skip = noLicence(errorMessage(e));
       if (skip) return skip;
       throw e;
     }
@@ -71,7 +71,7 @@ export const codescene = {
       results = JSON.parse(delta.stdout).results;
       if (!Array.isArray(results)) throw new Error('no results list');
     } catch (e) {
-      return { status: 'ERROR', toolVersion, error: `cs delta output cannot be read (${e instanceof Error ? e.message : e}): ${tail(delta.stdout)}` };
+      return { status: 'ERROR', toolVersion, error: `cs delta output cannot be read (${errorMessage(e)}): ${tail(delta.stdout)}` };
     }
 
     /** @type {Record<string, number | null>} */

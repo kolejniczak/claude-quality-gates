@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { validate } from './json-schema.mjs';
+import { errorMessage } from './exec.mjs';
 
 export const CONFIG_PATH = '.claude/quality-gates.json';
 const SCHEMA = JSON.parse(readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8'));
@@ -61,7 +62,7 @@ export function loadConfig(repoRoot) {
   try {
     raw = JSON.parse(text);
   } catch (e) {
-    throw new ConfigError(`${CONFIG_PATH} is not valid JSON: ${e instanceof Error ? e.message : e}`);
+    throw new ConfigError(`${CONFIG_PATH} is not valid JSON: ${errorMessage(e)}`);
   }
   const problems = validate(raw, SCHEMA);
   if (problems.length > 0) {

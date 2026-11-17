@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TomlDateTime, parseToml } from '../toml.mjs';
-import { tail } from '../exec.mjs';
+import { tail, errorMessage } from '../exec.mjs';
 
 const VULNS_FOUND = 1;
 const NO_PACKAGES = 128;
@@ -24,7 +24,7 @@ export const osvScanner = {
       try {
         audit = auditExceptions(readFileSync(configFile, 'utf8'), policy.config, ctx.now());
       } catch (e) {
-        return { status: 'ERROR', error: `${policy.config} cannot be read: ${e instanceof Error ? e.message : e}` };
+        return { status: 'ERROR', error: `${policy.config} cannot be read: ${errorMessage(e)}` };
       }
     }
     const tool = await ctx.tool('osv-scanner');
@@ -63,7 +63,7 @@ export const osvScanner = {
     try {
       vulns = readVulnerabilities(readFileSync(reportFile, 'utf8'), policy.config);
     } catch (e) {
-      return { ...base, status: 'ERROR', error: `osv-scanner report cannot be read: ${e instanceof Error ? e.message : e}` };
+      return { ...base, status: 'ERROR', error: `osv-scanner report cannot be read: ${errorMessage(e)}` };
     }
     if ((run.exitCode === VULNS_FOUND) !== vulns.length > 0) {
       return {

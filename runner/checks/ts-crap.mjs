@@ -17,6 +17,7 @@
 // is checked by line only.
 
 import { crapScore, displayScore } from './crap.mjs';
+import { errorMessage } from '../exec.mjs';
 
 /**
  * @typedef {{ line: number, column: number | null }} Pos
@@ -60,7 +61,7 @@ export function scoreTsCrap({ file, source, coverage, parse, changes, limit }) {
   try {
     ast = parse(source, { loc: true, range: true, jsx: /\.[cm]?[jt]sx$/.test(file) });
   } catch (e) {
-    return mappingError(`cannot be parsed: ${e instanceof Error ? e.message : e}`);
+    return mappingError(`cannot be parsed: ${errorMessage(e)}`);
   }
 
   /** @type {Unit[]} */

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
-import { PINNED, tail } from '../exec.mjs';
+import { PINNED, tail, errorMessage } from '../exec.mjs';
 
 /** @type {import('../run.mjs').Check} */
 export const jscpd = {
@@ -41,7 +41,7 @@ export const jscpd = {
       return {
         ...base,
         status: 'ERROR',
-        error: `jscpd report cannot be read (exit ${run.exitCode}): ${e instanceof Error ? e.message : e}. ${tail(run.stderr || run.stdout)}`,
+        error: `jscpd report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}. ${tail(run.stderr || run.stdout)}`,
       };
     }
     const total = report?.statistics?.total;

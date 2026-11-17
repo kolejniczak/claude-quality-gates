@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { ToolMissingError, parseVersion, runTool } from './exec.mjs';
+import { ToolMissingError, parseVersion, runTool, errorMessage } from './exec.mjs';
 
 export class NodeToolError extends Error {}
 
@@ -23,7 +23,7 @@ export function findLock(repoRoot, pkgDir) {
       try {
         lock = JSON.parse(readFileSync(npm, 'utf8'));
       } catch (e) {
-        throw new NodeToolError(`${npm} cannot be read: ${e instanceof Error ? e.message : e}`);
+        throw new NodeToolError(`${npm} cannot be read: ${errorMessage(e)}`);
       }
       if (!lock.packages) throw new NodeToolError(`${npm} is lockfileVersion ${lock.lockfileVersion}; the runner reads version 2 or 3 (npm 7+).`);
       return { path: npm, dir, lock };

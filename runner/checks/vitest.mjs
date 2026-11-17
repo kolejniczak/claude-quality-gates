@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tail } from '../exec.mjs';
+import { tail, errorMessage } from '../exec.mjs';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { relativeTo } from './crap.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
@@ -46,7 +46,7 @@ export const vitest = {
         try {
           results = JSON.parse(readFileSync(resultsFile, 'utf8'));
         } catch (e) {
-          return { ...base, status: 'ERROR', error: `${pkg.path}: vitest (exit ${run.exitCode}) wrote no readable results: ${e instanceof Error ? e.message : e}. ${tail(run.stderr || run.stdout)}` };
+          return { ...base, status: 'ERROR', error: `${pkg.path}: vitest (exit ${run.exitCode}) wrote no readable results: ${errorMessage(e)}. ${tail(run.stderr || run.stdout)}` };
         }
         const total = Number(results.numTotalTests);
         const failed = Number(results.numFailedTests);

@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { git } from './git.mjs';
 import { CHECKS, MUTATION_CHECKS, runGates } from './run.mjs';
+import { errorMessage } from './exec.mjs';
 
 export const USAGE = [
   'usage: cli.mjs --mode <commit|push|manual> [--base <ref>] [--repo <dir>] [--only <check,...>] [--report-only]',
@@ -52,7 +53,7 @@ export async function main(argv, io = {}) {
         allowPositionals: true,
       }));
     } catch (e) {
-      return usage(String(e instanceof Error ? e.message : e));
+      return usage(errorMessage(e));
     }
     const mutate = positionals[0] === 'mutate';
     if (mutate) positionals = positionals.slice(1);
@@ -108,7 +109,7 @@ export async function main(argv, io = {}) {
     if (reportOnly) return 0;
     return report.verdict === 'PASS' ? 0 : 1;
   } catch (e) {
-    log(`ERROR runner: ${e instanceof Error ? (e.stack ?? e.message) : e}`);
+    log(`ERROR runner: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
     return reportOnly ? 0 : 1;
   }
 }

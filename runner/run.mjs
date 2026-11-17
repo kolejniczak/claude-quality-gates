@@ -5,7 +5,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { ConfigError, gatedPaths, loadConfig } from './config.mjs';
-import { PINNED, ToolMissingError, findOnPath, parseVersion, runTool } from './exec.mjs';
+import { PINNED, ToolMissingError, findOnPath, parseVersion, runTool, errorMessage } from './exec.mjs';
 import { git } from './git.mjs';
 import { ScopeError, resolveScope } from './scope.mjs';
 import { crapCheck } from './checks/crap-check.mjs';
@@ -214,7 +214,7 @@ async function runCheck(check, ctx) {
   try {
     outcome = await check.run(ctx);
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const message = errorMessage(e);
     outcome = { status: 'ERROR', error: message };
   }
   if (outcome.status === 'SKIP' && !outcome.skipReason) {
@@ -255,7 +255,7 @@ async function resolvePinnedTool(name, config, cwd, fallback) {
   try {
     run = await runTool(full, [...pin.versionArgs], { cwd, timeoutMs: 120_000 });
   } catch (e) {
-    throw new ToolMissingError(name, `${pin.install} (${e instanceof Error ? e.message : e})`);
+    throw new ToolMissingError(name, `${pin.install} (${errorMessage(e)})`);
   }
   const version = parseVersion(`${run.stdout}\n${run.stderr}`);
   if (run.timedOut || version === null) {

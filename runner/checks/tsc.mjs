@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { tail } from '../exec.mjs';
+import { tail, errorMessage } from '../exec.mjs';
 import { forChangedPackages, inRepo, packageTool } from './ts-packages.mjs';
 
 /** @type {import('../run.mjs').Check} */
@@ -17,7 +17,7 @@ export const tsc = {
         try {
           projects = ctx.config.checks.tsc.projects ?? defaultProjects(pkg.dir);
         } catch (e) {
-          return { status: 'ERROR', error: `${pkg.path}: ${e instanceof Error ? e.message : e}` };
+          return { status: 'ERROR', error: `${pkg.path}: ${errorMessage(e)}` };
         }
         /** @type {import('../run.mjs').Finding[]} */
         const findings = [];

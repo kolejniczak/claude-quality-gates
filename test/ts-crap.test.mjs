@@ -41,7 +41,7 @@ describe('scoreTsCrap on real Istanbul output', () => {
     expect(result.error).toBeUndefined();
     expect(
       result.functions.map((f) => ({ name: f.name, line: f.startLine, complexity: f.complexity, statements: f.statements, covered: f.covered })),
-    ).toEqual(EXPECTED.map(({ crap: _, ...rest }) => rest));
+    ).toEqual(EXPECTED.map((e) => ({ name: e.name, line: e.line, complexity: e.complexity, statements: e.statements, covered: e.covered })));
     for (const [i, f] of result.functions.entries()) expect(f.crap, f.name).toBeCloseTo(EXPECTED[i].crap, 10);
   });
 
