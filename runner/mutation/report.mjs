@@ -6,9 +6,56 @@
 //   any survivor or no-coverage mutant              FAIL
 // A suppression without a mutator and a reason, or a blanket `all`, also FAILs.
 
+import { isObject } from '../json.mjs';
+
 /**
  * @typedef {{ killed: number, survived: number, noCoverage: number, timeout: number, ignored: number, compileError: number, runtimeError: number, pending: number }} Counts
  */
+
+/**
+ * The part of a mutation-testing-elements report the gate reads.
+ * @typedef {{ id: string, status: string, mutatorName: string, location: { start: { line: number, column: number } } }} Mutant
+ * @typedef {{ thresholds?: { high?: number, low?: number }, files: Record<string, { mutants?: Mutant[] }> }} MutationReport
+ */
+
+/** @param {unknown} m */
+const isMutant = (m) =>
+  isObject(m) &&
+  typeof m.id === 'string' &&
+  typeof m.status === 'string' &&
+  typeof m.mutatorName === 'string' &&
+  isObject(m.location) &&
+  isObject(m.location.start) &&
+  typeof m.location.start.line === 'number' &&
+  typeof m.location.start.column === 'number';
+
+/** @param {unknown} v */
+const optionalNumber = (v) => v === undefined || typeof v === 'number';
+
+/**
+ * The report, checked: thresholds, files, and each mutant's id, status, mutatorName and
+ * location.start. A string is the error message.
+ * @param {string} tool
+ * @param {unknown} report
+ * @returns {MutationReport | string}
+ */
+function readReport(tool, report) {
+  if (!isObject(report) || !isObject(report.files)) return `${tool}'s report has no files`;
+  const { thresholds } = report;
+  if (thresholds !== undefined && !(isObject(thresholds) && optionalNumber(thresholds.high) && optionalNumber(thresholds.low))) {
+    return `${tool}'s report has thresholds ${JSON.stringify(thresholds)}, not 100/100: the gate's configuration was not applied`;
+  }
+  for (const [key, file] of Object.entries(report.files)) {
+    if (!isObject(file) || (file.mutants !== undefined && !Array.isArray(file.mutants))) return `${tool}'s report has no mutants list for ${key}`;
+    /** @type {unknown[]} */
+    const mutants = file.mutants ?? [];
+    const bad = mutants.find((m) => !isMutant(m));
+    if (bad !== undefined) {
+      return `${tool}'s report has a mutant without id, status, mutatorName or location.start in ${key}: ${JSON.stringify(bad).slice(0, 200)}`;
+    }
+  }
+  return /** @type {MutationReport} */ (report);
+}
 
 // Statuses that mean a test run judged the mutant. Files outside the --mutate filter may still
 // list compile errors and ignored mutants.
@@ -22,7 +69,7 @@ const STATUS = /** @type {const} */ ({
 /**
  * @param {{
  *   tool: string,
- *   report: any,
+ *   report: unknown,
  *   requested: string[],
  *   toRepo: (key: string) => string,
  *   exitCode: number | null,
@@ -31,17 +78,18 @@ const STATUS = /** @type {const} */ ({
  * }} input
  * @returns {import('../run.mjs').Outcome}
  */
-export function evaluateMutation({ tool, report, requested, toRepo, exitCode, breakExit, audit }) {
+export function evaluateMutation({ tool, report: raw, requested, toRepo, exitCode, breakExit, audit }) {
   /** @param {string} error @returns {import('../run.mjs').Outcome} */
   const error = (error) => ({ status: 'ERROR', error });
-  if (!report || typeof report.files !== 'object' || report.files === null) return error(`${tool}'s report has no files`);
+  const report = readReport(tool, raw);
+  if (typeof report === 'string') return error(report);
   const { high, low } = report.thresholds ?? {};
   if (high !== 100 || low !== 100) {
     return error(`${tool}'s report has thresholds high ${high}, low ${low}, not 100/100: the gate's configuration was not applied`);
   }
 
-  /** @type {Map<string, any[]>} */
-  const files = new Map(Object.entries(report.files).map(([key, f]) => [toRepo(key), /** @type {any} */ (f).mutants ?? []]));
+  /** @type {Map<string, Mutant[]>} */
+  const files = new Map(Object.entries(report.files).map(([key, f]) => [toRepo(key), f.mutants ?? []]));
   for (const f of requested) {
     if (!files.has(f)) return error(`${f} is not in the report: wrong file selection, or the file belongs to nothing ${tool} mutated`);
   }
@@ -51,15 +99,15 @@ export function evaluateMutation({ tool, report, requested, toRepo, exitCode, br
     }
   }
 
-  const counted = countMutants(requested.map((f) => /** @type {any[]} */ (files.get(f))));
+  const counted = countMutants(requested.map((f) => files.get(f) ?? []));
   if (typeof counted === 'string') return error(counted);
   const counts = counted;
   /** @type {import('../run.mjs').Finding[]} */
   const findings = [];
   for (const f of requested) {
-    for (const m of /** @type {any[]} */ (files.get(f))) {
+    for (const m of files.get(f) ?? []) {
       if (m.status === 'Survived' || m.status === 'NoCoverage') {
-        const at = m.location?.start ?? {};
+        const at = m.location.start;
         findings.push({ file: f, line: at.line, mutator: m.mutatorName, message: `${m.status}: ${m.mutatorName} mutant at ${at.line}:${at.column}` });
       }
     }
@@ -92,7 +140,7 @@ export function evaluateMutation({ tool, report, requested, toRepo, exitCode, br
 
 /**
  * Mutants by status, or an error message for a status the schema does not know.
- * @param {any[][]} mutantLists
+ * @param {Mutant[][]} mutantLists
  * @returns {Counts | string}
  */
 export function countMutants(mutantLists) {
