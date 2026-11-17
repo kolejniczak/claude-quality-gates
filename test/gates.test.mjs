@@ -20,6 +20,8 @@ console.error('\\x1b[90m7:01PM\\x1b[0m \\x1b[31mERR\\x1b[0m [git] warning: LF wi
 fs.writeFileSync(arg('--report-path'), '[]'); process.exit(0);`,
   garbage: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
 fs.writeFileSync(arg('--report-path'), 'not json'); process.exit(0);`,
+  noFile: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
+fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', Commit: '' }])); process.exit(2);`,
   slow: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
 setTimeout(() => {}, 60000);`,
   old: `console.log('8.18.0');`,
@@ -128,6 +130,13 @@ describe('result contract', () => {
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
     expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report cannot be read/) });
+  });
+
+  test('a leak without a file or line is ERROR, not a finding in ""', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.noFile } });
+    changeCalcLine(repo, 5);
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report cannot be read: a leak without RuleID, File or StartLine/) });
   });
 
   test('--report-only exits 0 even when a required check blocks', async () => {
