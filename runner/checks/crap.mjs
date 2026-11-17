@@ -275,7 +275,10 @@ export function displayNames(rawClass, rawMethod) {
   return { className: segments.join('.'), method: sourceMethodName(method) };
 }
 
-/** @param {string} name */
+/**
+ * @param {string} name
+ * @returns {string}
+ */
 function sourceMethodName(name) {
   const local = /^<(.+?)>g__(.+?)\|[\d_]+$/.exec(name);
   if (local) return local[2];
