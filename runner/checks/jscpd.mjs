@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
 import { PINNED, tail } from '../exec.mjs';
@@ -62,11 +62,22 @@ export const jscpd = {
     if (run.exitCode === 0 && newClones > 0) {
       return { ...base, status: 'ERROR', error: `jscpd exited 0 with ${newClones} new clone(s)` };
     }
-    const findings = fresh.map((/** @type {any} */ d) => ({
-      file: d.firstFile?.name,
-      line: d.firstFile?.start,
-      message: `new clone of ${d.lines} lines: ${d.firstFile?.name}:${d.firstFile?.start}-${d.firstFile?.end} <-> ${d.secondFile?.name}:${d.secondFile?.start}-${d.secondFile?.end}`,
-    }));
+    // jscpd names a file relative to the path it scanned; the findings name it from the repo root.
+    const inRepo = (/** @type {string} */ name) => {
+      const n = String(name ?? '').replaceAll('\\', '/');
+      if (existsSync(join(ctx.repoRoot, n))) return n;
+      const path = policy.paths.find((p) => existsSync(join(ctx.repoRoot, p, n)));
+      return path ? `${path.replace(/\/$/, '')}/${n}` : n;
+    };
+    const findings = fresh.map((/** @type {any} */ d) => {
+      const first = inRepo(d.firstFile?.name);
+      const second = inRepo(d.secondFile?.name);
+      return {
+        file: first,
+        line: d.firstFile?.start,
+        message: `new clone of ${d.lines} lines: ${first}:${d.firstFile?.start}-${d.firstFile?.end} <-> ${second}:${d.secondFile?.start}-${d.secondFile?.end}`,
+      };
+    });
     return {
       ...base,
       status: findings.length ? 'FAIL' : 'PASS',

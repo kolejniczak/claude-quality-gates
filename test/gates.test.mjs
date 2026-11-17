@@ -368,6 +368,17 @@ describe('jscpd', () => {
     });
   });
 
+  test('names files relative to the repo, though jscpd names them relative to the path it scanned', async () => {
+    const relativeToPath = { ...clone(true), firstFile: { name: 'src\\Demo.Core\\Calc.cs', start: 10, end: 21 }, secondFile: { name: 'src\\Demo.Core\\Calc.cs', start: 40, end: 51 } };
+    const report = { duplicates: [relativeToPath], statistics: { total: { sources: 4, newClones: 1 } } };
+    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    changeCalcLine(repo, 5);
+    const { result } = await repo.gate(only('jscpd'));
+    expect(result('jscpd').findings).toEqual([
+      expect.objectContaining({ file: 'app/src/Demo.Core/Calc.cs', line: 10, message: 'new clone of 12 lines: app/src/Demo.Core/Calc.cs:10-21 <-> app/src/Demo.Core/Calc.cs:40-51' }),
+    ]);
+  });
+
   test('passes when every clone already existed at the base', async () => {
     const report = { duplicates: [clone(false)], statistics: { total: { sources: 4, newClones: 0 } } };
     const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 0) } });
