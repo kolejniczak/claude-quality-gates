@@ -1,6 +1,5 @@
 import { join } from 'node:path';
-import { ToolMissingError, findOnPath, parseVersion } from '../exec.mjs';
-import { tail } from './gitleaks.mjs';
+import { ToolMissingError, findOnPath, parseVersion, tail } from '../exec.mjs';
 
 /**
  * Changed files under the .NET stack's paths.

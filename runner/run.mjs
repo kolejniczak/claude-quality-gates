@@ -118,7 +118,7 @@ export async function runGates(input) {
   log(`scope   ${scope.description}`);
   log(`state   ${scope.stateId}`);
   log(`config  ${hash.slice(0, 12)}`);
-  for (const file of scope.dirty) log(`warning uncommitted in a gated path: ${file}`);
+  for (const file of scope.dirty) log(`warning uncommitted: ${file}`);
   report.notGated = config.stacks.python?.paths ?? [];
   if (report.notGated.length) log(`not gated (no recipe): ${report.notGated.join(', ')}`);
 

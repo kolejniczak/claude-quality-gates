@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
-import { tail } from './gitleaks.mjs';
+import { PINNED, tail } from '../exec.mjs';
 
 /** @type {import('../run.mjs').Check} */
 export const jscpd = {
@@ -14,7 +14,7 @@ export const jscpd = {
     if (!commits) return { status: 'ERROR', error: 'jscpd needs a base commit; it runs on push and manual scopes only' };
     // With no base commit (whole history) every clone is new: compare against the empty tree.
     const baseRef = commits.base ?? EMPTY_TREE;
-    const tool = await ctx.tool('jscpd', ['npx', '--yes', 'jscpd@5.4.2']);
+    const tool = await ctx.tool('jscpd', ['npx', '--yes', `jscpd@${PINNED.jscpd.version}`]);
     const run = await ctx.exec(tool.command, [
       ...policy.paths,
       '--reporters',

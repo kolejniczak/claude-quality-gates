@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { git } from './git.mjs';
-import { runGates } from './run.mjs';
+import { CHECKS, runGates } from './run.mjs';
 
 export const USAGE = 'usage: cli.mjs --mode <commit|push|manual> [--base <ref>] [--repo <dir>] [--only <check,...>] [--report-only]';
 
@@ -50,6 +50,14 @@ export async function main(argv, io = {}) {
       log(`--base applies to --mode manual only\n${USAGE}`);
       return reportOnly ? 0 : 2;
     }
+    const only = values.only?.split(',').map((s) => s.trim()).filter(Boolean);
+    const known = CHECKS.map((c) => c.name);
+    const unknown = (only ?? []).filter((name) => !known.includes(/** @type {any} */ (name)));
+    if (only && (only.length === 0 || unknown.length > 0)) {
+      // A typo must not become a run of no checks that passes.
+      log(`unknown check: ${unknown.join(', ') || '(none given)'}; checks are ${known.join(', ')}\n${USAGE}`);
+      return reportOnly ? 0 : 2;
+    }
     const start = resolve(values.repo ?? process.cwd());
     const top = git(start, ['rev-parse', '--show-toplevel'], { allowFail: true });
     const repoRoot = top.ok ? resolve(top.stdout.trim()) : start;
@@ -58,7 +66,7 @@ export async function main(argv, io = {}) {
       repoRoot,
       mode,
       base: values.base,
-      only: values.only?.split(',').map((s) => s.trim()).filter(Boolean),
+      only,
       reportOnly,
       log,
       now: io.now,

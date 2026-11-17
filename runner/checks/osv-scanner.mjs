@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TomlDateTime, parseToml } from '../toml.mjs';
-import { tail } from './gitleaks.mjs';
+import { tail } from '../exec.mjs';
 
 const VULNS_FOUND = 1;
 const NO_PACKAGES = 128;
@@ -28,13 +28,17 @@ export const osvScanner = {
       }
     }
     const tool = await ctx.tool('osv-scanner');
+    // Always pass --config: without it osv-scanner would pick up config files the runner never audited.
+    const usedConfig = hasConfig ? configFile : join(ctx.outDir, 'empty-osv-scanner.toml');
+    if (!hasConfig) writeFileSync(usedConfig, '');
     const reportFile = join(ctx.outDir, 'osv-scanner.json');
     const run = await ctx.exec(tool.command, [
       'scan',
       'source',
       '-r',
       ...policy.paths,
-      ...(hasConfig ? ['--config', configFile] : []),
+      '--config',
+      usedConfig,
       '--format',
       'json',
       '--output-file',
@@ -57,7 +61,7 @@ export const osvScanner = {
     }
     let vulns;
     try {
-      vulns = readVulnerabilities(readFileSync(reportFile, 'utf8'));
+      vulns = readVulnerabilities(readFileSync(reportFile, 'utf8'), policy.config);
     } catch (e) {
       return { ...base, status: 'ERROR', error: `osv-scanner report cannot be read: ${e instanceof Error ? e.message : e}` };
     }
@@ -75,9 +79,10 @@ export const osvScanner = {
 
 /**
  * @param {string} text
+ * @param {string} configName
  * @returns {import('../run.mjs').Finding[]}
  */
-function readVulnerabilities(text) {
+function readVulnerabilities(text, configName) {
   const report = JSON.parse(text);
   if (!report || !Array.isArray(report.results)) throw new Error('no results array');
   /** @type {import('../run.mjs').Finding[]} */
@@ -91,7 +96,7 @@ function readVulnerabilities(text) {
       if (ids.length === 0) continue;
       findings.push({
         file: result.source?.path,
-        message: `${pkg.ecosystem ?? '?'} ${pkg.name ?? '?'} ${pkg.version ?? '?'}: ${ids.join(', ')} (not in osv-scanner.toml)`,
+        message: `${pkg.ecosystem ?? '?'} ${pkg.name ?? '?'} ${pkg.version ?? '?'}: ${ids.join(', ')} (not in ${configName})`,
         package: pkg.name,
         version: pkg.version,
         advisories: ids,
@@ -155,8 +160,9 @@ export function auditExceptions(text, file, today) {
   for (const entry of asArray(data.PackageOverrides)) {
     const ignores = entry.ignore === true || entry.vulnerability?.ignore === true;
     if (!ignores) continue;
-    const name = typeof entry.name === 'string' ? entry.name : '';
-    check('PackageOverrides', entry, name, name);
+    const name = typeof entry.name === 'string' ? entry.name : '(no name)';
+    // An exception names one advisory; a package-wide ignore would hide every future one.
+    problems.push({ file, message: `PackageOverrides ${name}: ignores every advisory of the package; list each advisory under [[IgnoredVulns]]` });
   }
   return { problems, exceptions };
 }

@@ -20,7 +20,14 @@ node runner/cli.mjs --mode commit --only gitleaks
 - `--mode push` checks `@{u}..HEAD`. Without an upstream it uses the merge-base with
   `baseBranch` (or `origin/HEAD`, then `main`). With no base at all it checks the whole history,
   and if none of these can be computed it blocks.
-- `--mode manual` is the same as push, and `--base <ref>` overrides the base.
+- A push checks exactly the commits. It refuses to run when a gated path has uncommitted changes.
+- `--mode manual` resolves the same base as push, and `--base <ref>` overrides it. It checks the
+  working tree, including uncommitted changes anywhere, and its state id gets `+dirty:<hash>`.
+- `--only` takes known check names. An unknown name is a usage error (exit 2), so a typo never
+  becomes a run of nothing that passes.
+- With no `osv-scanner.toml`, the runner passes an empty `--config`, so no nested config applies
+  without being audited. A `[[PackageOverrides]]` entry that ignores a whole package fails the
+  check.
 - Every run prints its scope, the Git state it checked (`index:<tree>` or
   `commit:<sha>[+dirty:<hash>]`) and the config hash.
 - Exit codes:
@@ -110,8 +117,8 @@ Each `[[IgnoredVulns]]` entry needs all of the following, or the check fails:
 - A `# package: <ecosystem>/<name>` comment inside the entry. OSV-Scanner rejects unknown keys,
   so the package cannot be a key.
 
-An expired entry also fails. A `[[PackageOverrides]]` entry that ignores something needs `reason`
-and `effectiveUntil`. Every result lists the active exceptions.
+An expired entry also fails. A `[[PackageOverrides]]` entry that ignores a whole package fails:
+each advisory must be listed under `[[IgnoredVulns]]`. Every result lists the active exceptions.
 
 ## Develop
 

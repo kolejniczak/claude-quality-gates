@@ -142,6 +142,13 @@ describe('result contract', () => {
     expect(code).toBe(0);
   });
 
+  test('an unknown --only check is refused, not a run of nothing that passes', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    const { code, output } = await repo.gate(only('gitleaks,gitleak'));
+    expect(code).toBe(2);
+    expect(output).toMatch(/unknown check: gitleak/);
+  });
+
   test('lists Python folders as not gated (no recipe)', async () => {
     const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean }, config: { stacks: { dotnet: { paths: ['app'], solution: 'app/Demo.slnx' }, python: { paths: ['tools'] } } } });
     changeCalcLine(repo, 5);
@@ -298,9 +305,28 @@ ignore = true
       'IgnoredVulns GHSA-aaaa: missing reason',
       'IgnoredVulns GHSA-bbbb: uses ignoreUntil, deprecated in OSV-Scanner v2: use effectiveUntil',
       'IgnoredVulns GHSA-cccc: expired on 2026-11-16',
-      'PackageOverrides Legacy.Lib: missing reason',
-      'PackageOverrides Legacy.Lib: missing effectiveUntil date (unquoted, e.g. effectiveUntil = 2027-01-31)',
+      'PackageOverrides Legacy.Lib: ignores every advisory of the package; list each advisory under [[IgnoredVulns]]',
     ]);
+  });
+
+  test('a package-wide ignore fails: an exception names one advisory', async () => {
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    repo.write(
+      'osv-scanner.toml',
+      `[[PackageOverrides]]\nname = "Legacy.Lib"\necosystem = "NuGet"\nignore = true\neffectiveUntil = 2027-01-31\nreason = "r"\n`,
+    );
+    const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
+    expect(result('osv-scanner').findings.map((/** @type {any} */ f) => f.message)).toEqual([
+      'PackageOverrides Legacy.Lib: ignores every advisory of the package; list each advisory under [[IgnoredVulns]]',
+    ]);
+  });
+
+  test('without a config file it still passes --config, so no nested config applies unaudited', async () => {
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
+    const call = repo.calls('osv-scanner').at(-1) ?? [];
+    expect(call[call.indexOf('--config') + 1]).toMatch(/empty-osv-scanner\.toml$/);
+    expect(result('osv-scanner')).toMatchObject({ status: 'PASS', details: { config: null, exceptions: [] } });
   });
 
   test('an exception that runs until today is still active', async () => {

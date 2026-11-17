@@ -47,15 +47,7 @@ export function resolveScope(input) {
  * @returns {Scope}
  */
 function commitScope({ repoRoot, gatedPaths }) {
-  const notStaged = unstagedIn(repoRoot, gatedPaths);
-  if (notStaged.modified.length > 0 || notStaged.untracked.length > 0) {
-    const parts = [];
-    if (notStaged.modified.length) parts.push(`unstaged changes: ${notStaged.modified.join(', ')}`);
-    if (notStaged.untracked.length) parts.push(`untracked files: ${notStaged.untracked.join(', ')}`);
-    throw new ScopeError(
-      `Gated paths differ from the index, so the check would not see what is committed. Stage or stash them first. ${parts.join('; ')}`,
-    );
-  }
+  refuseUnchecked(unstagedIn(repoRoot, gatedPaths), 'Gated paths differ from the index, so the checks would not see what is committed. Stage or stash them first.');
   const tree = git(repoRoot, ['write-tree']).stdout.trim();
   const head = revParse(repoRoot, 'HEAD');
   const changes = diffChanges(repoRoot, ['--cached', head ?? EMPTY_TREE]);
@@ -63,7 +55,7 @@ function commitScope({ repoRoot, gatedPaths }) {
   return {
     mode: 'commit',
     via: 'index',
-    description: `commit: staged changes (index), ${count} file${count === 1 ? '' : 's'}, tree ${tree.slice(0, 12)}`,
+    description: `commit: staged changes (index), ${plural(count, 'file')}, tree ${tree.slice(0, 12)}`,
     stateId: `index:${tree}`,
     commits: null,
     changes,
@@ -96,22 +88,31 @@ function pushScope({ repoRoot, mode, gatedPaths, baseBranch, base }) {
   const count = Number(
     git(repoRoot, ['rev-list', '--count', from.base ? `${from.base}..${head}` : head]).stdout.trim(),
   );
-  // Line-mapped checks read the working tree, so compare it (not only HEAD) with the base.
-  const changes = diffChanges(repoRoot, [from.base ?? EMPTY_TREE]);
-  const notCommitted = unstagedIn(repoRoot, gatedPaths, { includeStaged: true });
-  const dirty = [...new Set([...notCommitted.modified, ...notCommitted.untracked])].sort();
-  for (const file of notCommitted.untracked) changes[file] = 'all';
-
+  /** @type {Record<string, FileChange>} */
+  let changes;
+  /** @type {string[]} */
+  let dirty = [];
   let stateId = `commit:${head}`;
-  if (dirty.length > 0) {
-    const diff = git(repoRoot, ['diff', '--no-color', '--no-ext-diff', 'HEAD', '--', ...gatedPaths]).stdout;
-    stateId += `+dirty:${createHash('sha256').update(diff).update(dirty.join('\n')).digest('hex').slice(0, 12)}`;
+  if (mode === 'push') {
+    // A push checks exactly the commits: the checks read the working tree, so it must match HEAD.
+    refuseUnchecked(
+      unstagedIn(repoRoot, gatedPaths, { includeStaged: true }),
+      'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first.',
+    );
+    changes = diffChanges(repoRoot, [from.base ?? EMPTY_TREE, head]);
+  } else {
+    // A manual run checks the working tree: committed and uncommitted changes, anywhere.
+    changes = diffChanges(repoRoot, [from.base ?? EMPTY_TREE]);
+    const notCommitted = unstagedIn(repoRoot, ['.'], { includeStaged: true });
+    for (const file of notCommitted.untracked) changes[file] = 'all';
+    dirty = [...new Set([...notCommitted.modified, ...notCommitted.untracked])].sort();
+    if (dirty.length > 0) stateId += `+dirty:${dirtyHash(repoRoot, notCommitted.untracked)}`;
   }
   const files = Object.keys(changes).length;
   const range = from.base ? `${from.base.slice(0, 12)}..${head.slice(0, 12)}` : `root..${head.slice(0, 12)}`;
   const description =
-    `${mode}: ${from.label}, ${range}, ${count} commit${count === 1 ? '' : 's'}, ${files} file${files === 1 ? '' : 's'}` +
-    (dirty.length ? `; plus ${dirty.length} uncommitted file(s) in gated paths (working tree checked)` : '');
+    `${mode}: ${from.label}, ${range}, ${plural(count, 'commit')}, ${plural(files, 'file')}` +
+    (dirty.length ? `; plus ${plural(dirty.length, 'uncommitted file')} (working tree checked)` : '');
   return {
     mode,
     via: from.via,
@@ -217,6 +218,35 @@ function unstagedIn(repoRoot, gatedPaths, options = {}) {
   }
   return { modified: modified.sort(), untracked: untracked.sort() };
 }
+
+/**
+ * @param {{ modified: string[], untracked: string[] }} unchecked
+ * @param {string} why
+ */
+function refuseUnchecked(unchecked, why) {
+  if (unchecked.modified.length === 0 && unchecked.untracked.length === 0) return;
+  const parts = [];
+  if (unchecked.modified.length) parts.push(`unstaged changes: ${unchecked.modified.join(', ')}`);
+  if (unchecked.untracked.length) parts.push(`untracked files: ${unchecked.untracked.join(', ')}`);
+  throw new ScopeError(`${why} ${parts.join('; ')}`);
+}
+
+/**
+ * Identifies the uncommitted state: the diff against HEAD plus each untracked file's content.
+ * @param {string} repoRoot
+ * @param {string[]} untracked
+ */
+function dirtyHash(repoRoot, untracked) {
+  const hash = createHash('sha256').update(git(repoRoot, ['diff', '--no-color', '--no-ext-diff', 'HEAD']).stdout);
+  if (untracked.length) {
+    hash.update(untracked.join('\n'));
+    hash.update(git(repoRoot, ['hash-object', '--', ...untracked]).stdout);
+  }
+  return hash.digest('hex').slice(0, 12);
+}
+
+/** @param {number} n @param {string} noun */
+const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 /** @template T @param {Record<string, T>} o */
 const sortKeys = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tail } from '../exec.mjs';
 
 // Gitleaks exits 1 for a scan error as well as for leaks by default; --exit-code 2 tells them apart.
 const LEAKS = 2;
@@ -65,6 +66,3 @@ export const gitleaks = {
     return { ...base, status: findings.length ? 'FAIL' : 'PASS', findings };
   },
 };
-
-/** @param {string} text */
-export const tail = (text) => text.trim().split(/\r?\n/).slice(-15).join('\n').slice(-2000);

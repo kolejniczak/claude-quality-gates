@@ -17,7 +17,7 @@ export const PINNED = /** @type {const} */ ({
     versionArgs: ['--version'],
     install: 'go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1  (or the v2.7.1 release binary: https://github.com/google/osv-scanner/releases/tag/v2.7.1)',
   },
-  jscpd: { version: '5.4.2', versionArgs: ['--version'], install: 'npx --yes jscpd@5.4.2 (needs Node and network access)' },
+  jscpd: { version: '5.4.2', versionArgs: ['--version'], install: 'Node with npx and network access (the runner starts npx --yes jscpd@5.4.2)' },
 });
 
 export class ToolMissingError extends Error {
@@ -123,3 +123,9 @@ function quote(arg) {
 export function parseVersion(text) {
   return /(\d+\.\d+\.\d+)/.exec(text)?.[1] ?? null;
 }
+
+/**
+ * The last lines of a tool's output, for an error message.
+ * @param {string} text
+ */
+export const tail = (text) => text.trim().split(/\r?\n/).slice(-15).join('\n').slice(-2000);

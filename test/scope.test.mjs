@@ -131,16 +131,24 @@ describe('push scope', () => {
     expect(() => resolveScope({ repoRoot: dir, mode: 'push', gatedPaths: GATED })).toThrow(ScopeError);
   });
 
-  test('widens to uncommitted changes in gated paths and marks the state dirty', () => {
+  test('refuses uncommitted changes in gated paths: the checks would not see what is pushed', () => {
     const repo = baseRepo();
-    const head = repo.git('rev-parse', 'HEAD');
     repo.git('checkout', '-q', '-b', 'feature');
     repo.write('app/a.cs', replaceLine(lines(10), 5, 'uncommitted'));
     repo.write('app/b.cs', 'new\n');
+    expect(() => resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED })).toThrow(
+      /unstaged changes: app\/a\.cs.*untracked files: app\/b\.cs/s,
+    );
+  });
+
+  test('checks the commits only, not uncommitted changes outside gated paths', () => {
+    const repo = baseRepo();
+    const head = repo.git('rev-parse', 'HEAD');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('docs/readme.md', 'uncommitted\n');
     const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
-    expect(scope.changes).toEqual({ 'app/a.cs': [5], 'app/b.cs': 'all' });
-    expect(scope.dirty).toEqual(['app/a.cs', 'app/b.cs']);
-    expect(scope.stateId).toMatch(new RegExp(`^commit:${head}\\+dirty:[0-9a-f]{12}$`));
+    expect(scope.changes).toEqual({});
+    expect(scope.stateId).toBe(`commit:${head}`);
   });
 
   test('counts a pure deletion as a change at the line where it happened', () => {
@@ -162,6 +170,28 @@ describe('manual scope', () => {
     const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
     expect(scope.via).toBe('merge-base');
     expect(scope.changes).toEqual({ 'app/a.cs': [3] });
+  });
+
+  test('widens to uncommitted changes anywhere and marks the state dirty', () => {
+    const repo = baseRepo();
+    const head = repo.git('rev-parse', 'HEAD');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('app/a.cs', replaceLine(lines(10), 5, 'uncommitted'));
+    repo.write('app/b.cs', 'new\n');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+    expect(scope.changes).toEqual({ 'app/a.cs': [5], 'app/b.cs': 'all' });
+    expect(scope.dirty).toEqual(['app/a.cs', 'app/b.cs']);
+    expect(scope.stateId).toMatch(new RegExp(`^commit:${head}\\+dirty:[0-9a-f]{12}$`));
+  });
+
+  test('the dirty state id changes with an uncommitted edit outside gated paths', () => {
+    const repo = baseRepo();
+    repo.write('app/a.cs', replaceLine(lines(10), 5, 'uncommitted'));
+    const first = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED }).stateId;
+    repo.write('docs/readme.md', 'edited\n');
+    const second = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+    expect(second.stateId).not.toBe(first);
+    expect(second.dirty).toEqual(['app/a.cs', 'docs/readme.md']);
   });
 
   test('--base overrides the upstream and base branch', () => {
