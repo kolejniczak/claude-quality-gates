@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { validate } from './json-schema.mjs';
 import { errorMessage } from './exec.mjs';
+import { parseJson } from './json.mjs';
 
 export const CONFIG_PATH = '.claude/quality-gates.json';
-const SCHEMA = JSON.parse(readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8'));
+const SCHEMA = parseJson(readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8'));
 
 /**
  * @typedef {'commit' | 'push' | 'manual'} Mode
@@ -40,6 +41,39 @@ const SCHEMA = JSON.parse(readFileSync(new URL('../schema/quality-gates.schema.j
  * @typedef {keyof Config['checks']} CheckName
  */
 
+/**
+ * The config as schema/quality-gates.schema.json admits it: what withDefaults completes.
+ * @typedef {{ required?: boolean, runOn?: Mode[], timeoutSeconds?: number }} RawPolicy
+ * @typedef {{
+ *   $schema?: string,
+ *   baseBranch?: string,
+ *   outputDir?: string,
+ *   stacks: {
+ *     dotnet?: { paths: string[], solution: string, excludeAssemblies?: string[] },
+ *     typescript?: { paths: string[] },
+ *     python?: { paths: string[] },
+ *   },
+ *   criticalPaths?: string[],
+ *   checks?: {
+ *     'dotnet-tests'?: RawPolicy,
+ *     crap?: RawPolicy & { limit?: number },
+ *     jscpd?: RawPolicy & { paths?: string[], format?: string, ignore?: string[], minTokens?: number },
+ *     gitleaks?: RawPolicy,
+ *     'osv-scanner'?: RawPolicy & { config?: string, paths?: string[] },
+ *     tsc?: RawPolicy & { projects?: string[] },
+ *     eslint?: RawPolicy,
+ *     prettier?: RawPolicy,
+ *     vitest?: RawPolicy,
+ *     'ts-crap'?: RawPolicy & { limit?: number },
+ *     'stryker-net'?: RawPolicy,
+ *     'stryker-js'?: RawPolicy & { sandbox?: 'package' | 'repo', vitestConfig?: string },
+ *     codescene?: RawPolicy & { target?: number },
+ *     semgrep?: RawPolicy & { configs?: string[] },
+ *   },
+ *   tools?: Record<string, { command: string[] }>,
+ * }} RawConfig
+ */
+
 export class ConfigError extends Error {}
 
 const ALL = /** @type {Mode[]} */ (['commit', 'push', 'manual']);
@@ -60,7 +94,7 @@ export function loadConfig(repoRoot) {
   }
   let raw;
   try {
-    raw = JSON.parse(text);
+    raw = parseJson(text);
   } catch (e) {
     throw new ConfigError(`${CONFIG_PATH} is not valid JSON: ${errorMessage(e)}`);
   }
@@ -68,18 +102,23 @@ export function loadConfig(repoRoot) {
   if (problems.length > 0) {
     throw new ConfigError(`${CONFIG_PATH} does not match the schema:\n  ${problems.join('\n  ')}`);
   }
-  const config = withDefaults(raw);
+  // The schema check above is the validation: a config it passes has the RawConfig shape.
+  const config = withDefaults(/** @type {RawConfig} */ (raw));
   return { config, hash: sha256(canonicalJson(config)), path };
 }
 
 /**
- * @param {any} raw schema-valid config
+ * @param {RawConfig} raw schema-valid config
  * @returns {Config}
  */
 function withDefaults(raw) {
+  /** @type {NonNullable<RawConfig['checks']>} */
   const checks = raw.checks ?? {};
   const dotnet = raw.stacks.dotnet && { excludeAssemblies: ['*.Tests'], ...raw.stacks.dotnet };
-  /** @param {Mode[]} runOn @param {number} timeoutSeconds @param {any} set */
+  /**
+   * @template {RawPolicy} T
+   * @param {Mode[]} runOn @param {number} timeoutSeconds @param {T} set
+   */
   const policy = (runOn, timeoutSeconds, set) => ({ required: true, runOn, timeoutSeconds, ...set });
   return {
     ...(raw.baseBranch ? { baseBranch: raw.baseBranch } : {}),
@@ -91,22 +130,22 @@ function withDefaults(raw) {
     },
     criticalPaths: raw.criticalPaths ?? ['**'],
     checks: {
-      'dotnet-tests': policy(ALL, 1800, checks['dotnet-tests']),
+      'dotnet-tests': policy(ALL, 1800, checks['dotnet-tests'] ?? {}),
       crap: policy(PUSH, 60, { limit: 10, ...checks.crap }),
       jscpd: policy(PUSH, 600, {
         paths: gatedPaths(raw.stacks),
         ignore: ['**/bin/**', '**/obj/**', '**/node_modules/**', '**/dist/**', '**/coverage/**'],
         ...checks.jscpd,
       }),
-      gitleaks: policy(ALL, 300, checks.gitleaks),
+      gitleaks: policy(ALL, 300, checks.gitleaks ?? {}),
       'osv-scanner': policy(PUSH, 600, { config: 'osv-scanner.toml', paths: ['.'], ...checks['osv-scanner'] }),
-      tsc: policy(ALL, 600, checks.tsc),
-      eslint: policy(ALL, 600, checks.eslint),
-      prettier: policy(ALL, 300, checks.prettier),
-      vitest: policy(ALL, 1800, checks.vitest),
+      tsc: policy(ALL, 600, checks.tsc ?? {}),
+      eslint: policy(ALL, 600, checks.eslint ?? {}),
+      prettier: policy(ALL, 300, checks.prettier ?? {}),
+      vitest: policy(ALL, 1800, checks.vitest ?? {}),
       'ts-crap': policy(PUSH, 60, { limit: 10, ...checks['ts-crap'] }),
-      'stryker-net': policy(PUSH, 7200, checks['stryker-net']),
-      'stryker-js': policy(PUSH, 7200, { sandbox: 'package', ...checks['stryker-js'] }),
+      'stryker-net': policy(PUSH, 7200, checks['stryker-net'] ?? {}),
+      'stryker-js': policy(PUSH, 7200, { sandbox: /** @type {const} */ ('package'), ...checks['stryker-js'] }),
       codescene: policy(ALL, 600, { target: 10, ...checks.codescene }),
       semgrep: policy(PUSH, 900, { configs: ['p/typescript', 'p/react', 'p/javascript'], ...checks.semgrep }),
     },
