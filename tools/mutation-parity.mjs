@@ -75,8 +75,11 @@ function logs(dir) {
 
 /** @param {string} oldFile @param {string} newFile */
 function runs(oldFile, newFile) {
-  const older = JSON.parse(readFileSync(oldFile, 'utf8')).files;
-  const newer = JSON.parse(readFileSync(newFile, 'utf8')).files;
+  // Runs may come from different worktrees: match files by their path from src/ (or tests/) on.
+  const byTail = (/** @type {Record<string, any>} */ files) =>
+    Object.fromEntries(Object.entries(files).map(([p, f]) => [p.replaceAll('\\', '/').replace(/^.*\/(src|tests)\/(?=[^/]+\/)/, '$1/'), f]));
+  const older = byTail(JSON.parse(readFileSync(oldFile, 'utf8')).files);
+  const newer = byTail(JSON.parse(readFileSync(newFile, 'utf8')).files);
   const key = (/** @type {any} */ m) => `${m.location.start.line}:${m.location.start.column}-${m.location.end.line}:${m.location.end.column} ${m.mutatorName} ${m.replacement ?? ''}`;
   let files = 0;
   let mutants = 0;
