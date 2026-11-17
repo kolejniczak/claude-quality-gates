@@ -11,6 +11,7 @@ export function findProject(repoRoot, file) {
   const parts = file.split('/').slice(0, -1);
   while (parts.length > 0) {
     const dir = parts.join('/');
+    /** @type {string[]} */
     let entries;
     try {
       entries = readdirSync(join(repoRoot, dir));
