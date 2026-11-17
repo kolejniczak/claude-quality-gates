@@ -11,7 +11,7 @@ const SUPPORTED = new Set([
 
 /**
  * @param {unknown} value
- * @param {any} schema
+ * @param {unknown} schema
  * @returns {string[]} problems, each "<json pointer>: <message>"; empty when valid
  */
 export function validate(value, schema) {
@@ -23,56 +23,67 @@ export function validate(value, schema) {
 
 /**
  * @param {unknown} value
- * @param {any} schema
- * @param {any} root
+ * @param {unknown} schema
+ * @param {unknown} root
  * @param {string} at
  * @param {string[]} problems
  */
 function check(value, schema, root, at, problems) {
   if (schema === true) return;
-  for (const key of Object.keys(schema)) {
-    if (!SUPPORTED.has(key)) throw new Error(`Schema keyword "${key}" is not supported (at ${at || '(root)'})`);
-  }
   const where = at || '(root)';
+  if (!isObject(schema)) throw new Error(`Schema at ${where} must be an object or true`);
+  for (const key of Object.keys(schema)) {
+    if (!SUPPORTED.has(key)) throw new Error(`Schema keyword "${key}" is not supported (at ${where})`);
+  }
+  const keyword = keywordsOf(schema, where);
   /** @param {string} message */
   const problem = (message) => problems.push(`${where}: ${message}`);
 
-  if (schema.$ref) {
-    const target = resolveRef(root, schema.$ref);
+  const ref = keyword.string('$ref');
+  if (ref) {
+    const target = resolveRef(root, ref);
     check(value, target, root, at, problems);
   }
-  if (schema.type && !hasType(value, schema.type)) {
-    problem(`must be ${[schema.type].flat().join(' or ')}`);
+  const type = keyword.type();
+  if (type && !hasType(value, type)) {
+    problem(`must be ${[type].flat().join(' or ')}`);
     return;
   }
-  if (schema.enum && !schema.enum.some((/** @type {unknown} */ e) => e === value)) {
-    problem(`must be one of ${schema.enum.join(', ')}`);
+  const allowed = keyword.array('enum');
+  if (allowed && !allowed.some((e) => e === value)) {
+    problem(`must be one of ${allowed.join(', ')}`);
   }
   if (typeof value === 'string') {
-    if (schema.minLength !== undefined && value.length < schema.minLength) problem(`must not be empty`);
-    if (schema.pattern !== undefined && !new RegExp(schema.pattern, 'u').test(value)) {
-      problem(`"${value}" is not allowed (pattern ${schema.pattern})`);
+    const minLength = keyword.number('minLength');
+    const pattern = keyword.string('pattern');
+    if (minLength !== undefined && value.length < minLength) problem(`must not be empty`);
+    if (pattern !== undefined && !new RegExp(pattern, 'u').test(value)) {
+      problem(`"${value}" is not allowed (pattern ${pattern})`);
     }
   }
   if (typeof value === 'number') {
-    if (schema.minimum !== undefined && value < schema.minimum) problem(`must be at least ${schema.minimum}`);
-    if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) {
-      problem(`must be greater than ${schema.exclusiveMinimum}`);
+    const minimum = keyword.number('minimum');
+    const exclusiveMinimum = keyword.number('exclusiveMinimum');
+    if (minimum !== undefined && value < minimum) problem(`must be at least ${minimum}`);
+    if (exclusiveMinimum !== undefined && value <= exclusiveMinimum) {
+      problem(`must be greater than ${exclusiveMinimum}`);
     }
   }
   if (Array.isArray(value)) {
-    if (schema.minItems !== undefined && value.length < schema.minItems) {
-      problem(`needs at least ${schema.minItems} item${schema.minItems === 1 ? '' : 's'}`);
+    const minItems = keyword.number('minItems');
+    if (minItems !== undefined && value.length < minItems) {
+      problem(`needs at least ${minItems} item${minItems === 1 ? '' : 's'}`);
     }
     if (schema.items) value.forEach((item, i) => check(item, schema.items, root, `${at}/${i}`, problems));
   }
   if (isObject(value)) {
-    const props = schema.properties ?? {};
-    for (const name of schema.required ?? []) {
+    const props = keyword.object('properties') ?? {};
+    for (const name of keyword.strings('required') ?? []) {
       if (!(name in value)) problem(`missing required property "${name}"`);
     }
-    if (schema.minProperties !== undefined && Object.keys(value).length < schema.minProperties) {
-      problem(`needs at least ${schema.minProperties} propert${schema.minProperties === 1 ? 'y' : 'ies'}`);
+    const minProperties = keyword.number('minProperties');
+    if (minProperties !== undefined && Object.keys(value).length < minProperties) {
+      problem(`needs at least ${minProperties} propert${minProperties === 1 ? 'y' : 'ies'}`);
     }
     for (const [name, child] of Object.entries(value)) {
       const pointer = `${at}/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`;
@@ -81,6 +92,48 @@ function check(value, schema, root, at, problems) {
       else if (isObject(schema.additionalProperties)) check(child, schema.additionalProperties, root, pointer, problems);
     }
   }
+}
+
+/**
+ * Typed reads of a schema's keywords. A keyword of the wrong kind throws: the schema is the
+ * plugin's own, so that is a bug in it, not a problem with the value.
+ * @param {Record<string, unknown>} schema
+ * @param {string} where
+ */
+function keywordsOf(schema, where) {
+  /** @param {string} key @param {string} kind @returns {never} */
+  const malformed = (key, kind) => {
+    throw new Error(`Schema keyword "${key}" must be ${kind} (at ${where})`);
+  };
+  /**
+   * @template T
+   * @param {string} key
+   * @param {string} kind
+   * @param {(v: unknown) => v is T} is
+   * @returns {T | undefined}
+   */
+  const read = (key, kind, is) => {
+    const v = schema[key];
+    if (v === undefined) return undefined;
+    return is(v) ? v : malformed(key, kind);
+  };
+  /** @param {unknown} v @returns {v is string} */
+  const isString = (v) => typeof v === 'string';
+  /** @param {unknown} v @returns {v is string[]} */
+  const isStrings = (v) => Array.isArray(v) && v.every(isString);
+  return {
+    /** @param {string} key */
+    string: (key) => read(key, 'a string', isString),
+    /** @param {string} key */
+    number: (key) => read(key, 'a number', /** @returns {v is number} */ (v) => typeof v === 'number'),
+    /** @param {string} key */
+    array: (key) => read(key, 'an array', /** @returns {v is unknown[]} */ (v) => Array.isArray(v)),
+    /** @param {string} key */
+    strings: (key) => read(key, 'an array of strings', isStrings),
+    /** @param {string} key */
+    object: (key) => read(key, 'an object', isObject),
+    type: () => read('type', 'a string or an array of strings', /** @returns {v is string | string[]} */ (v) => isString(v) || isStrings(v)),
+  };
 }
 
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
@@ -106,14 +159,16 @@ function hasType(value, type) {
 }
 
 /**
- * @param {any} root
+ * @param {unknown} root
  * @param {string} ref
+ * @returns {unknown}
  */
 function resolveRef(root, ref) {
   if (!ref.startsWith('#/')) throw new Error(`Only local $ref is supported, not ${ref}`);
   let node = root;
   for (const part of ref.slice(2).split('/')) {
-    node = node?.[part.replaceAll('~1', '/').replaceAll('~0', '~')];
+    const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
+    node = typeof node === 'object' && node !== null ? /** @type {Record<string, unknown>} */ (node)[key] : undefined;
     if (node === undefined) throw new Error(`Unresolvable $ref ${ref}`);
   }
   return node;
