@@ -16,6 +16,7 @@ import { osvScanner } from './checks/osv-scanner.mjs';
 import { tsc } from './checks/tsc.mjs';
 import { eslint } from './checks/eslint.mjs';
 import { prettier } from './checks/prettier.mjs';
+import { vitest } from './checks/vitest.mjs';
 
 /**
  * @typedef {'PASS' | 'FAIL' | 'ERROR' | 'SKIP'} Status
@@ -50,7 +51,7 @@ import { prettier } from './checks/prettier.mjs';
 export class TimeoutError extends Error {}
 
 /** In run order: the CRAP check reads the coverage the test check produced. */
-export const CHECKS = /** @type {Check[]} */ ([dotnetTests, crapCheck, tsc, eslint, prettier, jscpd, gitleaks, osvScanner]);
+export const CHECKS = /** @type {Check[]} */ ([dotnetTests, crapCheck, tsc, eslint, prettier, vitest, jscpd, gitleaks, osvScanner]);
 
 /**
  * @param {{

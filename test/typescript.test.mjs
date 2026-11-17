@@ -151,3 +151,71 @@ describe('prettier', () => {
     expect((await broken.gate(only('prettier'))).result('prettier')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 2.*Invalid configuration/s) });
   });
 });
+
+/**
+ * A fake vitest: writes the JSON reporter output and, unless `coverage` is false, an Istanbul
+ * coverage-final.json.
+ * @param {{ total: number, failed?: string[], code?: number, coverage?: boolean }} r
+ */
+const vitestTool = (r) =>
+  fake(
+    'vitest/2.1.8 win32-x64 node-v24.18.0',
+    `const val = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
+const failed = ${JSON.stringify(r.failed ?? [])};
+fs.writeFileSync(val('--outputFile.json'), JSON.stringify({
+  numTotalTests: ${r.total}, numFailedTests: failed.length, numPassedTests: ${r.total} - failed.length, success: failed.length === 0,
+  testResults: [{ name: path.join(process.cwd(), 'src/app.test.ts'), status: failed.length ? 'failed' : 'passed',
+    assertionResults: failed.map((t) => ({ fullName: t, status: 'failed', failureMessages: ['expected 1 to be 2'] })) }],
+}));
+if (${r.coverage !== false}) {
+  fs.mkdirSync(val('--coverage.reportsDirectory'), { recursive: true });
+  fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), '{}');
+}
+process.exit(${r.code ?? 0});`,
+  );
+
+describe('vitest', () => {
+  test('passes and keeps the Istanbul coverage for TS CRAP', async () => {
+    const repo = tsRepo({ vitest: vitestTool({ total: 3 }) });
+    const { result } = await repo.gate(only('vitest'));
+    expect(result('vitest')).toMatchObject({
+      status: 'PASS',
+      toolVersion: 'vitest 2.1.8, @vitest/coverage-istanbul 2.1.8',
+      details: { package: 'web', tests: 3, coverageFile: expect.stringMatching(/^\.metrics\/quality-gates\/.+\/vitest\/web\/coverage\/coverage-final\.json$/) },
+    });
+    expect(repo.calls('vitest').at(-1)).toEqual(
+      expect.arrayContaining(['run', '--coverage.enabled=true', '--coverage.provider=istanbul', '--coverage.reporter=json']),
+    );
+  });
+
+  test('a failing test FAILs naming it', async () => {
+    const repo = tsRepo({ vitest: vitestTool({ total: 3, failed: ['app > adds'], code: 1 }) });
+    const { result } = await repo.gate(only('vitest'));
+    expect(result('vitest')).toMatchObject({ status: 'FAIL', findings: [{ file: 'web/src/app.test.ts', message: 'app > adds: expected 1 to be 2' }] });
+  });
+
+  test('a run with no tests is ERROR, not PASS', async () => {
+    const repo = tsRepo({ vitest: vitestTool({ total: 0, code: 0 }) });
+    const { result } = await repo.gate(only('vitest'));
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/ran no tests/) });
+  });
+
+  test('without @vitest/coverage-istanbul in the lock file it is ERROR naming the install', async () => {
+    const { '@vitest/coverage-istanbul': _, ...noCoverage } = LOCKED;
+    const repo = tsRepo({ vitest: vitestTool({ total: 3 }) }, { locked: noCoverage });
+    const { result } = await repo.gate(only('vitest'));
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/@vitest\/coverage-istanbul is not installed.*npm install --save-dev @vitest\/coverage-istanbul/) });
+  });
+
+  test('a coverage provider at another version than vitest is ERROR', async () => {
+    const repo = tsRepo({ vitest: vitestTool({ total: 3 }) }, { locked: { ...LOCKED, '@vitest/coverage-istanbul': '2.1.4' } });
+    const { result } = await repo.gate(only('vitest'));
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/coverage-istanbul 2\.1\.4 does not match vitest 2\.1\.8/) });
+  });
+
+  test('a passing run that wrote no coverage is ERROR', async () => {
+    const repo = tsRepo({ vitest: vitestTool({ total: 3, coverage: false }) });
+    const { result } = await repo.gate(only('vitest'));
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/no Istanbul coverage/) });
+  });
+});
