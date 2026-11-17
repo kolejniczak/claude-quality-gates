@@ -62,7 +62,7 @@ for (const f of readdirSync(rgDir).filter((x) => x.endsWith('.xml') && x !== 'Su
 
 /** @param {string} s */
 const alnum = (s) => s.replace(/[^A-Za-z0-9]/g, '');
-/** @param {string} ours @param {string} theirs */
+/** @param {string} ours @param {string} rgName */
 const sameName = (ours, rgName) => {
   const theirs = alnum(rgName);
   const base = alnum(ours.replace(/ \(lambda [\d_]+\)$/, ''));
