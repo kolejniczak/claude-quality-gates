@@ -68,6 +68,14 @@ describe('stryker-net', () => {
     expect(result('stryker-net')).toMatchObject({ status: 'SKIP', skipReason: '1 file in scope, but Stryker.NET produced no mutant to test (0 evaluated)' });
   });
 
+  test('mutants that all fail to compile are SKIP, and the reason says so', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('CompileError'), mutant('CompileError', 13)] }) });
+    expect((await repo.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({
+      status: 'SKIP',
+      skipReason: '1 file in scope, but none of its 2 mutants could be tested (2 compile errors, 0 runtime errors)',
+    });
+  });
+
   test('a Stryker error (exit 1, no report) is ERROR', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ exit: 1 }) });
     const { result } = await repo.gate(only('stryker-net'));

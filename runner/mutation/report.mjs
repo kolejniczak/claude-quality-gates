@@ -80,7 +80,12 @@ export function evaluateMutation({ tool, report, requested, toRepo, exitCode, br
   const evaluated = counts.killed + counts.survived + counts.noCoverage + counts.timeout;
   if (evaluated === 0 && findings.length === 0) {
     const n = requested.length;
-    return { status: 'SKIP', skipReason: `${n} file${n === 1 ? '' : 's'} in scope, but ${tool} produced no mutant to test (0 evaluated)`, details };
+    const files = `${n} file${n === 1 ? '' : 's'} in scope`;
+    const invalid = counts.compileError + counts.runtimeError;
+    const skipReason = invalid > 0
+      ? `${files}, but none of its ${invalid} mutants could be tested (${counts.compileError} compile errors, ${counts.runtimeError} runtime errors)`
+      : `${files}, but ${tool} produced no mutant to test (0 evaluated)`;
+    return { status: 'SKIP', skipReason, details };
   }
   return { status: findings.length ? 'FAIL' : 'PASS', findings, details };
 }
