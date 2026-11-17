@@ -1,9 +1,44 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
+import { isObject, parseJson } from '../json.mjs';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { relativeTo } from './crap.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
+
+/**
+ * The part of Vitest's JSON reporter output the check reads.
+ * @typedef {{ fullName: string, status: string, failureMessages?: string[] }} VitestAssertion
+ * @typedef {{ name: string, assertionResults?: VitestAssertion[] }} VitestFile
+ * @typedef {{ numTotalTests: number, numFailedTests: number, testResults?: VitestFile[] }} VitestResults
+ */
+
+/** @param {unknown} value @returns {value is unknown[] | undefined} */
+const isOptionalList = (value) => value === undefined || Array.isArray(value);
+
+/** @param {unknown} a @returns {a is VitestAssertion} */
+const isAssertion = (a) =>
+  isObject(a) &&
+  typeof a.fullName === 'string' &&
+  typeof a.status === 'string' &&
+  isOptionalList(a.failureMessages) &&
+  (a.failureMessages ?? []).every((m) => typeof m === 'string');
+
+/** @param {unknown} f @returns {f is VitestFile} */
+const isTestFile = (f) => isObject(f) && typeof f.name === 'string' && isOptionalList(f.assertionResults) && (f.assertionResults ?? []).every(isAssertion);
+
+/**
+ * Vitest's results, checked: the test counts, and each test file's name and assertions.
+ * @param {unknown} raw
+ * @returns {VitestResults}
+ */
+function checkResults(raw) {
+  if (!isObject(raw) || !Number.isInteger(raw.numTotalTests) || !Number.isInteger(raw.numFailedTests)) throw new Error('have no numTotalTests/numFailedTests');
+  if (!isOptionalList(raw.testResults) || !(raw.testResults ?? []).every(isTestFile)) {
+    throw new Error('have a test file without a name, or an assertion without fullName and status');
+  }
+  return /** @type {VitestResults} */ (raw);
+}
 
 /** @type {import('../run.mjs').Check} */
 export const vitest = {
@@ -42,25 +77,29 @@ export const vitest = {
           { cwd: pkg.dir },
         );
         const base = { reportPath: ctx.rel(resultsFile) };
-        let results;
+        let raw;
         try {
-          results = JSON.parse(readFileSync(resultsFile, 'utf8'));
+          raw = parseJson(readFileSync(resultsFile, 'utf8'));
         } catch (e) {
           return { ...base, status: 'ERROR', error: `${pkg.path}: vitest (exit ${run.exitCode}) wrote no readable results: ${errorMessage(e)}. ${tail(run.stderr || run.stdout)}` };
         }
-        const total = Number(results.numTotalTests);
-        const failed = Number(results.numFailedTests);
-        if (!Number.isInteger(total) || !Number.isInteger(failed)) {
-          return { ...base, status: 'ERROR', error: `${pkg.path}: vitest results have no numTotalTests/numFailedTests` };
+        let results;
+        try {
+          results = checkResults(raw);
+        } catch (e) {
+          return { ...base, status: 'ERROR', error: `${pkg.path}: vitest results ${errorMessage(e)}` };
         }
+        const total = results.numTotalTests;
+        const failed = results.numFailedTests;
         if (total === 0) return { ...base, status: 'ERROR', error: `${pkg.path}: vitest ran no tests (exit ${run.exitCode}); is test discovery broken?` };
         if (failed > 0 || run.exitCode !== 0) {
-          const findings = (results.testResults ?? []).flatMap((/** @type {any} */ file) =>
+          /** @type {import('../run.mjs').Finding[]} */
+          const findings = (results.testResults ?? []).flatMap((file) =>
             (file.assertionResults ?? [])
-              .filter((/** @type {any} */ a) => a.status === 'failed')
-              .map((/** @type {any} */ a) => ({
-                file: relativeTo(ctx.repoRoot, String(file.name)) ?? String(file.name),
-                message: `${a.fullName}: ${String(a.failureMessages?.[0] ?? '').split('\n')[0]}`,
+              .filter((a) => a.status === 'failed')
+              .map((a) => ({
+                file: relativeTo(ctx.repoRoot, file.name) ?? file.name,
+                message: `${a.fullName}: ${(a.failureMessages?.[0] ?? '').split('\n')[0]}`,
               })),
           );
           // A non-zero exit with every test passing is a coverage threshold or a crash.

@@ -279,6 +279,18 @@ describe('vitest', () => {
     expect(result('vitest')).toMatchObject({ status: 'FAIL', findings: [{ file: 'web/src/app.test.ts', message: 'app > adds: expected 1 to be 2' }] });
   });
 
+  test('results with a failed test in a file without a name are ERROR, not a finding about "undefined"', async () => {
+    const nameless = fake(
+      'vitest/2.1.8 win32-x64 node-v24.18.0',
+      `const out = args.find((a) => a.startsWith('--outputFile.json='))?.slice('--outputFile.json='.length);
+fs.writeFileSync(out, JSON.stringify({ numTotalTests: 1, numFailedTests: 1, testResults: [{ assertionResults: [{ fullName: 'adds', status: 'failed' }] }] }));
+process.exit(1);`,
+    );
+    const repo = tsRepo({ vitest: nameless });
+    const { result } = await repo.gate(only('vitest'));
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: 'web: vitest results have a test file without a name, or an assertion without fullName and status' });
+  });
+
   test('a run with no tests is ERROR, not PASS', async () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 0, code: 0 }) });
     const { result } = await repo.gate(only('vitest'));
