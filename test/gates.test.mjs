@@ -466,6 +466,14 @@ describe('jscpd', () => {
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd').status).toBe('ERROR');
   });
+
+  test('a new clone without its files is ERROR, not a finding about "undefined"', async () => {
+    const report = { duplicates: [{ lines: 12, isNew: true }], statistics: { total: { sources: 4, newClones: 1 } } };
+    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    changeCalcLine(repo, 5);
+    const { result } = await repo.gate(only('jscpd'));
+    expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/jscpd report has a duplicate without lines, or files/) });
+  });
 });
 
 describe('dotnet-tests and crap', () => {
