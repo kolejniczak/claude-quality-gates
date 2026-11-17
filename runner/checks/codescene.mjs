@@ -13,8 +13,7 @@
 //   Other changed files are scored with `cs review --output-format json <file>`.
 
 import { ToolMissingError, tail } from '../exec.mjs';
-import { fileKind } from '../file-kinds.mjs';
-import { globMatch } from '../glob.mjs';
+import { isStackSource } from '../file-kinds.mjs';
 
 const NOT_CHECKED = 'Code Health not checked';
 const LICENCE = /License check failed: \[\d+\][^\r\n]*/;
@@ -126,8 +125,5 @@ function noLicence(output, toolVersion) {
 
 /** Changed .NET and TypeScript source files. @param {import('../run.mjs').CheckContext} ctx */
 function changedSource(ctx) {
-  const stacks = /** @type {const} */ (['dotnet', 'typescript']);
-  return Object.keys(ctx.scope.changes).filter((f) =>
-    stacks.some((s) => ctx.config.stacks[s]?.paths.some((p) => p === '.' || globMatch(p, f)) && fileKind(s, f) === 'source'),
-  );
+  return Object.keys(ctx.scope.changes).filter((f) => isStackSource(ctx.config, ['dotnet', 'typescript'], f));
 }

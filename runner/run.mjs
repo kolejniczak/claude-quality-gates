@@ -22,7 +22,7 @@ import { strykerNet } from './checks/stryker-net.mjs';
 import { strykerJs } from './checks/stryker-js.mjs';
 import { codescene } from './checks/codescene.mjs';
 import { semgrep } from './checks/semgrep.mjs';
-import { fileKind } from './file-kinds.mjs';
+import { isStackSource } from './file-kinds.mjs';
 import { globMatch } from './glob.mjs';
 import { trackedFiles } from './mutation/common.mjs';
 
@@ -269,10 +269,7 @@ async function resolvePinnedTool(name, config, cwd, fallback) {
  * @param {string} repoRoot @param {import('./config.mjs').Config} config @param {string} path
  */
 function holdsSource(repoRoot, config, path) {
-  const stacks = /** @type {const} */ (['dotnet', 'typescript']).filter((s) => config.stacks[s]);
-  return trackedFiles(repoRoot).some(
-    (f) => globMatch(path, f) && stacks.some((s) => config.stacks[s]?.paths.some((p) => p === '.' || globMatch(p, f)) && fileKind(s, f) === 'source'),
-  );
+  return trackedFiles(repoRoot).some((f) => globMatch(path, f) && isStackSource(config, ['dotnet', 'typescript'], f));
 }
 
 /** @param {CheckResult} r */

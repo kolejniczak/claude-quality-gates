@@ -334,7 +334,7 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
       },
     });
     const { result } = await repo.gate(only('vitest,ts-crap'));
-    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/other\.ts has no Istanbul coverage/) });
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/other\.ts: no Istanbul coverage for this file/) });
   });
 
   test('without typescript-estree installed in the package it is ERROR', async () => {

@@ -150,8 +150,8 @@ scores with ReportGenerator's.
 | Check | What it runs | Fails on | ERROR on |
 |---|---|---|---|
 | `tsc` | `tsc --showConfig` and `tsc --noEmit --pretty false -p <project>`, per project | a type error; a project that does not resolve to `strict: true` | a TS5xxx/TS6xxx option or project error; a solution tsconfig with no references |
-| `eslint` | `eslint . --format json --output-file …` | any error **or warning** (like `TreatWarningsAsErrors`) | exit 2; an unreadable report; no file linted |
-| `prettier` | `prettier --check .` (SKIP where the package does not use Prettier) | an unformatted file | exit 2; a Prettier config without Prettier in the lock |
+| `eslint` | `eslint --print-config <a source file>`, then `eslint . --format json --output-file …` | any error **or warning** (like `TreatWarningsAsErrors`); a config without `recommendedTypeChecked` (`@typescript-eslint/no-floating-promises` off) or, in a React package, without `react-hooks` (`rules-of-hooks` off) | exit 2; an unreadable report; no file linted |
+| `prettier` | `prettier --check .` (SKIP where the package does not declare Prettier as a dependency, a `prettier` key or a config file) | an unformatted file | exit 2; a declared Prettier missing from the lock |
 | `vitest` | `vitest run --coverage.provider=istanbul --coverage.reporter=json --reporter=json …` | a failing test, or any non-zero exit with passing tests (a coverage threshold) | no tests ran; no coverage written; `@vitest/coverage-istanbul` not at vitest's version |
 
 - A `tsconfig.json` with `"files": []` and only `references` is a solution file. `tsc -p` on it

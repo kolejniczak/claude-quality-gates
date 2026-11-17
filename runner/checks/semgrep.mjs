@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail } from '../exec.mjs';
-import { fileKind } from '../file-kinds.mjs';
-import { globMatch } from '../glob.mjs';
+import { isStackSource } from '../file-kinds.mjs';
 
 /** @type {import('../run.mjs').Check} */
 export const semgrep = {
@@ -13,10 +12,7 @@ export const semgrep = {
     // Resolve the tool first: an empty scope must not hide a missing semgrep.
     const tool = await ctx.tool('semgrep');
     const toolVersion = `semgrep ${tool.version}`;
-    const paths = ctx.config.stacks.typescript?.paths ?? [];
-    const files = Object.keys(ctx.scope.changes).filter(
-      (f) => paths.some((p) => p === '.' || globMatch(p, f)) && fileKind('typescript', f) === 'source',
-    );
+    const files = Object.keys(ctx.scope.changes).filter((f) => isStackSource(ctx.config, ['typescript'], f));
     if (files.length === 0) return { status: 'SKIP', toolVersion, skipReason: 'no changed TypeScript source file in scope' };
 
     const reportFile = join(ctx.outDir, 'semgrep.json');

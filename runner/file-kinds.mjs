@@ -1,3 +1,5 @@
+import { globMatch } from './glob.mjs';
+
 // What a file in a stack is: source, test, dependency, config or other. Mutation uses it to pick
 // files and to decide when to widen; TS CRAP uses the TypeScript source and test rules.
 
@@ -20,6 +22,16 @@ const RULES = {
     notSource: [/\.d\.[cm]?ts$/, /(^|\/)(node_modules|dist|coverage)\//],
   },
 };
+
+/**
+ * Whether a file is a source file of one of the given stacks, inside that stack's paths.
+ * @param {import('./config.mjs').Config} config
+ * @param {Stack[]} stacks
+ * @param {string} file repo-relative, forward slashes
+ */
+export function isStackSource(config, stacks, file) {
+  return stacks.some((s) => config.stacks[s]?.paths.some((p) => p === '.' || globMatch(p, file)) && fileKind(s, file) === 'source');
+}
 
 /**
  * @param {Stack} stack

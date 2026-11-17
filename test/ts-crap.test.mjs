@@ -97,7 +97,7 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
   });
 
   test('a changed file with no coverage at all', () => {
-    expect(score({ coverage: undefined })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/fixture\.tsx has no Istanbul coverage/) });
+    expect(score({ coverage: undefined })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/fixture\.tsx: no Istanbul coverage for this file/) });
   });
 
   test('source that does not parse', () => {

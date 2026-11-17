@@ -52,15 +52,15 @@ const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
 export function scoreTsCrap({ file, source, coverage, parse, changes, limit }) {
   /** @type {TsCrapResult} */
   const out = { status: 'PASS', functions: [], findings: [], synthetic: [] };
-  /** @param {string} error @returns {TsCrapResult} */
-  const fail = (error) => ({ ...out, status: 'ERROR', error: `${file}: ${error}` });
-  if (!coverage) return fail(`${file} has no Istanbul coverage; was it excluded from coverage or not under test?`);
+  /** @param {string} message @returns {TsCrapResult} */
+  const mappingError = (message) => ({ ...out, status: 'ERROR', error: `${file}: ${message}` });
+  if (!coverage) return mappingError('no Istanbul coverage for this file; was it excluded from coverage, or not under test?');
 
   let ast;
   try {
     ast = parse(source, { loc: true, range: true, jsx: /\.[cm]?[jt]sx$/.test(file) });
   } catch (e) {
-    return fail(`cannot be parsed: ${e instanceof Error ? e.message : e}`);
+    return mappingError(`cannot be parsed: ${e instanceof Error ? e.message : e}`);
   }
 
   /** @type {Unit[]} */
@@ -101,7 +101,7 @@ export function scoreTsCrap({ file, source, coverage, parse, changes, limit }) {
       out.synthetic.push({ line: at.line, reason: 'class field initializers (no constructor in the source)' });
       continue;
     }
-    return fail(`Istanbul function "${fn.name}" at ${at.line}:${at.column} matches no function in the source; is the coverage stale?`);
+    return mappingError(`Istanbul function "${fn.name}" at ${at.line}:${at.column} matches no function in the source; is the coverage stale?`);
   }
 
   for (const [id, st] of Object.entries(coverage.statementMap)) {
@@ -110,15 +110,15 @@ export function scoreTsCrap({ file, source, coverage, parse, changes, limit }) {
     const unit = innermost(owners, (u) => [u.start, u.end]);
     const crossed = units.find((u) => !owners.includes(u) && !spans(st, u) && before(st.start, u.start) && endsInside(st.end, u));
     if ((unit && !endsWithin(st.end, unit.end)) || crossed) {
-      return fail(`statement at ${st.start.line}:${st.start.column}-${st.end.line}:${st.end.column} straddles a function boundary`);
+      return mappingError(`statement at ${st.start.line}:${st.start.column}-${st.end.line}:${st.end.column} straddles a function boundary`);
     }
     unit?.statements.push(id);
   }
 
   for (const unit of units) {
     const where = `${unit.name} (line ${unit.start.line})`;
-    if (unit.fns.length === 0) return fail(`${where}: no Istanbul function maps to it`);
-    if (unit.fns.length > 1) return fail(`${where}: ${unit.fns.length} Istanbul functions map to it`);
+    if (unit.fns.length === 0) return mappingError(`${where}: no Istanbul function maps to it`);
+    if (unit.fns.length > 1) return mappingError(`${where}: ${unit.fns.length} Istanbul functions map to it`);
     const covered = unit.statements.filter((id) => (coverage.s[id] ?? 0) > 0).length;
     const total = unit.statements.length;
     const cov = total > 0 ? covered / total : (coverage.f[unit.fns[0]] ?? 0) > 0 ? 1 : 0;
