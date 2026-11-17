@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- A second test run (another test project). It hits Half's lines 12 and 13, which the
+     first report missed: merged, Half has 4 of 4 lines hit. CRAP = 16 * 0^3 + 4 = 4 -->
+<coverage line-rate="0.75" branch-rate="0.5" complexity="4" version="1.9" timestamp="1793698055">
+  <packages>
+    <package line-rate="0.75" branch-rate="0.5" complexity="4" name="Demo.Core">
+      <classes>
+        <class line-rate="0.75" branch-rate="0.5" complexity="4" name="Demo.Core.Calc" filename="{ROOT}\src\Demo.Core\Calc.cs">
+          <methods>
+            <method line-rate="0.75" branch-rate="0.5" complexity="4" name="Half" signature="(int)">
+              <lines>
+                <line number="10" hits="1" branch="True" condition-coverage="50% (2/4)" />
+                <line number="11" hits="0" branch="False" />
+                <line number="12" hits="2" branch="False" />
+                <line number="13" hits="1" branch="False" />
+              </lines>
+            </method>
+          </methods>
+          <lines />
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>
