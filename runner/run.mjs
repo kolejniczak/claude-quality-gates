@@ -21,6 +21,7 @@ import { tsCrapCheck } from './checks/ts-crap-check.mjs';
 import { strykerNet } from './checks/stryker-net.mjs';
 import { strykerJs } from './checks/stryker-js.mjs';
 import { codescene } from './checks/codescene.mjs';
+import { semgrep } from './checks/semgrep.mjs';
 import { fileKind } from './file-kinds.mjs';
 import { globMatch } from './glob.mjs';
 import { trackedFiles } from './mutation/common.mjs';
@@ -60,7 +61,7 @@ export class TimeoutError extends Error {}
 
 /** In run order: each CRAP check reads the coverage its test check produced; mutation runs last. */
 export const CHECKS = /** @type {Check[]} */ ([
-  dotnetTests, crapCheck, tsc, eslint, prettier, vitest, tsCrapCheck, jscpd, gitleaks, codescene, osvScanner, strykerNet, strykerJs,
+  dotnetTests, crapCheck, tsc, eslint, prettier, vitest, tsCrapCheck, jscpd, gitleaks, codescene, semgrep, osvScanner, strykerNet, strykerJs,
 ]);
 
 /** The checks the mutate entry point runs. */
