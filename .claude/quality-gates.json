@@ -1,0 +1,22 @@
+{
+  "$schema": "../schema/quality-gates.schema.json",
+  "outputDir": ".metrics/quality-gates",
+  "stacks": { "typescript": { "paths": ["."] } },
+  "criticalPaths": [
+    "runner/checks/crap.mjs",
+    "runner/checks/ts-crap.mjs",
+    "runner/mutation/plan.mjs",
+    "runner/mutation/report.mjs",
+    "runner/mutation/suppressions.mjs",
+    "runner/scope.mjs",
+    "runner/glob.mjs",
+    "runner/file-kinds.mjs",
+    "runner/toml.mjs",
+    "runner/xml.mjs",
+    "runner/json-schema.mjs"
+  ],
+  "checks": {
+    "tsc": { "projects": ["jsconfig.json"] },
+    "jscpd": { "paths": ["runner", "tools", "test"], "ignore": ["**/node_modules/**", "**/fixtures/**"] }
+  }
+}
