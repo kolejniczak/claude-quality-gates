@@ -85,7 +85,44 @@ export function lockedPackage(repoRoot, pkgDir, name) {
   if (installed.manifest.version !== locked) {
     throw new NodeToolError(`${name} ${installed.manifest.version} is installed in ${where}, but the lock file pins ${locked}. Run: npm ci`);
   }
+  assertTreeMatchesLock(lockFile, pkgDir, where);
   return { version: locked, dir: installed.dir, manifest: installed.manifest };
+}
+
+/** @type {Map<string, string | null>} lock file path -> problem, checked once per process */
+const treeChecked = new Map();
+
+/**
+ * Every package the lock file installs for this package is in node_modules at its locked
+ * version. A stale node_modules otherwise shows up as misleading type errors or test failures.
+ * Optional packages (platform-specific builds) may be absent.
+ * @param {{ path: string, dir: string, lock: any }} lockFile
+ * @param {string} pkgDir
+ * @param {string} where
+ */
+function assertTreeMatchesLock(lockFile, pkgDir, where) {
+  const key = `${lockFile.path}|${pkgDir}`;
+  if (!treeChecked.has(key)) {
+    const rel = relative(lockFile.dir, pkgDir).replaceAll('\\', '/');
+    const prefixes = [...(rel ? [`${rel}/node_modules/`] : []), 'node_modules/'];
+    /** @type {string[]} */
+    const problems = [];
+    for (const [path, entry] of Object.entries(lockFile.lock.packages)) {
+      const e = /** @type {any} */ (entry);
+      if (!prefixes.some((p) => path.startsWith(p)) || e.optional || e.link || !e.version) continue;
+      const manifest = join(lockFile.dir, path, 'package.json');
+      const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+      if (!existsSync(manifest)) problems.push(`${name} ${e.version} missing`);
+      else {
+        const version = JSON.parse(readFileSync(manifest, 'utf8')).version;
+        if (version !== e.version) problems.push(`${name} ${version} installed, ${e.version} locked`);
+      }
+    }
+    const shown = problems.slice(0, 5).join(', ') + (problems.length > 5 ? `, and ${problems.length - 5} more` : '');
+    treeChecked.set(key, problems.length ? `node_modules in ${where} does not match package-lock.json: ${shown}. Run: npm ci` : null);
+  }
+  const problem = treeChecked.get(key);
+  if (problem) throw new NodeToolError(problem);
 }
 
 /**

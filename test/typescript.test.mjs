@@ -86,6 +86,15 @@ describe('tsc', () => {
     expect(result('tsc')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/typescript 5\.5\.0 is installed in web, but the lock file pins 5\.6\.3\. Run: npm ci/) });
   });
 
+  test('a node_modules that does not match the lock file is ERROR saying npm ci, not a list of type errors', async () => {
+    const repo = tsRepo({ tsc: tscFake('process.exit(0);') }, { locked: { ...LOCKED, 'react-router': '7.18.4' }, installed: LOCKED });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({
+      status: 'ERROR',
+      error: expect.stringMatching(/node_modules in web does not match package-lock\.json: react-router 7\.18\.4 missing\. Run: npm ci/),
+    });
+  });
+
   test('is SKIP, with its reason, when nothing under the package changed', async () => {
     const repo = tsRepo({ tsc: tscFake('process.exit(0);') });
     repo.write('docs/readme.md', 'changed\n');

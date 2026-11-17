@@ -4,8 +4,10 @@ The engine of the `quality-gates` Claude Code plugin: a Node runner (ESM, Node 2
 dependencies) that runs a repo's quality gates and reports each one as `PASS`, `FAIL`, `ERROR` or
 `SKIP`. The design is in tempo's `.scratch/shared-quality-gates/spec.md`.
 
-**Status: phase 1, engine, report-only.** There are no hooks, plugin manifest or commands yet;
-they come in phase 3.
+**Status: phase 2, recipes proven on tempo and cebularz2, report-only.** There are no hooks,
+plugin manifest or commands yet; they come in phase 3. How to run it on each repo:
+[docs/running-on-tempo.md](docs/running-on-tempo.md),
+[docs/running-on-cebularz2.md](docs/running-on-cebularz2.md).
 
 ## Run
 
@@ -13,7 +15,13 @@ they come in phase 3.
 node runner/cli.mjs --mode manual --report-only            # from inside the repo to check
 node runner/cli.mjs --mode manual --base origin/main --repo C:/src/tempo --report-only
 node runner/cli.mjs --mode commit --only gitleaks
+node runner/cli.mjs mutate                                 # critical-path files changed in scope
+node runner/cli.mjs mutate connector/src/App.Core/Calc.cs  # one path (file or folder)
+node runner/cli.mjs mutate --all                           # every critical path
 ```
+
+- `mutate` runs only `stryker-net` and `stryker-js`, on the manual scope (`--base` works). A
+  path that holds no source file of a gated stack is a usage error (exit 2).
 
 - `--mode commit` checks the index. It refuses to run when a gated path has unstaged or untracked
   changes.
@@ -47,10 +55,16 @@ Validated against [`schema/quality-gates.schema.json`](schema/quality-gates.sche
 {
   "stacks": {
     "dotnet": { "paths": ["connector"], "solution": "connector/App.slnx" },
+    "typescript": { "paths": ["frontend"] },
     "python": { "paths": ["tools"] }
-  }
+  },
+  "criticalPaths": ["connector/src/App.Core/**"]
 }
 ```
+
+- Each `typescript` path is a package folder with `package.json` and an npm lock file.
+- `criticalPaths` are repo-relative globs where mutation testing applies: `**` spans folders, `*`
+  stays inside one, and a plain path covers everything under it. The default is `**`.
 
 Each check takes `required` (default `true`), `runOn` (`commit`/`push`/`manual`) and
 `timeoutSeconds`, plus its own settings:
@@ -59,9 +73,21 @@ Each check takes `required` (default `true`), `runOn` (`commit`/`push`/`manual`)
 |---|---|---|---|
 | `dotnet-tests` | whole-area | commit, push, manual | `dotnet test <solution> --collect "Code Coverage;Format=cobertura"` |
 | `crap` | change-scoped | push, manual | `limit` 10 |
-| `jscpd` | change-scoped | push, manual | `paths` (the .NET paths), `format`, `ignore` (`**/bin/**,**/obj/**`), `minTokens` |
+| `tsc` | whole-area | commit, push, manual | `projects` (tsconfig.json, or the projects a solution tsconfig references) |
+| `eslint` | whole-area | commit, push, manual | — |
+| `prettier` | whole-area | commit, push, manual | — |
+| `vitest` | whole-area | commit, push, manual | — |
+| `ts-crap` | change-scoped | push, manual | `limit` 10 |
+| `jscpd` | change-scoped | push, manual | `paths` (the gated paths), `format`, `ignore` (`**/bin/**,**/obj/**,**/node_modules/**,**/dist/**,**/coverage/**`), `minTokens` |
 | `gitleaks` | change-scoped | commit, push, manual | — |
+| `codescene` | change-scoped | commit, push, manual | `target` 10 |
+| `semgrep` | change-scoped | push, manual | `configs` (`p/typescript`, `p/react`, `p/javascript`) |
 | `osv-scanner` | whole-area | push, manual | `config` (`osv-scanner.toml`), `paths` (`.`) |
+| `stryker-net` | change-scoped | push, manual | — (thresholds are fixed at 100) |
+| `stryker-js` | change-scoped | push, manual | `sandbox` (`package`, or `repo`), `vitestConfig` |
+
+The TypeScript checks run in each package that has a change, and are SKIP with the reason when
+none has.
 
 Python folders have no recipe, so every run lists them as "not gated (no recipe)".
 
@@ -74,9 +100,21 @@ version, is `ERROR`, and the message names the install command.
 
 | Tool | Version | Notes |
 |---|---|---|
-| gitleaks | 8.30.1 | Run with `--exit-code 2`, because gitleaks also exits 1 on its own errors. |
+| gitleaks | 8.30.1 | Run with `--exit-code 2`, because gitleaks also exits 1 on its own errors. Stays until Betterleaks v2 ships stable (on 2026-11-17 the newest v2 was still rc.8). |
 | osv-scanner | 2.7.1 | `scan source -r … --config … --format json --output-file …` |
 | jscpd | 5.4.2 | Through `npx --yes jscpd@5.4.2`: `--baseline-from-ref <merge-base> --fail-on-new-clones --fail-on-empty` |
+| semgrep | 1.185.0 | `pipx install semgrep==1.185.0`; the runner sets `PYTHONUTF8=1`. |
+| cs (CodeScene CLI) | 1.0.58 | Optional: missing is SKIP, not ERROR. |
+
+Repo tools come from the repo, never from the plugin:
+
+- **TypeScript tools** (typescript, eslint, prettier, vitest, @vitest/coverage-istanbul,
+  @typescript-eslint/typescript-estree, @stryker-mutator/core and vitest-runner) come from the
+  package's `package-lock.json`. The installed copy in `node_modules` must match the lock; if it
+  doesn't, the message says `npm ci`. A tool missing from the lock names its
+  `npm install --save-dev` command. Only npm lock files are read for now.
+- **Stryker.NET** comes from the `dotnet-tools.json` nearest the solution, and is started as
+  `dotnet stryker`. The `Version:` banner it prints must match the manifest.
 
 ## CRAP (.NET)
 
