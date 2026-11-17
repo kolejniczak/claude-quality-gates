@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { tail, errorMessage } from '../exec.mjs';
+import { asString, isObject, parseJson } from '../json.mjs';
 import { auditFiles, targetLabel, trackedFiles } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
 import { evaluateMutation } from '../mutation/report.mjs';
@@ -108,7 +109,7 @@ async function runPackage(ctx, pkg, command, plan) {
   }
   let report;
   try {
-    report = JSON.parse(readFileSync(reportFile, 'utf8'));
+    report = parseJson(readFileSync(reportFile, 'utf8'));
   } catch (e) {
     // With nothing to mutate, StrykerJS still starts its dry run, finds no related test and stops
     // without a report. Its instrumenter has already said there are no mutants: the spec's SKIP.
@@ -149,8 +150,16 @@ async function runPackage(ctx, pkg, command, plan) {
  * @param {string} repoRoot @param {string} pkgDir
  */
 function runnerEntry(repoRoot, pkgDir) {
-  const { dir, manifest } = lockedPackage(repoRoot, pkgDir, '@stryker-mutator/vitest-runner');
-  const dot = typeof manifest.exports === 'string' ? manifest.exports : manifest.exports?.['.'];
-  const entry = typeof dot === 'string' ? dot : (dot?.import ?? dot?.default ?? manifest.main ?? 'index.js');
+  const locked = lockedPackage(repoRoot, pkgDir, '@stryker-mutator/vitest-runner');
+  /** @type {unknown} package.json as installed */
+  const manifest = locked.manifest;
+  const exports = isObject(manifest) ? manifest.exports : undefined;
+  const dot = isObject(exports) ? exports['.'] : exports;
+  const entry =
+    asString(dot) ??
+    (isObject(dot) ? (asString(dot.import) ?? asString(dot.default)) : undefined) ??
+    (isObject(manifest) ? asString(manifest.main) : undefined) ??
+    'index.js';
+  const { dir } = locked;
   return join(dir, entry).split(sep).join('/');
 }
