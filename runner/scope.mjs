@@ -1,0 +1,222 @@
+// One scope module for every check. A commit checks the index; a push checks @{u}..HEAD, else
+// the merge-base with the base branch, else the whole history, else it blocks. Manual = push,
+// with an optional --base. When the scope is uncertain it widens; when it cannot be computed it
+// throws ScopeError, which blocks.
+
+import { createHash } from 'node:crypto';
+import { EMPTY_TREE, GitError, git, revParse } from './git.mjs';
+
+export class ScopeError extends Error {}
+
+/**
+ * @typedef {'all' | number[]} FileChange
+ * @typedef {{
+ *   mode: import('./config.mjs').Mode,
+ *   via: 'index' | 'upstream' | 'merge-base' | 'base-override' | 'root',
+ *   description: string,
+ *   stateId: string,
+ *   commits: { base: string | null, head: string, count: number } | null,
+ *   changes: Record<string, FileChange>,
+ *   dirty: string[],
+ * }} Scope
+ */
+
+/**
+ * @param {{
+ *   repoRoot: string,
+ *   mode: import('./config.mjs').Mode,
+ *   gatedPaths: string[],
+ *   baseBranch?: string,
+ *   base?: string,
+ * }} input
+ * @returns {Scope}
+ */
+export function resolveScope(input) {
+  try {
+    const inside = git(input.repoRoot, ['rev-parse', '--is-inside-work-tree'], { allowFail: true });
+    if (!inside.ok) throw new ScopeError(`${input.repoRoot} is not a git working tree; the scope cannot be computed.`);
+    return input.mode === 'commit' ? commitScope(input) : pushScope(input);
+  } catch (e) {
+    if (e instanceof GitError) throw new ScopeError(`The scope cannot be computed: ${e.message}`);
+    throw e;
+  }
+}
+
+/**
+ * @param {{ repoRoot: string, gatedPaths: string[] }} input
+ * @returns {Scope}
+ */
+function commitScope({ repoRoot, gatedPaths }) {
+  const notStaged = unstagedIn(repoRoot, gatedPaths);
+  if (notStaged.modified.length > 0 || notStaged.untracked.length > 0) {
+    const parts = [];
+    if (notStaged.modified.length) parts.push(`unstaged changes: ${notStaged.modified.join(', ')}`);
+    if (notStaged.untracked.length) parts.push(`untracked files: ${notStaged.untracked.join(', ')}`);
+    throw new ScopeError(
+      `Gated paths differ from the index, so the check would not see what is committed. Stage or stash them first. ${parts.join('; ')}`,
+    );
+  }
+  const tree = git(repoRoot, ['write-tree']).stdout.trim();
+  const head = revParse(repoRoot, 'HEAD');
+  const changes = diffChanges(repoRoot, ['--cached', head ?? EMPTY_TREE]);
+  const count = Object.keys(changes).length;
+  return {
+    mode: 'commit',
+    via: 'index',
+    description: `commit: staged changes (index), ${count} file${count === 1 ? '' : 's'}, tree ${tree.slice(0, 12)}`,
+    stateId: `index:${tree}`,
+    commits: null,
+    changes,
+    dirty: [],
+  };
+}
+
+/**
+ * @param {{ repoRoot: string, mode: import('./config.mjs').Mode, gatedPaths: string[], baseBranch?: string, base?: string }} input
+ * @returns {Scope}
+ */
+function pushScope({ repoRoot, mode, gatedPaths, baseBranch, base }) {
+  const head = revParse(repoRoot, 'HEAD');
+  if (!head) throw new ScopeError('HEAD names no commit yet; there is nothing to push and no scope to compute.');
+
+  /** @type {{ base: string | null, via: Scope['via'], label: string }} */
+  let from;
+  if (base !== undefined) {
+    const ref = revParse(repoRoot, base);
+    if (!ref) throw new ScopeError(`--base ${base} names no commit.`);
+    from = { base: mergeBase(repoRoot, ref, head), via: 'base-override', label: `merge-base with --base ${base}` };
+  } else {
+    from = upstreamBase(repoRoot, head) ?? branchBase(repoRoot, head, baseBranch) ?? {
+      base: null,
+      via: 'root',
+      label: 'whole history (no upstream and no base branch found)',
+    };
+  }
+
+  const count = Number(
+    git(repoRoot, ['rev-list', '--count', from.base ? `${from.base}..${head}` : head]).stdout.trim(),
+  );
+  // Line-mapped checks read the working tree, so compare it (not only HEAD) with the base.
+  const changes = diffChanges(repoRoot, [from.base ?? EMPTY_TREE]);
+  const notCommitted = unstagedIn(repoRoot, gatedPaths, { includeStaged: true });
+  const dirty = [...new Set([...notCommitted.modified, ...notCommitted.untracked])].sort();
+  for (const file of notCommitted.untracked) changes[file] = 'all';
+
+  let stateId = `commit:${head}`;
+  if (dirty.length > 0) {
+    const diff = git(repoRoot, ['diff', '--no-color', '--no-ext-diff', 'HEAD', '--', ...gatedPaths]).stdout;
+    stateId += `+dirty:${createHash('sha256').update(diff).update(dirty.join('\n')).digest('hex').slice(0, 12)}`;
+  }
+  const files = Object.keys(changes).length;
+  const range = from.base ? `${from.base.slice(0, 12)}..${head.slice(0, 12)}` : `root..${head.slice(0, 12)}`;
+  const description =
+    `${mode}: ${from.label}, ${range}, ${count} commit${count === 1 ? '' : 's'}, ${files} file${files === 1 ? '' : 's'}` +
+    (dirty.length ? `; plus ${dirty.length} uncommitted file(s) in gated paths (working tree checked)` : '');
+  return {
+    mode,
+    via: from.via,
+    description,
+    stateId,
+    commits: { base: from.base, head, count },
+    changes: sortKeys(changes),
+    dirty,
+  };
+}
+
+/**
+ * @param {string} repoRoot
+ * @param {string} head
+ * @returns {{ base: string, via: Scope['via'], label: string } | null}
+ */
+function upstreamBase(repoRoot, head) {
+  const upstream = revParse(repoRoot, '@{u}');
+  if (!upstream) return null;
+  return { base: mergeBase(repoRoot, upstream, head), via: 'upstream', label: '@{u}..HEAD' };
+}
+
+/**
+ * @param {string} repoRoot
+ * @param {string} head
+ * @param {string} [configured]
+ * @returns {{ base: string, via: Scope['via'], label: string } | null}
+ */
+function branchBase(repoRoot, head, configured) {
+  const candidates = configured ? [configured] : ['origin/HEAD', 'main'];
+  for (const name of candidates) {
+    const ref = revParse(repoRoot, name);
+    if (ref) return { base: mergeBase(repoRoot, ref, head), via: 'merge-base', label: `merge-base with ${name}` };
+  }
+  return null;
+}
+
+/** @param {string} repoRoot @param {string} a @param {string} b */
+function mergeBase(repoRoot, a, b) {
+  const r = git(repoRoot, ['merge-base', a, b], { allowFail: true });
+  if (!r.ok) throw new ScopeError(`No merge-base between ${a.slice(0, 12)} and ${b.slice(0, 12)}.`);
+  return r.stdout.trim();
+}
+
+/**
+ * Changed files with their new-side changed lines. A pure deletion marks the lines around it.
+ * Files git cannot diff as text (binary) count as wholly changed.
+ * @param {string} repoRoot
+ * @param {string[]} diffArgs
+ * @returns {Record<string, FileChange>}
+ */
+function diffChanges(repoRoot, diffArgs) {
+  const common = ['diff', '--no-color', '--no-ext-diff', '-M', ...diffArgs];
+  const names = git(repoRoot, [...common, '--name-only', '--diff-filter=d', '-z']).stdout.split('\0').filter(Boolean);
+  /** @type {Record<string, FileChange>} */
+  const changes = Object.fromEntries(names.map((n) => [n, /** @type {FileChange} */ ('all')]));
+  const patch = git(repoRoot, [...common, '-U0', '--diff-filter=d']).stdout;
+  /** @type {number[] | null} */
+  let current = null;
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('diff --git ')) current = null;
+    else if (line.startsWith('+++ ')) {
+      const name = line.slice(4).replace(/^b\//, '');
+      if (name in changes) {
+        current = [];
+        changes[name] = current;
+      }
+    } else if (current && line.startsWith('@@')) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (!m) continue;
+      const start = Number(m[1]);
+      const count = m[2] === undefined ? 1 : Number(m[2]);
+      if (count === 0) current.push(start, start + 1);
+      else for (let i = 0; i < count; i++) current.push(start + i);
+    }
+  }
+  for (const [name, change] of Object.entries(changes)) {
+    if (Array.isArray(change)) changes[name] = [...new Set(change)].filter((n) => n > 0).sort((a, b) => a - b);
+  }
+  return changes;
+}
+
+/**
+ * Files under the gated paths whose working tree differs from the index (or from HEAD when
+ * includeStaged), and untracked files there.
+ * @param {string} repoRoot
+ * @param {string[]} gatedPaths
+ * @param {{ includeStaged?: boolean }} [options]
+ */
+function unstagedIn(repoRoot, gatedPaths, options = {}) {
+  if (gatedPaths.length === 0) return { modified: [], untracked: [] };
+  const out = git(repoRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', ...gatedPaths]).stdout;
+  /** @type {string[]} */
+  const modified = [];
+  /** @type {string[]} */
+  const untracked = [];
+  for (const entry of out.split('\0').filter(Boolean)) {
+    const x = entry[0];
+    const y = entry[1];
+    const file = entry.slice(3);
+    if (x === '?' && y === '?') untracked.push(file);
+    else if (y !== ' ' || (options.includeStaged && x !== ' ')) modified.push(file);
+  }
+  return { modified: modified.sort(), untracked: untracked.sort() };
+}
+
+/** @template T @param {Record<string, T>} o */
+const sortKeys = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));

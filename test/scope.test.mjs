@@ -1,0 +1,186 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, test } from 'vitest';
+import { ScopeError, resolveScope } from '../runner/scope.mjs';
+import { lines, makeRepo } from './support/git-repo.mjs';
+
+const GATED = ['app'];
+
+/** A repo with app/a.cs (10 lines) and docs/readme.md committed on main. */
+function baseRepo() {
+  const repo = makeRepo();
+  repo.write('app/a.cs', lines(10)).write('docs/readme.md', 'hello\n');
+  repo.commitAll('base');
+  return repo;
+}
+
+/** @param {string} text @param {number} n @param {string} replacement */
+const replaceLine = (text, n, replacement) =>
+  text
+    .split('\n')
+    .map((l, i) => (i === n - 1 ? replacement : l))
+    .join('\n');
+
+describe('commit scope: the index', () => {
+  test('reports staged lines and identifies the staged snapshot by its tree hash', () => {
+    const repo = baseRepo();
+    repo.write('app/a.cs', replaceLine(lines(10), 4, 'changed'));
+    repo.git('add', 'app/a.cs');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'commit', gatedPaths: GATED });
+    expect(scope.changes).toEqual({ 'app/a.cs': [4] });
+    expect(scope.stateId).toBe(`index:${repo.git('write-tree')}`);
+    expect(scope.description).toMatch(/staged changes \(index\), 1 file/);
+  });
+
+  test('refuses when a gated path has unstaged changes', () => {
+    const repo = baseRepo();
+    repo.write('app/a.cs', replaceLine(lines(10), 4, 'staged'));
+    repo.git('add', 'app/a.cs');
+    repo.write('app/a.cs', replaceLine(lines(10), 4, 'then edited again'));
+    expect(() => resolveScope({ repoRoot: repo.root, mode: 'commit', gatedPaths: GATED })).toThrow(ScopeError);
+    expect(() => resolveScope({ repoRoot: repo.root, mode: 'commit', gatedPaths: GATED })).toThrow(/app\/a\.cs/);
+  });
+
+  test('refuses when a gated path has an untracked file', () => {
+    const repo = baseRepo();
+    repo.write('app/new.cs', 'x\n');
+    expect(() => resolveScope({ repoRoot: repo.root, mode: 'commit', gatedPaths: GATED })).toThrow(/untracked.*app\/new\.cs/s);
+  });
+
+  test('allows unstaged changes outside the gated paths', () => {
+    const repo = baseRepo();
+    repo.write('docs/readme.md', 'edited\n');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'commit', gatedPaths: GATED });
+    expect(scope.changes).toEqual({});
+  });
+
+  test('works for the first commit of a repository', () => {
+    const repo = makeRepo();
+    repo.write('app/a.cs', lines(3));
+    repo.git('add', '-A');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'commit', gatedPaths: GATED });
+    expect(scope.changes).toEqual({ 'app/a.cs': [1, 2, 3] });
+  });
+});
+
+describe('push scope', () => {
+  test('is @{u}..HEAD when the branch has an upstream', () => {
+    const origin = makeRepo('qg-origin-');
+    origin.git('config', 'receive.denyCurrentBranch', 'ignore');
+    const repo = baseRepo();
+    repo.git('remote', 'add', 'origin', origin.root);
+    repo.git('push', '-q', '-u', 'origin', 'main');
+    repo.write('app/a.cs', replaceLine(lines(10), 7, 'pushed next'));
+    const head = repo.commitAll('second');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.via).toBe('upstream');
+    expect(scope.changes).toEqual({ 'app/a.cs': [7] });
+    expect(scope.commits).toEqual({ base: expect.any(String), head, count: 1 });
+    expect(scope.stateId).toBe(`commit:${head}`);
+    expect(scope.description).toContain('@{u}..HEAD');
+  });
+
+  test('falls back to the merge-base with the base branch when there is no upstream', () => {
+    const repo = baseRepo();
+    const base = repo.git('rev-parse', 'HEAD');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('app/a.cs', replaceLine(lines(10), 2, 'feature'));
+    repo.commitAll('feature');
+    repo.git('checkout', '-q', 'main');
+    repo.write('docs/readme.md', 'main moved on\n');
+    repo.commitAll('main moves');
+    repo.git('checkout', '-q', 'feature');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.via).toBe('merge-base');
+    expect(scope.commits?.base).toBe(base);
+    expect(scope.changes).toEqual({ 'app/a.cs': [2] });
+    expect(scope.description).toMatch(/merge-base with main/);
+  });
+
+  test('uses the configured base branch', () => {
+    const repo = baseRepo();
+    repo.git('branch', 'develop');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('app/a.cs', replaceLine(lines(10), 9, 'feature'));
+    repo.commitAll('feature');
+    repo.git('branch', '-D', 'main');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED, baseBranch: 'develop' });
+    expect(scope.description).toMatch(/merge-base with develop/);
+    expect(scope.changes).toEqual({ 'app/a.cs': [9] });
+  });
+
+  test('widens to the whole history when no base branch exists', () => {
+    const repo = makeRepo();
+    repo.git('checkout', '-q', '-b', 'orphan');
+    repo.write('app/a.cs', lines(2));
+    repo.commitAll('only');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.via).toBe('root');
+    expect(scope.changes).toEqual({ 'app/a.cs': [1, 2] });
+    expect(scope.description).toMatch(/whole history/);
+  });
+
+  test('blocks when the scope cannot be computed: no commit yet', () => {
+    const repo = makeRepo();
+    expect(() => resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED })).toThrow(ScopeError);
+  });
+
+  test('blocks outside a git repository', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qg-nogit-'));
+    expect(() => resolveScope({ repoRoot: dir, mode: 'push', gatedPaths: GATED })).toThrow(ScopeError);
+  });
+
+  test('widens to uncommitted changes in gated paths and marks the state dirty', () => {
+    const repo = baseRepo();
+    const head = repo.git('rev-parse', 'HEAD');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('app/a.cs', replaceLine(lines(10), 5, 'uncommitted'));
+    repo.write('app/b.cs', 'new\n');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.changes).toEqual({ 'app/a.cs': [5], 'app/b.cs': 'all' });
+    expect(scope.dirty).toEqual(['app/a.cs', 'app/b.cs']);
+    expect(scope.stateId).toMatch(new RegExp(`^commit:${head}\\+dirty:[0-9a-f]{12}$`));
+  });
+
+  test('counts a pure deletion as a change at the line where it happened', () => {
+    const repo = baseRepo();
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('app/a.cs', lines(10).split('\n').filter((_, i) => i !== 5).join('\n'));
+    repo.commitAll('delete line 6');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.changes['app/a.cs']).toEqual([5, 6]);
+  });
+});
+
+describe('manual scope', () => {
+  test('is the push scope', () => {
+    const repo = baseRepo();
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('app/a.cs', replaceLine(lines(10), 3, 'x'));
+    repo.commitAll('feature');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+    expect(scope.via).toBe('merge-base');
+    expect(scope.changes).toEqual({ 'app/a.cs': [3] });
+  });
+
+  test('--base overrides the upstream and base branch', () => {
+    const repo = baseRepo();
+    const first = repo.git('rev-parse', 'HEAD');
+    repo.write('app/a.cs', replaceLine(lines(10), 1, 'one'));
+    repo.commitAll('one');
+    repo.write('docs/readme.md', 'two\n');
+    repo.commitAll('two');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED, base: first });
+    expect(scope.via).toBe('base-override');
+    expect(scope.commits?.count).toBe(2);
+    expect(scope.changes).toEqual({ 'app/a.cs': [1], 'docs/readme.md': [1] });
+  });
+
+  test('an unknown --base blocks', () => {
+    const repo = baseRepo();
+    expect(() => resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED, base: 'nope' })).toThrow(
+      /--base nope/,
+    );
+  });
+});

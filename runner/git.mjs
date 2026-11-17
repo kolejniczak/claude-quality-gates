@@ -1,0 +1,37 @@
+import { spawnSync } from 'node:child_process';
+
+export class GitError extends Error {}
+
+/**
+ * Run git in `cwd`. Throws GitError on a non-zero exit unless `allowFail`.
+ * @param {string} cwd
+ * @param {string[]} args
+ * @param {{ allowFail?: boolean }} [options]
+ * @returns {{ ok: boolean, stdout: string, stderr: string }}
+ */
+export function git(cwd, args, options = {}) {
+  const r = spawnSync('git', ['-c', 'core.quotePath=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (r.error) throw new GitError(`git could not be started: ${r.error.message}`);
+  const ok = r.status === 0;
+  if (!ok && !options.allowFail) {
+    throw new GitError(`git ${args.join(' ')} failed (exit ${r.status}): ${r.stderr.trim()}`);
+  }
+  return { ok, stdout: r.stdout, stderr: r.stderr };
+}
+
+/**
+ * The commit a ref names, or null.
+ * @param {string} cwd
+ * @param {string} ref
+ */
+export function revParse(cwd, ref) {
+  const r = git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { allowFail: true });
+  return r.ok ? r.stdout.trim() : null;
+}
+
+export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
