@@ -1,3 +1,6 @@
+import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
 
@@ -217,5 +220,76 @@ describe('vitest', () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 3, coverage: false }) });
     const { result } = await repo.gate(only('vitest'));
     expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/no Istanbul coverage/) });
+  });
+});
+
+describe('ts-crap', () => {
+  const estree = JSON.parse(readFileSync(new URL('../node_modules/@typescript-eslint/typescript-estree/package.json', import.meta.url), 'utf8')).version;
+  const fixtureSource = readFileSync(new URL('./fixtures/ts-crap/src/fixture.tsx', import.meta.url), 'utf8');
+  const fixtureCoverage = readFileSync(new URL('./fixtures/ts-crap/coverage-final.json', import.meta.url), 'utf8');
+
+  /** A vitest fake whose coverage is the fixture's real Istanbul output, placed at web/src/fixture.tsx. */
+  const coveringVitest = fake(
+    'vitest/2.1.8',
+    `const val = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
+fs.writeFileSync(val('--outputFile.json'), JSON.stringify({ numTotalTests: 1, numFailedTests: 0, testResults: [] }));
+const cov = JSON.parse(${JSON.stringify(fixtureCoverage)})['src/fixture.tsx'];
+const file = path.join(process.cwd(), 'src', 'fixture.tsx');
+fs.mkdirSync(val('--coverage.reportsDirectory'), { recursive: true });
+fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), JSON.stringify({ [file]: { ...cov, path: file } }));`,
+  );
+
+  /** @param {{ linkParser?: boolean, change?: (repo: any) => void }} [o] */
+  function crapRepo(o = {}) {
+    const locked = { ...LOCKED, '@typescript-eslint/typescript-estree': estree };
+    const repo = gateRepo({ tools: { vitest: coveringVitest }, config: TS });
+    tsPackage(repo, 'web', locked, LOCKED);
+    if (o.linkParser !== false) {
+      mkdirSync(join(repo.root, 'web/node_modules/@typescript-eslint'), { recursive: true });
+      symlinkSync(fileURLToPath(new URL('../node_modules/@typescript-eslint/typescript-estree', import.meta.url)), join(repo.root, 'web/node_modules/@typescript-eslint/typescript-estree'), 'junction');
+    }
+    repo.write('web/src/fixture.tsx', fixtureSource.replace('export function unused', 'export function unusedOld'));
+    repo.commitAll('web package');
+    repo.git('checkout', '-q', '-b', 'feature');
+    (o.change ?? ((r) => r.write('web/src/fixture.tsx', fixtureSource)))(repo);
+    repo.commitAll('change fixture');
+    return repo;
+  }
+
+  test('scores the changed functions from this run\'s coverage; advisory, so it does not block', async () => {
+    const repo = crapRepo();
+    const { code, result, output } = await repo.gate(only('vitest,ts-crap'));
+    expect(result('ts-crap')).toMatchObject({
+      status: 'FAIL',
+      required: false,
+      toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
+      findings: [{ file: 'web/src/fixture.tsx', line: 32, message: 'unused: CRAP 12.00 >= 10 (complexity 3, coverage 0%)' }],
+      details: { functionsScored: 1, synthetic: ['web/src/fixture.tsx:10 class field initializers (no constructor in the source)'] },
+    });
+    expect(output).toMatch(/^FAIL {2}ts-crap \(advisory\)/m);
+    expect(code).toBe(0);
+  });
+
+  test('a changed source file missing from the coverage is ERROR; a changed test file is not scored', async () => {
+    const repo = crapRepo({
+      change: (r) => {
+        r.write('web/src/other.ts', 'export const two = () => 2;\n');
+        r.write('web/src/fixture.test.ts', 'it("x", () => {});\n');
+      },
+    });
+    const { result } = await repo.gate(only('vitest,ts-crap'));
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/other\.ts has no Istanbul coverage/) });
+  });
+
+  test('without typescript-estree installed in the package it is ERROR', async () => {
+    const repo = crapRepo({ linkParser: false });
+    const { result } = await repo.gate(only('vitest,ts-crap'));
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/typescript-estree .* is in the lock file but not installed in web/) });
+  });
+
+  test('is ERROR when vitest did not run in this run, so there is no coverage', async () => {
+    const repo = crapRepo();
+    const { result } = await repo.gate(only('ts-crap'));
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/vitest check did not run/) });
   });
 });

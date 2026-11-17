@@ -17,6 +17,7 @@ import { tsc } from './checks/tsc.mjs';
 import { eslint } from './checks/eslint.mjs';
 import { prettier } from './checks/prettier.mjs';
 import { vitest } from './checks/vitest.mjs';
+import { tsCrapCheck } from './checks/ts-crap-check.mjs';
 
 /**
  * @typedef {'PASS' | 'FAIL' | 'ERROR' | 'SKIP'} Status
@@ -51,7 +52,7 @@ import { vitest } from './checks/vitest.mjs';
 export class TimeoutError extends Error {}
 
 /** In run order: the CRAP check reads the coverage the test check produced. */
-export const CHECKS = /** @type {Check[]} */ ([dotnetTests, crapCheck, tsc, eslint, prettier, vitest, jscpd, gitleaks, osvScanner]);
+export const CHECKS = /** @type {Check[]} */ ([dotnetTests, crapCheck, tsc, eslint, prettier, vitest, tsCrapCheck, jscpd, gitleaks, osvScanner]);
 
 /**
  * @param {{
