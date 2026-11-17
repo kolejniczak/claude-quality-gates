@@ -30,8 +30,8 @@ export const codescene = {
       tool = await ctx.tool('cs');
     } catch (e) {
       if (e instanceof ToolMissingError) return { status: 'SKIP', skipReason: `cs (CodeScene CLI) is not installed; ${NOT_CHECKED}` };
-      const licence = LICENCE.exec(String(e instanceof Error ? e.message : e));
-      if (licence) return { status: 'SKIP', skipReason: `cs has no valid licence (${licence[0].trim()}); ${NOT_CHECKED}` };
+      const skip = noLicence(String(e instanceof Error ? e.message : e));
+      if (skip) return skip;
       throw e;
     }
     const toolVersion = `cs ${tool.version}`;
@@ -41,8 +41,8 @@ export const codescene = {
 
     if (!process.env.CS_ACCESS_TOKEN) {
       const auth = await cs(['auth', 'status', '--output-format', 'json']);
-      const licence = LICENCE.exec(auth.stderr);
-      if (licence) return { status: 'SKIP', toolVersion, skipReason: `cs has no valid licence (${licence[0].trim()}); ${NOT_CHECKED}` };
+      const skip = noLicence(auth.stderr, toolVersion);
+      if (skip) return skip;
       if (auth.exitCode !== 0) return { status: 'ERROR', toolVersion, error: `cs auth status exited ${auth.exitCode}: ${tail(auth.stderr || auth.stdout)}` };
       let status;
       try {
@@ -64,8 +64,8 @@ export const codescene = {
     else return { status: 'ERROR', toolVersion, error: 'cs delta needs a base commit; this scope has none (whole history)' };
 
     const delta = await cs(['delta', '--output-format', 'json', '--include-metadata', ...against]);
-    const licence = LICENCE.exec(delta.stderr);
-    if (licence) return { status: 'SKIP', toolVersion, skipReason: `cs has no valid licence (${licence[0].trim()}); ${NOT_CHECKED}` };
+    const deltaSkip = noLicence(delta.stderr, toolVersion);
+    if (deltaSkip) return deltaSkip;
     if (delta.exitCode !== 0) return { status: 'ERROR', toolVersion, error: `cs delta exited ${delta.exitCode}: ${tail(delta.stderr || delta.stdout)}` };
     let results;
     try {
@@ -91,8 +91,8 @@ export const codescene = {
         categories = (r.findings ?? []).map((/** @type {any} */ f) => f.category).filter(Boolean);
       } else {
         const review = await cs(['review', '--output-format', 'json', file]);
-        const reviewLicence = LICENCE.exec(review.stderr);
-        if (reviewLicence) return { status: 'SKIP', toolVersion, skipReason: `cs has no valid licence (${reviewLicence[0].trim()}); ${NOT_CHECKED}` };
+        const reviewSkip = noLicence(review.stderr, toolVersion);
+        if (reviewSkip) return reviewSkip;
         if (review.exitCode !== 0) return { status: 'ERROR', toolVersion, error: `cs review ${file} exited ${review.exitCode}: ${tail(review.stderr || review.stdout)}` };
         try {
           score = JSON.parse(review.stdout)[0]?.score ?? null;
@@ -100,8 +100,10 @@ export const codescene = {
           return { status: 'ERROR', toolVersion, error: `cs review ${file} output cannot be read: ${tail(review.stdout)}` };
         }
       }
+      // A changed source file without a score was not checked: that is no pass.
+      if (typeof score !== 'number') return { status: 'ERROR', toolVersion, error: `cs gave no Code Health score for ${file}` };
       scores[file] = score;
-      if (typeof score === 'number' && score < target) {
+      if (score < target) {
         findings.push({
           file,
           message: `Code Health ${score} < ${target}${old !== undefined ? ` (was ${old})` : ''}${categories.length ? `: ${categories.join(', ')}` : ''}`,
@@ -111,6 +113,16 @@ export const codescene = {
     return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, details: { target, scores } };
   },
 };
+
+/**
+ * The SKIP for an invalid or expired licence, when cs output says so.
+ * @param {string} output @param {string} [toolVersion]
+ * @returns {import('../run.mjs').Outcome | null}
+ */
+function noLicence(output, toolVersion) {
+  const licence = LICENCE.exec(output);
+  return licence ? { status: 'SKIP', toolVersion, skipReason: `cs has no valid licence (${licence[0].trim()}); ${NOT_CHECKED}` } : null;
+}
 
 /** Changed .NET and TypeScript source files. @param {import('../run.mjs').CheckContext} ctx */
 function changedSource(ctx) {

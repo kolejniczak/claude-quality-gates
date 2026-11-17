@@ -14,7 +14,7 @@ if (args[0] === 'delta') {
   if (d.stderr) { console.error(d.stderr); process.exit(d.exit); }
   out(d); process.exit(0);
 }
-if (args[0] === 'review') { const scores = ${JSON.stringify(o.review ?? {})}; out([{ score: scores[args.at(-1)] ?? 10, review: [] }]); process.exit(0); }
+if (args[0] === 'review') { const scores = ${JSON.stringify(o.review ?? {})}; out([{ score: args.at(-1) in scores ? scores[args.at(-1)] : 10, review: [] }]); process.exit(0); }
 process.exit(9);`;
 
 /** @param {Record<string, string>} tools @param {Record<string, any>} [config] */
@@ -99,6 +99,11 @@ describe('codescene', () => {
     const { result: r } = await repo.gate(only);
     expect(r('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 8.5 < 10' }] });
     expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+  });
+
+  test('a changed file cs cannot score is ERROR, not a pass', async () => {
+    const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [] }, { 'app/src/Demo.Core/Money.cs': null }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cs gave no Code Health score for app\/src\/Demo\.Core\/Money\.cs/) });
   });
 
   test('passes when every changed file is at 10.0', async () => {
