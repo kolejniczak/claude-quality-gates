@@ -14,6 +14,7 @@
 
 import { ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
+import { hasArrays, isObject, parseJson } from '../json.mjs';
 
 const NOT_CHECKED = 'Code Health not checked';
 const LICENCE = /License check failed: \[\d+\][^\r\n]*/;
@@ -45,7 +46,9 @@ export const codescene = {
       if (auth.exitCode !== 0) return { status: 'ERROR', toolVersion, error: `cs auth status exited ${auth.exitCode}: ${tail(auth.stderr || auth.stdout)}` };
       let status;
       try {
-        status = JSON.parse(auth.stdout).status;
+        const out = parseJson(auth.stdout);
+        if (!isObject(out)) throw new Error('not an object');
+        status = out.status;
       } catch {
         return { status: 'ERROR', toolVersion, error: `cs auth status output cannot be read: ${tail(auth.stdout)}` };
       }
@@ -68,8 +71,7 @@ export const codescene = {
     if (delta.exitCode !== 0) return { status: 'ERROR', toolVersion, error: `cs delta exited ${delta.exitCode}: ${tail(delta.stderr || delta.stdout)}` };
     let results;
     try {
-      results = JSON.parse(delta.stdout).results;
-      if (!Array.isArray(results)) throw new Error('no results list');
+      results = readDelta(delta.stdout);
     } catch (e) {
       return { status: 'ERROR', toolVersion, error: `cs delta output cannot be read (${errorMessage(e)}): ${tail(delta.stdout)}` };
     }
@@ -78,23 +80,26 @@ export const codescene = {
     const scores = {};
     /** @type {import('../run.mjs').Finding[]} */
     const findings = [];
-    const listed = new Map(results.map((/** @type {any} */ r) => [String(r.name).replaceAll('\\', '/'), r]));
+    const listed = new Map(results.map((r) => [r.name.replaceAll('\\', '/'), r]));
     for (const file of files) {
       const r = listed.get(file);
+      /** @type {unknown} */
       let score;
+      /** @type {number | null | undefined} */
       let old;
+      /** @type {string[]} */
       let categories = [];
       if (r) {
         score = r['new-score'] ?? null;
         old = r['old-score'];
-        categories = (r.findings ?? []).map((/** @type {any} */ f) => f.category).filter(Boolean);
+        categories = (r.findings ?? []).flatMap((f) => (f.category ? [f.category] : []));
       } else {
         const review = await cs(['review', '--output-format', 'json', file]);
         const reviewSkip = noLicence(review.stderr, toolVersion);
         if (reviewSkip) return reviewSkip;
         if (review.exitCode !== 0) return { status: 'ERROR', toolVersion, error: `cs review ${file} exited ${review.exitCode}: ${tail(review.stderr || review.stdout)}` };
         try {
-          score = JSON.parse(review.stdout)[0]?.score ?? null;
+          score = reviewScore(review.stdout);
         } catch {
           return { status: 'ERROR', toolVersion, error: `cs review ${file} output cannot be read: ${tail(review.stdout)}` };
         }
@@ -112,6 +117,48 @@ export const codescene = {
     return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, details: { target, scores } };
   },
 };
+
+/**
+ * A file in `cs delta` output: the part the check reads.
+ * @typedef {{ name: string, 'new-score'?: number | null, 'old-score'?: number | null, findings?: { category?: string }[] }} DeltaResult
+ */
+
+/** @param {unknown} v */
+const optionalScore = (v) => v === undefined || v === null || typeof v === 'number';
+
+/** @param {unknown} r */
+const isDeltaResult = (r) =>
+  isObject(r) &&
+  typeof r.name === 'string' &&
+  optionalScore(r['new-score']) &&
+  optionalScore(r['old-score']) &&
+  (r.findings === undefined || (Array.isArray(r.findings) && r.findings.every((f) => isObject(f) && (f.category === undefined || typeof f.category === 'string'))));
+
+/**
+ * `cs delta` output, checked: the results list and each file's name, scores and finding categories.
+ * @param {string} text
+ * @returns {DeltaResult[]}
+ */
+function readDelta(text) {
+  const raw = parseJson(text);
+  if (!hasArrays(raw, ['results'])) throw new Error('no results list');
+  for (const r of raw.results) {
+    if (!isDeltaResult(r)) throw new Error(`a result without a name, or with a malformed score or finding: ${JSON.stringify(r).slice(0, 200)}`);
+  }
+  return /** @type {DeltaResult[]} */ (raw.results);
+}
+
+/**
+ * The score in `cs review` output (`[{ score, review }]`), unchecked: no number means no score.
+ * @param {string} text
+ * @returns {unknown}
+ */
+function reviewScore(text) {
+  const raw = parseJson(text);
+  /** @type {unknown} */
+  const first = Array.isArray(raw) ? raw[0] : undefined;
+  return isObject(first) ? (first.score ?? null) : null;
+}
 
 /**
  * The SKIP for an invalid or expired licence, when cs output says so.

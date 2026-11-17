@@ -124,6 +124,11 @@ describe('codescene', () => {
     expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cs delta output cannot be read/) });
   });
 
+  test('a delta result without a name is ERROR, not silently replaced by cs review', async () => {
+    const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [{ 'new-score': 7.2, findings: [] }] }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cs delta output cannot be read \(a result without a name/) });
+  });
+
   test('a cs at a version other than the pinned one is ERROR', async () => {
     const repo = csRepo({ cs: cs({ version: '1.0.29' }) });
     expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/1\.0\.29 is installed; the plugin pins 1\.0\.58/) });
