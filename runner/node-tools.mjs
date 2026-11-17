@@ -5,28 +5,98 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { ToolMissingError, parseVersion, runTool, errorMessage } from './exec.mjs';
+import { asString, isObject, parseJson } from './json.mjs';
 
 export class NodeToolError extends Error {}
+
+/**
+ * The parts of package-lock.json (lockfileVersion 2 or 3) the runner reads.
+ * @typedef {{ version?: string, optional?: boolean, link?: boolean, dev?: boolean }} LockEntry
+ * @typedef {{ lockfileVersion?: unknown, packages: Record<string, LockEntry> }} Lock
+ * The parts of an installed package's package.json the runner reads.
+ * @typedef {{ import?: string, default?: string }} ExportConditions
+ * @typedef {{
+ *   version?: string,
+ *   bin?: string | Record<string, string>,
+ *   exports?: string | Record<string, string | ExportConditions>,
+ *   main?: string,
+ * }} PackageManifest
+ */
+
+/** @param {[string, unknown]} entry @returns {entry is [string, string]} */
+const isStringEntry = (entry) => typeof entry[1] === 'string';
+
+/** @param {unknown} v @returns {v is boolean | undefined} */
+const isFlag = (v) => v === undefined || typeof v === 'boolean';
+
+/**
+ * Check a parsed lock file once: packages is an object of entries whose version is a string and
+ * whose flags are booleans (or absent).
+ * @param {unknown} lock
+ * @param {string} path
+ * @returns {Lock}
+ */
+function asLock(lock, path) {
+  if (!isObject(lock)) throw new NodeToolError(`${path} cannot be read: not a JSON object`);
+  const { packages } = lock;
+  if (!packages) throw new NodeToolError(`${path} is lockfileVersion ${String(lock.lockfileVersion)}; the runner reads version 2 or 3 (npm 7+).`);
+  if (!isObject(packages)) throw new NodeToolError(`${path} cannot be read: "packages" is not an object`);
+  for (const [key, entry] of Object.entries(packages)) {
+    const valid = isObject(entry) && (entry.version === undefined || typeof entry.version === 'string')
+      && isFlag(entry.optional) && isFlag(entry.link) && isFlag(entry.dev);
+    if (!valid) throw new NodeToolError(`${path} cannot be read: packages["${key}"] is not a valid entry`);
+  }
+  return { lockfileVersion: lock.lockfileVersion, packages: /** @type {Record<string, LockEntry>} */ (packages) };
+}
+
+/**
+ * Read an installed package.json, keeping the fields the runner reads where they have the
+ * expected type (an export condition that is not a string, for one, is left out).
+ * @param {string} path
+ * @returns {PackageManifest}
+ */
+function readManifest(path) {
+  const raw = parseJson(readFileSync(path, 'utf8'));
+  if (!isObject(raw)) throw new NodeToolError(`${path} is not a JSON object`);
+  /** @param {unknown} v @returns {Record<string, string> | undefined} */
+  const strings = (v) => (isObject(v) ? Object.fromEntries(Object.entries(v).filter(isStringEntry)) : undefined);
+  /** @param {unknown} v @returns {string | ExportConditions | undefined} */
+  const target = (v) => (typeof v === 'string' ? v : isObject(v) ? { import: asString(v.import), default: asString(v.default) } : undefined);
+  /** @type {PackageManifest} */
+  const manifest = { version: asString(raw.version), main: asString(raw.main) };
+  const bin = typeof raw.bin === 'string' ? raw.bin : strings(raw.bin);
+  if (bin !== undefined) manifest.bin = bin;
+  if (typeof raw.exports === 'string') manifest.exports = raw.exports;
+  else if (isObject(raw.exports)) {
+    /** @type {Record<string, string | ExportConditions>} */
+    const exports = {};
+    for (const [key, value] of Object.entries(raw.exports)) {
+      const t = target(value);
+      if (t !== undefined) exports[key] = t;
+    }
+    manifest.exports = exports;
+  }
+  return manifest;
+}
 
 /**
  * The npm lock file that governs a package: the nearest package-lock.json from the package up
  * to the repo root.
  * @param {string} repoRoot
  * @param {string} pkgDir absolute
- * @returns {{ path: string, dir: string, lock: any }}
+ * @returns {{ path: string, dir: string, lock: Lock }}
  */
 export function findLock(repoRoot, pkgDir) {
   for (let dir = pkgDir; ; dir = dirname(dir)) {
     const npm = join(dir, 'package-lock.json');
     if (existsSync(npm)) {
-      let lock;
+      let parsed;
       try {
-        lock = JSON.parse(readFileSync(npm, 'utf8'));
+        parsed = parseJson(readFileSync(npm, 'utf8'));
       } catch (e) {
         throw new NodeToolError(`${npm} cannot be read: ${errorMessage(e)}`);
       }
-      if (!lock.packages) throw new NodeToolError(`${npm} is lockfileVersion ${lock.lockfileVersion}; the runner reads version 2 or 3 (npm 7+).`);
-      return { path: npm, dir, lock };
+      return { path: npm, dir, lock: asLock(parsed, npm) };
     }
     for (const other of ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock']) {
       if (existsSync(join(dir, other))) throw new NodeToolError(`${join(dir, other)}: only npm lock files (package-lock.json) are supported for now.`);
@@ -38,7 +108,7 @@ export function findLock(repoRoot, pkgDir) {
 
 /**
  * Version of an npm package as the lock file pins it for this package, or null.
- * @param {{ dir: string, lock: any }} lockFile
+ * @param {{ dir: string, lock: Lock }} lockFile
  * @param {string} pkgDir absolute
  * @param {string} name
  */
@@ -47,7 +117,7 @@ export function lockedVersion(lockFile, pkgDir, name) {
   const keys = [...(rel ? [`${rel}/node_modules/${name}`] : []), `node_modules/${name}`];
   for (const key of keys) {
     const entry = lockFile.lock.packages[key];
-    if (entry?.version) return /** @type {string} */ (entry.version);
+    if (entry?.version) return entry.version;
   }
   return null;
 }
@@ -58,12 +128,12 @@ export function lockedVersion(lockFile, pkgDir, name) {
  * @param {string} lockDir
  * @param {string} pkgDir
  * @param {string} name
- * @returns {{ dir: string, manifest: any } | null}
+ * @returns {{ dir: string, manifest: PackageManifest } | null}
  */
 export function installedPackage(lockDir, pkgDir, name) {
   for (let dir = pkgDir; ; dir = dirname(dir)) {
     const manifest = join(dir, 'node_modules', name, 'package.json');
-    if (existsSync(manifest)) return { dir: dirname(manifest), manifest: JSON.parse(readFileSync(manifest, 'utf8')) };
+    if (existsSync(manifest)) return { dir: dirname(manifest), manifest: readManifest(manifest) };
     if (resolve(dir) === resolve(lockDir) || dirname(dir) === dir) return null;
   }
 }
@@ -73,7 +143,7 @@ export function installedPackage(lockDir, pkgDir, name) {
  * @param {string} repoRoot
  * @param {string} pkgDir absolute
  * @param {string} name npm package
- * @returns {{ version: string, dir: string, manifest: any }}
+ * @returns {{ version: string, dir: string, manifest: PackageManifest }}
  */
 export function lockedPackage(repoRoot, pkgDir, name) {
   const lockFile = findLock(repoRoot, pkgDir);
@@ -96,7 +166,7 @@ const treeChecked = new Map();
  * Every package the lock file installs for this package is in node_modules at its locked
  * version. A stale node_modules otherwise shows up as misleading type errors or test failures.
  * Optional packages (platform-specific builds) may be absent.
- * @param {{ path: string, dir: string, lock: any }} lockFile
+ * @param {{ path: string, dir: string, lock: Lock }} lockFile
  * @param {string} pkgDir
  * @param {string} where
  */
@@ -107,14 +177,13 @@ function assertTreeMatchesLock(lockFile, pkgDir, where) {
     const prefixes = [...(rel ? [`${rel}/node_modules/`] : []), 'node_modules/'];
     /** @type {string[]} */
     const problems = [];
-    for (const [path, entry] of Object.entries(lockFile.lock.packages)) {
-      const e = /** @type {any} */ (entry);
+    for (const [path, e] of Object.entries(lockFile.lock.packages)) {
       if (!prefixes.some((p) => path.startsWith(p)) || e.optional || e.link || !e.version) continue;
       const manifest = join(lockFile.dir, path, 'package.json');
       const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
       if (!existsSync(manifest)) problems.push(`${name} ${e.version} missing`);
       else {
-        const version = JSON.parse(readFileSync(manifest, 'utf8')).version;
+        const { version } = readManifest(manifest);
         if (version !== e.version) problems.push(`${name} ${version} installed, ${e.version} locked`);
       }
     }
