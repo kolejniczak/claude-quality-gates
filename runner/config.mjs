@@ -103,8 +103,7 @@ function withDefaults(raw) {
       eslint: policy(ALL, 600, checks.eslint),
       prettier: policy(ALL, 300, checks.prettier),
       vitest: policy(ALL, 1800, checks.vitest),
-      // Advisory until the TypeScript CRAP proof of concept passes (spec: TypeScript recipe).
-      'ts-crap': policy(PUSH, 60, { required: false, limit: 10, ...checks['ts-crap'] }),
+      'ts-crap': policy(PUSH, 60, { limit: 10, ...checks['ts-crap'] }),
       'stryker-net': policy(PUSH, 7200, checks['stryker-net']),
       'stryker-js': policy(PUSH, 7200, checks['stryker-js']),
       codescene: policy(ALL, 600, { target: 10, ...checks.codescene }),

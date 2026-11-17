@@ -30,10 +30,10 @@ describe('loadConfig', () => {
     expect(config.checks.jscpd).toMatchObject({ paths: ['connector'], ignore: ['**/bin/**', '**/obj/**', '**/node_modules/**', '**/dist/**', '**/coverage/**'] });
   });
 
-  test('gates TypeScript packages, and TS CRAP is advisory until its proof of concept passes', () => {
+  test('gates TypeScript packages; TS CRAP blocks now that its proof of concept passed', () => {
     const { config } = loadConfig(repoWith({ stacks: { typescript: { paths: ['frontend'] } } }));
     expect(config.stacks.typescript).toEqual({ paths: ['frontend'] });
-    expect(config.checks['ts-crap']).toMatchObject({ required: false, limit: 10, runOn: ['push', 'manual'] });
+    expect(config.checks['ts-crap']).toMatchObject({ required: true, limit: 10, runOn: ['push', 'manual'] });
     expect(config.checks.codescene).toMatchObject({ required: true, target: 10, runOn: ['commit', 'push', 'manual'] });
     expect(config.checks.semgrep.configs).toEqual(['p/typescript', 'p/react', 'p/javascript']);
     expect(config.checks['stryker-js'].runOn).toEqual(['push', 'manual']);

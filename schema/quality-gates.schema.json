@@ -268,7 +268,7 @@
           }
         },
         "ts-crap": {
-          "description": "TypeScript CRAP from typescript-estree and Istanbul. Advisory (required: false) until the proof of concept passes.",
+          "description": "TypeScript CRAP from typescript-estree and Istanbul, for functions overlapping changed lines.",
           "type": "object",
           "additionalProperties": false,
           "properties": {

@@ -270,18 +270,18 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
     return repo;
   }
 
-  test('scores the changed functions from this run\'s coverage; advisory, so it does not block', async () => {
+  test('scores the changed functions from this run\'s coverage and blocks', async () => {
     const repo = crapRepo();
     const { code, result, output } = await repo.gate(only('vitest,ts-crap'));
     expect(result('ts-crap')).toMatchObject({
       status: 'FAIL',
-      required: false,
+      required: true,
       toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
       findings: [{ file: 'web/src/fixture.tsx', line: 32, message: 'unused: CRAP 12.00 >= 10 (complexity 3, coverage 0%)' }],
       details: { functionsScored: 1, synthetic: ['web/src/fixture.tsx:10 class field initializers (no constructor in the source)'] },
     });
-    expect(output).toMatch(/^FAIL {2}ts-crap \(advisory\)/m);
-    expect(code).toBe(0);
+    expect(output).toMatch(/^FAIL {2}ts-crap \[/m);
+    expect(code).toBe(1);
   });
 
   test('a changed source file missing from the coverage is ERROR; a changed test file is not scored', async () => {
