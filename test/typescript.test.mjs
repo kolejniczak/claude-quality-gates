@@ -303,10 +303,10 @@ fs.mkdirSync(val('--coverage.reportsDirectory'), { recursive: true });
 fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), JSON.stringify({ [file]: { ...cov, path: file } }));`,
   );
 
-  /** @param {{ linkParser?: boolean, change?: (repo: any) => void }} [o] */
+  /** @param {{ linkParser?: boolean, change?: (repo: any) => void, vitest?: string }} [o] */
   function crapRepo(o = {}) {
     const locked = { ...LOCKED, '@typescript-eslint/typescript-estree': estree };
-    const repo = gateRepo({ tools: { vitest: coveringVitest }, config: TS });
+    const repo = gateRepo({ tools: { vitest: o.vitest ?? coveringVitest }, config: TS });
     tsPackage(repo, 'web', locked, LOCKED);
     if (o.linkParser !== false) {
       mkdirSync(join(repo.root, 'web/node_modules/@typescript-eslint'), { recursive: true });
@@ -343,6 +343,19 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
     });
     const { result } = await repo.gate(only('vitest,ts-crap'));
     expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/other\.ts: no Istanbul coverage for this file/) });
+  });
+
+  test('a coverage file that is not an object of files is ERROR', async () => {
+    const nullCoverage = fake(
+      'vitest/2.1.8',
+      `const val = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
+fs.writeFileSync(val('--outputFile.json'), JSON.stringify({ numTotalTests: 1, numFailedTests: 0, testResults: [] }));
+fs.mkdirSync(val('--coverage.reportsDirectory'), { recursive: true });
+fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), 'null');`,
+    );
+    const repo = crapRepo({ vitest: nullCoverage });
+    const { result } = await repo.gate(only('vitest,ts-crap'));
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/coverage-final\.json is not Istanbul coverage/) });
   });
 
   test('without typescript-estree installed in the package it is ERROR', async () => {
