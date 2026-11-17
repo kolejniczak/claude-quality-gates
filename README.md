@@ -185,10 +185,20 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
 - **Coverage source.** Coverage comes only from this run's `vitest` check. If vitest did not
   pass, the check is `ERROR`. A changed source file that is missing from the coverage is `ERROR`.
   Tests, configs and `.d.ts` files are not scored.
+- **Untested files.** Vitest 4 and later put only the files tests load into coverage; Vitest 3 and
+  earlier also listed untested files, at 0%. So with a current Vitest, a changed source file that
+  no test imports is `ERROR` ("no Istanbul coverage"), not a high score.
+- **Vite's two transforms.** The mapping works with both.
+  - **esbuild** (Vite ≤ 7, Vitest ≤ 3) records an arrow function's declaration at the arrow. It
+    also moves class fields into a synthetic constructor.
+  - **oxc** (Vite 8, Vitest ≥ 4) records an arrow function's declaration at its variable's name,
+    and keeps class fields where they are.
+  - The ts-crap check handles both: a variable declarator owns the arrow that initialises it.
 - **Fixture and PoC tools.**
-  - The fixture in `test/fixtures/ts-crap/` is real Vitest/Istanbul output, regenerated with
-    `node tools/ts-crap-fixture.mjs`. The expected scores in `test/ts-crap.test.mjs` are
-    hand-calculated.
+  - The fixture in `test/fixtures/ts-crap/` has real Vitest/Istanbul output from both transforms.
+    `coverage-final.esbuild.json` came from Vitest 3.2.7. `coverage-final.oxc.json` comes from
+    this repo's Vitest, regenerated with `node tools/ts-crap-fixture.mjs`. The expected scores in
+    `test/ts-crap.test.mjs` are hand-calculated, and are checked on both.
   - `node tools/ts-crap-poc.mjs <packageDir> <coverage-final.json>` scores a whole package.
 - **Status.** The proof of concept passed, so `ts-crap` is required by default.
 
@@ -277,4 +287,26 @@ each advisory must be listed under `[[IgnoredVulns]]`. Every result lists the ac
 npm install
 npm test           # vitest
 npm run typecheck  # tsc --checkJs over runner/ and tools/
+npx eslint .       # typescript-eslint recommendedTypeChecked over runner/ and tools/
+node runner/cli.mjs --mode manual --base main --report-only   # the gates, on the engine itself
 ```
+
+- **Config.** The engine has its own `.claude/quality-gates.json`, the only file under `.claude/`
+  that git tracks.
+- **Mutation scope.** Its `criticalPaths` are the pure modules, where a mutation run is quick.
+  The checks start external tools, so the CLI tests with fake tools cover them instead.
+- **External data.** Tool reports, configs and syntax trees enter as `unknown`
+  (`runner/json.mjs`). Each one is checked once where it is read, and is typed after that. A
+  report that fails the check is the check's `ERROR`.
+
+**The engine on its own gates (2026-11-17):**
+
+- **Pass:** tsc, eslint, vitest, gitleaks, semgrep and osv-scanner. osv-scanner has one 30-day
+  exception: picomatch, which has no fix.
+- **Still open, planned for phase 3:**
+  - TS CRAP: 49 functions at or over 10. The worst are `main` in `cli.mjs` at 55, and the
+    schema validator's `check` at 41.
+  - TS CRAP also stops with ERROR on `tools/*.mjs`. The tests run those scripts as
+    subprocesses, so Vitest never measures them.
+  - StrykerJS is not installed yet.
+  - jscpd flags the two Stryker checks' import lists as a 6-line clone.

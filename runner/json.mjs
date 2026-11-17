@@ -26,6 +26,3 @@ export const hasArrays = (value, keys) => isObject(value) && keys.every((k) => A
 
 /** @param {unknown} value @returns {string | undefined} */
 export const asString = (value) => (typeof value === 'string' ? value : undefined);
-
-/** @param {unknown} value @returns {number | undefined} */
-export const asNumber = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
