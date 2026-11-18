@@ -440,28 +440,63 @@ const MARKER_BODY = /^\s*(\d+(?:\.\d+)?)(?:\s*(?:—|–|--|-|:)\s*|\s+)?(.*)$/;
  * @returns {Marker[]}
  */
 function readMarkers(file, text, methods) {
-  /** @type {Marker[]} */
-  const markers = [];
-  text.split(/\r?\n/).forEach((content, index) => {
+  return text.split(/\r?\n/).flatMap((content, index) => {
     const m = MARKER.exec(content);
-    if (!m) return;
-    const line = index + 1;
-    const target = methods.find((x) => x.startLine > line) ?? null;
-    const body = MARKER_BODY.exec(m[1]);
-    const ceiling = body ? Number(body[1]) : null;
-    const reason = body ? body[2].trim() : m[1].trim();
-    /** @type {Marker} */
-    const marker = { file, line, ceiling, reason, method: target?.method ?? null };
-    if (ceiling === null) marker.problem = 'crap-allow marker has no score: use // crap-allow: <score> — <reason>';
-    else if (!reason) marker.problem = 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>';
-    else if (!target) marker.problem = 'crap-allow marker is not followed by any scored method';
-    if (!marker.problem && target && ceiling !== null) {
-      target.ceiling = ceiling;
-      target.allowed = true;
-    }
-    markers.push(marker);
+    return m ? [bindMarker(file, index + 1, m[1], methods)] : [];
   });
-  return markers;
+}
+
+/**
+ * A marker on a line, bound to the first scored method that starts after it. A valid marker sets
+ * that method's ceiling; an invalid one carries its problem.
+ * @param {string} file
+ * @param {number} line
+ * @param {string} text what follows `crap-allow:`
+ * @param {ScoredMethod[]} methods sorted by start line
+ * @returns {Marker}
+ */
+function bindMarker(file, line, text, methods) {
+  const target = methods.find((x) => x.startLine > line) ?? null;
+  const { ceiling, reason } = parseMarker(text);
+  /** @type {Marker} */
+  const marker = { file, line, ceiling, reason, method: target?.method ?? null };
+  const checked = checkMarker(ceiling, reason, target);
+  if ('problem' in checked) marker.problem = checked.problem;
+  else allowUpTo(checked.target, checked.ceiling);
+  return marker;
+}
+
+/**
+ * @param {string} text what follows `crap-allow:`
+ * @returns {{ ceiling: number | null, reason: string }}
+ */
+function parseMarker(text) {
+  const body = MARKER_BODY.exec(text);
+  if (!body) return { ceiling: null, reason: text.trim() };
+  return { ceiling: Number(body[1]), reason: body[2].trim() };
+}
+
+/**
+ * The marker's first problem, or the method and ceiling it allows.
+ * @param {number | null} ceiling
+ * @param {string} reason
+ * @param {ScoredMethod | null} target
+ * @returns {{ problem: string } | { target: ScoredMethod, ceiling: number }}
+ */
+function checkMarker(ceiling, reason, target) {
+  if (ceiling === null) return { problem: 'crap-allow marker has no score: use // crap-allow: <score> — <reason>' };
+  if (!reason) return { problem: 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>' };
+  if (!target) return { problem: 'crap-allow marker is not followed by any scored method' };
+  return { target, ceiling };
+}
+
+/**
+ * @param {ScoredMethod} method
+ * @param {number} ceiling
+ */
+function allowUpTo(method, ceiling) {
+  method.ceiling = ceiling;
+  method.allowed = true;
 }
 
 /**
