@@ -15,7 +15,7 @@ if (args[0] === 'delta') {
   if (d.stderr) { console.error(d.stderr); process.exit(d.exit); }
   out(d); process.exit(0);
 }
-if (args[0] === 'review') { const scores = ${JSON.stringify(o.review ?? {})}; out([{ score: args.at(-1) in scores ? scores[args.at(-1)] : 10, review: [] }]); process.exit(0); }
+if (args[0] === 'review') { const scores = ${JSON.stringify(o.review ?? {})}; out({ score: args.at(-1) in scores ? scores[args.at(-1)] : 10, review: [] }); process.exit(0); }
 process.exit(9);`;
 
 /** @param {Record<string, string>} tools @param {Record<string, unknown>} [config] */
