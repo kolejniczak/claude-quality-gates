@@ -418,7 +418,7 @@ function splitTypeName(name) {
   for (const ch of name) {
     if (ch === '<') depth++;
     if (ch === '>') depth--;
-    if (ch === '.' && depth === 0 && current !== '') {
+    if (endsSegment(ch, depth, current)) {
       parts.push(current);
       current = '';
     } else {
@@ -428,6 +428,15 @@ function splitTypeName(name) {
   if (current) parts.push(current);
   return parts;
 }
+
+/**
+ * A dot outside angle brackets ends the segment before it, when there is one; any other dot is
+ * part of the name.
+ * @param {string} ch
+ * @param {number} depth how many angle brackets are open
+ * @param {string} current the segment so far
+ */
+const endsSegment = (ch, depth, current) => ch === '.' && depth === 0 && current !== '';
 
 const MARKER = /\/\/\s*crap-allow:(.*)$/;
 const MARKER_BODY = /^\s*(\d+(?:\.\d+)?)(?:\s*(?:—|–|--|-|:)\s*|\s+)?(.*)$/;
