@@ -60,6 +60,9 @@ const DECISION = new Set([
 const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
 
 /**
+ * Scores one file in five phases: check the input, collect the units, map Istanbul's functions
+ * to them, assign Istanbul's statements to them, and score each unit. The first mapping error
+ * stops it.
  * @param {{
  *   file: string, source: string, coverage: unknown,
  *   parse: (code: string, options: object) => unknown,
@@ -68,101 +71,220 @@ const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
  * @returns {TsCrapResult}
  */
 export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, changes, limit }) {
-  /** @type {TsCrapResult} */
-  const out = { status: 'PASS', functions: [], findings: [], synthetic: [] };
-  /** @param {string} message @returns {TsCrapResult} */
-  const mappingError = (message) => ({ ...out, status: 'ERROR', error: `${file}: ${message}` });
-  if (!rawCoverage) return mappingError('no Istanbul coverage for this file; was it excluded from coverage, or not under test?');
-  const coverage = readCoverage(rawCoverage);
-  if (typeof coverage === 'string') return mappingError(`malformed Istanbul coverage: ${coverage}`);
+  /**
+   * An ERROR result keeps what the phases before the error had listed.
+   * @param {string} message @param {Partial<Pick<TsCrapResult, 'functions' | 'findings' | 'synthetic'>>} [listed]
+   * @returns {TsCrapResult}
+   */
+  const mappingError = (message, listed) => ({ status: 'ERROR', functions: [], findings: [], synthetic: [], ...listed, error: `${file}: ${message}` });
+  const input = checkedInput(file, source, rawCoverage, parse);
+  if (typeof input === 'string') return mappingError(input);
+  const { units, classes } = collectUnits(input.ast, source);
+  const { synthetic, error: unmapped } = mapFunctions(input.coverage.fnMap, units, classes);
+  if (unmapped) return mappingError(unmapped, { synthetic });
+  const straddle = assignStatements(input.coverage.statementMap, units);
+  if (straddle) return mappingError(straddle, { synthetic });
+  const { functions, findings, error: unscored } = scoreUnits(units, input.coverage, { file, changes, limit });
+  if (unscored) return mappingError(unscored, { functions, findings, synthetic });
+  return { status: findings.length ? 'FAIL' : 'PASS', functions, findings, synthetic };
+}
 
+/**
+ * Phase 1: the file's coverage, checked, and its syntax tree, with every node located.
+ * @param {string} file @param {string} source @param {unknown} rawCoverage
+ * @param {(code: string, options: object) => unknown} parse
+ * @returns {{ coverage: FileCoverage, ast: Node } | string} the input, or the mapping error
+ */
+function checkedInput(file, source, rawCoverage, parse) {
+  if (!rawCoverage) return 'no Istanbul coverage for this file; was it excluded from coverage, or not under test?';
+  const coverage = readCoverage(rawCoverage);
+  if (typeof coverage === 'string') return `malformed Istanbul coverage: ${coverage}`;
+  const ast = locatedTree(file, source, parse);
+  return typeof ast === 'string' ? ast : { coverage, ast };
+}
+
+/**
+ * The parsed source, checked once for the whole tree: everything after reads each node's loc and range.
+ * @param {string} file @param {string} source @param {(code: string, options: object) => unknown} parse
+ * @returns {Node | string} the tree, or the mapping error
+ */
+function locatedTree(file, source, parse) {
   let ast;
   try {
     ast = parse(source, { loc: true, range: true, jsx: /\.[cm]?[jt]sx$/.test(file) });
   } catch (e) {
-    return mappingError(`cannot be parsed: ${errorMessage(e)}`);
+    return `cannot be parsed: ${errorMessage(e)}`;
   }
-  if (!isNode(ast)) return mappingError('the parser returned no syntax tree');
-  // Everything below reads each node's loc and range; check them once for the whole tree.
+  if (!isNode(ast)) return 'the parser returned no syntax tree';
   const unlocated = findUnlocated(ast);
-  if (unlocated) return mappingError(`the parser returned a ${unlocated.type} node without loc or range`);
+  return unlocated ? `the parser returned a ${unlocated.type} node without loc or range` : ast;
+}
 
+/**
+ * Phase 2: every function with a body, as a unit, in source order; and every class.
+ * @param {Node} ast @param {string} source
+ */
+function collectUnits(ast, source) {
   /** @type {Unit[]} */
   const units = [];
   /** @type {Class[]} */
   const classes = [];
   walk(ast, [], (node, parents) => {
     if (isClass(node)) classes.push(node);
-    if (!isFunction(node) || !node.body) return;
-    const parent = parents.at(-1);
-    // Istanbul records a function's declaration at its owner: the key of a method or class
-    // property, and, for `const f = () => …` under Vite 8's oxc transform, the variable's name.
-    const owner =
-      parent && ((isMember(parent) && parent.value === node) || (is(parent, 'VariableDeclarator') && parent.init === node)) ? parent : node;
-    const enclosing = [...parents].reverse().find((p) => isFunction(p) && p.body);
-    const outerUnit = enclosing && units.find((u) => u.node === enclosing);
-    const own = nameOf(node, owner, parents, source);
-    units.push({
-      node,
-      owner,
-      name: outerUnit ? `${own} (in ${outerUnit.name.replace(/ \(in .*\)$/, '')})` : own,
-      start: node.loc.start,
-      end: node.loc.end,
-      ownerStart: owner.loc.start,
-      ownerEnd: owner.loc.end,
-      complexity: 1 + decisions(node),
-      fns: [],
-      statements: [],
-    });
+    if (isFunction(node) && node.body) units.push(unitOf(node, parents, units, source));
   });
+  return { units, classes };
+}
 
-  for (const [id, fn] of Object.entries(coverage.fnMap)) {
+/**
+ * A function as a unit, named after its owner and, when nested, after the unit around it.
+ * @param {Fn} node @param {Node[]} parents @param {Unit[]} units the units collected so far @param {string} source
+ * @returns {Unit}
+ */
+function unitOf(node, parents, units, source) {
+  const owner = ownerOf(node, parents.at(-1));
+  const enclosing = [...parents].reverse().find((p) => isFunction(p) && p.body);
+  const outerUnit = enclosing && units.find((u) => u.node === enclosing);
+  const own = nameOf(node, owner, parents, source);
+  return {
+    node,
+    owner,
+    name: outerUnit ? `${own} (in ${outerUnit.name.replace(/ \(in .*\)$/, '')})` : own,
+    start: node.loc.start,
+    end: node.loc.end,
+    ownerStart: owner.loc.start,
+    ownerEnd: owner.loc.end,
+    complexity: 1 + decisions(node),
+    fns: [],
+    statements: [],
+  };
+}
+
+/**
+ * Where Istanbul records a function's declaration: at the key of a method or class property,
+ * and, for `const f = () => …` under Vite 8's oxc transform, at the variable's name. Elsewhere
+ * at the function itself.
+ * @param {Fn} fn @param {Node | undefined} parent
+ * @returns {Unit['owner']}
+ */
+function ownerOf(fn, parent) {
+  if (!parent) return fn;
+  if (isMember(parent)) return parent.value === fn ? parent : fn;
+  return is(parent, 'VariableDeclarator') && parent.init === fn ? parent : fn;
+}
+
+/**
+ * Phase 3: each Istanbul function goes to the innermost unit whose owner contains its
+ * declaration. A synthetic constructor is listed instead; anything else unmatched is an error.
+ * @param {FileCoverage['fnMap']} fnMap @param {Unit[]} units @param {Class[]} classes
+ * @returns {{ synthetic: TsCrapResult['synthetic'], error?: string }} the synthetic constructors listed, up to any error
+ */
+function mapFunctions(fnMap, units, classes) {
+  /** @type {TsCrapResult['synthetic']} */
+  const synthetic = [];
+  for (const [id, fn] of Object.entries(fnMap)) {
     const at = fn.decl?.start ?? fn.loc.start;
     const unit = innermost(units.filter((u) => within(at, u.ownerStart, u.ownerEnd)), (u) => [u.ownerStart, u.ownerEnd]);
-    if (unit) {
-      unit.fns.push(id);
-      continue;
-    }
-    const cls = classes.find((c) => same(c.loc.start, at));
-    if (cls && !cls.body.body.some((m) => is(m, 'MethodDefinition') && m.kind === 'constructor')) {
-      out.synthetic.push({ line: at.line, reason: 'class field initializers (no constructor in the source)' });
-      continue;
-    }
-    return mappingError(`Istanbul function "${fn.name}" at ${at.line}:${at.column} matches no function in the source; is the coverage stale?`);
+    if (unit) unit.fns.push(id);
+    else if (isSyntheticConstructor(classes, at)) synthetic.push({ line: at.line, reason: 'class field initializers (no constructor in the source)' });
+    else return { synthetic, error: `Istanbul function "${fn.name}" at ${at.line}:${at.column} matches no function in the source; is the coverage stale?` };
   }
+  return { synthetic };
+}
 
-  for (const [id, st] of Object.entries(coverage.statementMap)) {
+/**
+ * Istanbul's function at `at` is the constructor a transform writes for class field
+ * initializers: a class starts there and has no constructor in the source.
+ * @param {Class[]} classes @param {Pos} at
+ */
+function isSyntheticConstructor(classes, at) {
+  const cls = classes.find((c) => same(c.loc.start, at));
+  return cls !== undefined && !cls.body.body.some((m) => is(m, 'MethodDefinition') && m.kind === 'constructor');
+}
+
+/**
+ * Phase 4: each Istanbul statement goes to the innermost unit that contains its start.
+ * @param {FileCoverage['statementMap']} statementMap @param {Unit[]} units
+ * @returns {string | undefined} the mapping error for a statement that straddles a function boundary
+ */
+function assignStatements(statementMap, units) {
+  for (const [id, st] of Object.entries(statementMap)) {
     // A statement that spans a whole function (`const f = () => …`) runs in the enclosing scope.
     const owners = units.filter((u) => within(st.start, u.start, u.end) && !spans(st, u));
     const unit = innermost(owners, (u) => [u.start, u.end]);
-    const crossed = units.find((u) => !owners.includes(u) && !spans(st, u) && before(st.start, u.start) && endsInside(st.end, u));
-    if ((unit && !endsWithin(st.end, unit.end)) || crossed) {
-      return mappingError(`statement at ${st.start.line}:${st.start.column}-${st.end.line}:${st.end.column} straddles a function boundary`);
+    if (straddles(st, unit, owners, units)) {
+      return `statement at ${st.start.line}:${st.start.column}-${st.end.line}:${st.end.column} straddles a function boundary`;
     }
     unit?.statements.push(id);
   }
+  return undefined;
+}
 
+/**
+ * The statement ends after the last line of the unit it starts in, or starts before a unit it
+ * neither belongs to nor spans and ends inside it.
+ * @param {Loc} st @param {Unit | undefined} unit @param {Unit[]} owners @param {Unit[]} units
+ */
+function straddles(st, unit, owners, units) {
+  const leaves = unit !== undefined && !endsWithin(st.end, unit.end);
+  return leaves || units.some((u) => !owners.includes(u) && !spans(st, u) && before(st.start, u.start) && endsInside(st.end, u));
+}
+
+/**
+ * Phase 5: each unit scored in source order, with a finding when it changed and is at or over
+ * the limit.
+ * @param {Unit[]} units @param {FileCoverage} coverage
+ * @param {{ file: string, changes: 'all' | number[], limit: number }} options
+ * @returns {Pick<TsCrapResult, 'functions' | 'findings'> & { error?: string }} what was scored, up to any error
+ */
+function scoreUnits(units, coverage, { file, changes, limit }) {
+  /** @type {TsCrapResult['functions']} */
+  const functions = [];
+  /** @type {TsCrapResult['findings']} */
+  const findings = [];
   for (const unit of units) {
-    const where = `${unit.name} (line ${unit.start.line})`;
-    if (unit.fns.length === 0) return mappingError(`${where}: no Istanbul function maps to it`);
-    if (unit.fns.length > 1) return mappingError(`${where}: ${unit.fns.length} Istanbul functions map to it`);
-    const covered = unit.statements.filter((id) => (coverage.s[id] ?? 0) > 0).length;
-    const total = unit.statements.length;
-    const cov = total > 0 ? covered / total : (coverage.f[unit.fns[0]] ?? 0) > 0 ? 1 : 0;
-    const crap = crapScore(unit.complexity, cov);
-    const changed = changes === 'all' || changes.some((l) => l >= unit.start.line && l <= unit.end.line);
-    out.functions.push({ name: unit.name, startLine: unit.start.line, endLine: unit.end.line, complexity: unit.complexity, statements: total, covered, coverage: cov, crap, changed });
-    if (changed && crap >= limit) {
-      out.findings.push({
-        file,
-        line: unit.start.line,
-        function: unit.name,
-        crap,
-        message: `${unit.name}: CRAP ${displayScore(crap)} >= ${limit} (complexity ${unit.complexity}, coverage ${Math.round(cov * 100)}%)`,
-      });
-    }
+    const error = mappingProblem(unit);
+    if (error) return { functions, findings, error };
+    const scored = scoreUnit(unit, coverage, changes);
+    functions.push(scored);
+    if (scored.changed && scored.crap >= limit) findings.push(findingFor(file, scored, limit));
   }
-  return { ...out, status: out.findings.length ? 'FAIL' : 'PASS' };
+  return { functions, findings };
+}
+
+/** Why the unit cannot be scored: it needs exactly one Istanbul function. @param {Unit} unit */
+function mappingProblem(unit) {
+  const where = `${unit.name} (line ${unit.start.line})`;
+  if (unit.fns.length === 0) return `${where}: no Istanbul function maps to it`;
+  if (unit.fns.length > 1) return `${where}: ${unit.fns.length} Istanbul functions map to it`;
+  return undefined;
+}
+
+/**
+ * @param {Unit} unit @param {FileCoverage} coverage @param {'all' | number[]} changes
+ * @returns {ScoredFunction}
+ */
+function scoreUnit(unit, coverage, changes) {
+  const covered = unit.statements.filter((id) => (coverage.s[id] ?? 0) > 0).length;
+  const total = unit.statements.length;
+  const cov = total > 0 ? covered / total : calledAsCoverage(coverage.f[unit.fns[0]]);
+  const crap = crapScore(unit.complexity, cov);
+  const changed = changes === 'all' || changes.some((l) => l >= unit.start.line && l <= unit.end.line);
+  return { name: unit.name, startLine: unit.start.line, endLine: unit.end.line, complexity: unit.complexity, statements: total, covered, coverage: cov, crap, changed };
+}
+
+/** A function with no statements is covered when Istanbul counted a call. @param {number | undefined} calls */
+const calledAsCoverage = (calls) => ((calls ?? 0) > 0 ? 1 : 0);
+
+/** @param {string} file @param {ScoredFunction} fn @param {number} limit */
+function findingFor(file, fn, limit) {
+  return {
+    file,
+    line: fn.startLine,
+    function: fn.name,
+    crap: fn.crap,
+    message: `${fn.name}: CRAP ${displayScore(fn.crap)} >= ${limit} (complexity ${fn.complexity}, coverage ${Math.round(fn.coverage * 100)}%)`,
+  };
 }
 
 /**
