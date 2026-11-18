@@ -42,8 +42,36 @@ const kindOf = (value) => {
 
 const SNIPPET = 200;
 
-/** @param {unknown} value */
-const snippetOf = (value) => (JSON.stringify(value) ?? String(value)).slice(0, SNIPPET);
+/**
+ * The value as JSON, cut to SNIPPET characters. It stops writing once it has enough, so a
+ * missing field at the top of a large report does not serialise the whole report.
+ * @param {unknown} value
+ */
+const snippetOf = (value) => {
+  let out = '';
+  /** @param {unknown} v */
+  const write = (v) => {
+    if (!isArray(v) && !isObject(v)) {
+      out += JSON.stringify(v) ?? String(v);
+      return;
+    }
+    /** @type {[string | null, unknown][]} */
+    const entries = isArray(v) ? v.map((x) => [null, x]) : Object.entries(v);
+    out += isArray(v) ? '[' : '{';
+    for (const [i, [key, x]] of entries.entries()) {
+      if (out.length > SNIPPET) return;
+      if (i > 0) out += ',';
+      if (key !== null) out += `${JSON.stringify(key)}:`;
+      write(x);
+    }
+    out += isArray(v) ? ']' : '}';
+  };
+  write(value);
+  const cut = out.slice(0, SNIPPET);
+  // Never end on the first half of a surrogate pair.
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+};
 
 /**
  * @param {Path} path
@@ -120,8 +148,9 @@ export const shape = (fields) => ({
   run: (value, path) => {
     if (!isObject(value)) return fail(path, 'must be object', value);
     for (const [key, field] of Object.entries(fields)) {
-      if (value[key] === undefined && !('optional' in field)) return fail([...path, key], 'is missing', value);
-      const result = field.run(value[key], [...path, key]);
+      const own = Object.hasOwn(value, key) ? value[key] : undefined;
+      if (own === undefined && !('optional' in field)) return fail([...path, key], 'is missing', value);
+      const result = field.run(own, [...path, key]);
       if (!result.ok) return result;
     }
     return { ok: true, value: /** @type {ShapeOf<F>} */ (value) };

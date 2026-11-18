@@ -51,7 +51,7 @@ describe('decode', () => {
       expect(decode(type, [5])).toEqual({ ok: false, pointer: '/0', message: 'must be string', snippet: '5' });
     });
 
-    test('reports every branch at its own pointer when no branch, or several, accept the kind', () => {
+    test("reports every branch's description at the union's pointer when no branch, or several, accept the kind", () => {
       expect(decode(type, 7)).toEqual({ ok: false, pointer: '', message: 'must be string or array starting with string', snippet: '7' });
       const either = oneOf(shape({ a: string }), shape({ b: string }));
       expect(decode(either, {})).toMatchObject({ pointer: '', message: 'must be object or object' });
@@ -68,5 +68,17 @@ describe('decode', () => {
     expect(() => decodeOrThrow(point, { file: 'a', start: { col: 4 } })).toThrow('/start/line: is missing in {"col":4}');
     const failure = decode(point, []);
     expect(failure.ok ? '' : formatFailure(failure)).toBe('(root): must be object in []');
+  });
+
+  test('a field is read only from the object itself, never from its prototype', () => {
+    expect(decode(shape({ toString: string }), {})).toMatchObject({ pointer: '/toString', message: 'is missing', snippet: '{}' });
+  });
+
+  test('a snippet is cut to 200 characters, never splitting a character', () => {
+    const big = { big: Array.from({ length: 1000 }, (_, i) => i) };
+    const failure = decode(shape({ results: unknown }), big);
+    expect(failure.ok ? '' : failure.snippet).toBe(JSON.stringify(big).slice(0, 200));
+    const emoji = decode(number, 'x'.repeat(198) + '😀');
+    expect(emoji.ok ? '' : emoji.snippet).toBe(`"${'x'.repeat(198)}`);
   });
 });
