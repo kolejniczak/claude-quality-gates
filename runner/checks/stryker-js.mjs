@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { tail, errorMessage } from '../exec.mjs';
@@ -154,12 +154,17 @@ function runnerEntry(repoRoot, pkgDir) {
   /** @type {unknown} package.json as installed */
   const manifest = locked.manifest;
   const exports = isObject(manifest) ? manifest.exports : undefined;
-  const dot = isObject(exports) ? exports['.'] : exports;
-  const entry =
-    asString(dot) ??
-    (isObject(dot) ? (asString(dot.import) ?? asString(dot.default)) : undefined) ??
-    (isObject(manifest) ? asString(manifest.main) : undefined) ??
-    'index.js';
   const { dir } = locked;
-  return join(dir, entry).split(sep).join('/');
+  let entry;
+  if (exports !== undefined) {
+    // With exports, Node resolves only what they name; do not guess past them.
+    const dot = isObject(exports) ? exports['.'] : exports;
+    entry = asString(dot) ?? (isObject(dot) ? (asString(dot.import) ?? asString(dot.default)) : undefined);
+    if (!entry) throw new NodeToolError(`@stryker-mutator/vitest-runner's package.json has no import or default entry for "." in exports (${join(dir, 'package.json')})`);
+  } else {
+    entry = (isObject(manifest) ? asString(manifest.main) : undefined) ?? 'index.js';
+  }
+  const path = join(dir, entry);
+  if (!existsSync(path)) throw new NodeToolError(`@stryker-mutator/vitest-runner's entry ${entry} does not exist in ${dir}. Run: npm ci`);
+  return path.split(sep).join('/');
 }

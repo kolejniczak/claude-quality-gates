@@ -237,6 +237,7 @@ describe('stryker-js', () => {
   test('sandbox "repo" runs from the repo root, so tests may import files outside the package', async () => {
     const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
     repo.write('web/node_modules/@stryker-mutator/vitest-runner/package.json', JSON.stringify({ name: '@stryker-mutator/vitest-runner', version: '10.1.1', exports: { '.': './dist/src/index.js' } }));
+    repo.write('web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js', 'export const strykerPlugins = [];\n');
     const config = JSON.parse(readFileSync(join(repo.root, '.claude/quality-gates.json'), 'utf8'));
     config.checks = { 'stryker-js': { sandbox: 'repo', vitestConfig: 'vitest.mutation.config.ts' } };
     config.stacks.python = { paths: ['tools'] };
@@ -250,6 +251,18 @@ describe('stryker-js', () => {
       vitest: { configFile: 'web/vitest.mutation.config.ts' },
       plugins: [join(repo.root, 'web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js').replaceAll('\\', '/')],
       ignorePatterns: expect.arrayContaining(['app', 'tools', '.metrics/quality-gates', '**/bin', '**/obj']),
+    });
+  });
+
+  test('sandbox "repo" with a Vitest runner whose package.json names no usable entry is ERROR saying so', async () => {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
+    repo.write('web/node_modules/@stryker-mutator/vitest-runner/package.json', JSON.stringify({ name: '@stryker-mutator/vitest-runner', version: '10.1.1', exports: { '.': { require: './dist/index.cjs' } } }));
+    const config = JSON.parse(readFileSync(join(repo.root, '.claude/quality-gates.json'), 'utf8'));
+    config.checks = { 'stryker-js': { sandbox: 'repo' } };
+    repo.write('.claude/quality-gates.json', JSON.stringify(config));
+    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
+      status: 'ERROR',
+      error: expect.stringMatching(/@stryker-mutator\/vitest-runner's package\.json has no import or default entry for "\." in exports/),
     });
   });
 
