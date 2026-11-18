@@ -196,16 +196,7 @@ function mergeReports(reports, repoRoot) {
                   merged.set(key, entry);
                 }
                 entry.complexity = Math.max(entry.complexity, complexity);
-                for (const lines of childrenNamed(method, 'lines')) {
-                  for (const line of childrenNamed(lines, 'line')) {
-                    const n = Number(line.attrs.number);
-                    const hits = Number(line.attrs.hits);
-                    if (!Number.isInteger(n) || !Number.isFinite(hits)) {
-                      throw new Error(`Coverage report ${report.path}: bad <line> in ${method.attrs.name}`);
-                    }
-                    entry.lines.set(n, (entry.lines.get(n) ?? 0) + hits);
-                  }
-                }
+                addLineHits(entry, method, report);
               }
             }
           }
@@ -231,6 +222,35 @@ function readReport(report) {
   }
   if (root.name !== 'coverage') throw new Error(`Coverage report ${report.path} is not Cobertura (root <${root.name}>)`);
   return root;
+}
+
+/**
+ * Adds a <method>'s line hits to its merged entry; throws on a <line> without an integer
+ * number or a numeric hit count.
+ * @param {RawMethod} entry
+ * @param {XmlElement} method
+ * @param {Report} report
+ */
+function addLineHits(entry, method, report) {
+  for (const line of childrenAlong(method, 'lines', 'line')) {
+    const n = Number(line.attrs.number);
+    const hits = Number(line.attrs.hits);
+    if (!Number.isInteger(n) || !Number.isFinite(hits)) {
+      throw new Error(`Coverage report ${report.path}: bad <line> in ${method.attrs.name}`);
+    }
+    entry.lines.set(n, (entry.lines.get(n) ?? 0) + hits);
+  }
+}
+
+/**
+ * The elements reached from `element` by following child names in order, in document order:
+ * `childrenAlong(root, 'packages', 'package')` is every <package> of every <packages>.
+ * @param {XmlElement} element
+ * @param {...string} names
+ * @returns {XmlElement[]}
+ */
+function childrenAlong(element, ...names) {
+  return names.reduce((level, name) => level.flatMap((e) => childrenNamed(e, name)), [element]);
 }
 
 /**
