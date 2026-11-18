@@ -83,6 +83,9 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
     return mappingError(`cannot be parsed: ${errorMessage(e)}`);
   }
   if (!isNode(ast)) return mappingError('the parser returned no syntax tree');
+  // Everything below reads each node's loc and range; check them once for the whole tree.
+  const unlocated = findUnlocated(ast);
+  if (unlocated) return mappingError(`the parser returned a ${unlocated.type} node without loc or range`);
 
   /** @type {Unit[]} */
   const units = [];
@@ -231,6 +234,25 @@ function walk(node, parents, visit) {
   visit(node, parents);
   const next = [...parents, node];
   for (const child of children(node)) walk(child, next, visit);
+}
+
+/**
+ * The first node, depth first, whose loc is not a start and end position with numeric columns
+ * or whose range is not two numbers; null when every node has both.
+ * @param {Node} root
+ * @returns {Node | null}
+ */
+function findUnlocated(root) {
+  /** @type {Node | null} */
+  let found = null;
+  const located = (/** @type {Node} */ n) => {
+    const { loc, range } = /** @type {{ loc: unknown, range: unknown }} */ (n);
+    return isLoc(loc) && isNumber(loc.start.column) && isNumber(loc.end.column) && Array.isArray(range) && range.length === 2 && range.every(isNumber);
+  };
+  walk(root, [], (n) => {
+    if (!found && !located(n)) found = n;
+  });
+  return found;
 }
 
 /** @param {Node} node @returns {Node[]} */

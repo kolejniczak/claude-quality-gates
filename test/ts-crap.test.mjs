@@ -137,6 +137,12 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
     expect(score({ parse: () => null })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/the parser returned no syntax tree/) });
   });
 
+  test('a parser node without a location is ERROR, not a node silently skipped', () => {
+    const at = { start: { line: 1, column: 0 }, end: { line: 1, column: 5 } };
+    const tree = { type: 'Program', loc: at, range: [0, 5], body: [{ type: 'ExpressionStatement', range: [0, 5] }] };
+    expect(score({ parse: () => tree })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/the parser returned a ExpressionStatement node without loc or range/) });
+  });
+
   test('source that does not parse', () => {
     expect(score({ source: 'export function (' })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cannot be parsed/) });
   });
