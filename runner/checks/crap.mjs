@@ -72,7 +72,7 @@ export function evaluateCrap(input) {
   const { scoredFiles, problems } = scopeFiles(Object.keys(changes), covered, projectOf, isExcludedAssembly);
 
   for (const file of scoredFiles) {
-    const scored = scoreFile(file, covered, changes[file], readSource, limit);
+    const scored = scoreFile(file, covered, { change: changes[file], readSource, limit });
     out.markers.push(...scored.markers);
     out.findings.push(...scored.findings);
     out.methods.push(...scored.methods);
@@ -143,12 +143,11 @@ function fileScope(file, project, coveredProjects, isExcludedAssembly) {
  * problems first, then breaches in start-line order.
  * @param {string} file
  * @param {RawMethod[]} covered
- * @param {FileChange | undefined} change
- * @param {(file: string) => string} readSource
- * @param {number} limit
+ * @param {{ change: FileChange | undefined, readSource: (file: string) => string, limit: number }} how
+ *   the file's change, how to read its source, and the CRAP limit
  * @returns {{ markers: Marker[], findings: CrapFinding[], methods: ScoredMethod[] }}
  */
-function scoreFile(file, covered, change, readSource, limit) {
+function scoreFile(file, covered, { change, readSource, limit }) {
   const inFile = covered
     .filter((m) => m.file === file)
     .map((m) => score(m, limit))
