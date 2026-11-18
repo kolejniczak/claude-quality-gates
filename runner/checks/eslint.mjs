@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { fileKind } from '../file-kinds.mjs';
 import { trackedFiles } from '../mutation/common.mjs';
 import { tail, errorMessage } from '../exec.mjs';
-import { hasArrays, isObject, parseJson } from '../json.mjs';
+import { hasArrays, isNumber, isObject, isString, nullable, optional, parseJson } from '../json.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
 import { relativeTo } from './crap.mjs';
 import { dependsOn } from './prettier.mjs';
@@ -18,9 +18,9 @@ import { dependsOn } from './prettier.mjs';
 const isMessage = (m) =>
   isObject(m) &&
   typeof m.message === 'string' &&
-  (m.ruleId === undefined || m.ruleId === null || typeof m.ruleId === 'string') &&
-  (m.severity === undefined || typeof m.severity === 'number') &&
-  (m.line === undefined || typeof m.line === 'number');
+  optional(nullable(isString))(m.ruleId) &&
+  optional(isNumber)(m.severity) &&
+  optional(isNumber)(m.line);
 
 /**
  * ESLint's report, checked: a list of results, each with its file path and messages.
@@ -36,7 +36,7 @@ function readReport(text) {
     const ok =
       hasArrays(r, ['messages']) &&
       typeof r.filePath === 'string' &&
-      (r.errorCount === undefined || typeof r.errorCount === 'number') &&
+      optional(isNumber)(r.errorCount) &&
       r.messages.every(isMessage);
     if (!ok) throw new Error(`a result without filePath, messages or a message's text: ${JSON.stringify(r).slice(0, 200)}`);
   }

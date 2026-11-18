@@ -14,7 +14,7 @@
 
 import { ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
-import { hasArrays, isObject, parseJson } from '../json.mjs';
+import { hasArrays, isNumber, isObject, listOf, nullable, optional, optionalString, parseJson } from '../json.mjs';
 
 const NOT_CHECKED = 'Code Health not checked';
 const LICENCE = /License check failed: \[\d+\][^\r\n]*/;
@@ -123,8 +123,7 @@ export const codescene = {
  * @typedef {{ name: string, 'new-score'?: number | null, 'old-score'?: number | null, findings?: { category?: string }[] }} DeltaResult
  */
 
-/** @param {unknown} v */
-const optionalScore = (v) => v === undefined || v === null || typeof v === 'number';
+const optionalScore = optional(nullable(isNumber));
 
 /** @param {unknown} r */
 const isDeltaResult = (r) =>
@@ -132,7 +131,7 @@ const isDeltaResult = (r) =>
   typeof r.name === 'string' &&
   optionalScore(r['new-score']) &&
   optionalScore(r['old-score']) &&
-  (r.findings === undefined || (Array.isArray(r.findings) && r.findings.every((f) => isObject(f) && (f.category === undefined || typeof f.category === 'string'))));
+  optional(listOf((f) => isObject(f) && optionalString(f.category)))(r.findings);
 
 /**
  * `cs delta` output, checked: the results list and each file's name, scores and finding categories.

@@ -6,7 +6,7 @@
 //   any survivor or no-coverage mutant              FAIL
 // A suppression without a mutator and a reason, or a blanket `all`, also FAILs.
 
-import { isObject } from '../json.mjs';
+import { isNumber, isObject, optional, optionalString } from '../json.mjs';
 
 /**
  * @typedef {{ killed: number, survived: number, noCoverage: number, timeout: number, ignored: number, compileError: number, runtimeError: number, pending: number }} Counts
@@ -14,23 +14,31 @@ import { isObject } from '../json.mjs';
 
 /**
  * The part of a mutation-testing-elements report the gate reads.
- * @typedef {{ id: string, status: string, mutatorName: string, location: { start: { line: number, column: number } } }} Mutant
+ * @typedef {{ line: number, column: number }} Position
+ * @typedef {{ id: string, status: string, mutatorName: string, replacement?: string, location: { start: Position, end: Position } }} Mutant
  * @typedef {{ thresholds?: { high?: number, low?: number }, files: Record<string, { mutants?: Mutant[] }> }} MutationReport
  */
 
-/** @param {unknown} m */
-const isMutant = (m) =>
+/** @param {unknown} p */
+const isPosition = (p) => isObject(p) && isNumber(p.line) && isNumber(p.column);
+
+/**
+ * A mutant as the mutation-testing-elements schema requires it: id, status, mutator and a start
+ * and end location (the parity tool keys mutants by location and replacement).
+ * @param {unknown} m
+ */
+export const isMutant = (m) =>
   isObject(m) &&
   typeof m.id === 'string' &&
   typeof m.status === 'string' &&
   typeof m.mutatorName === 'string' &&
+  optionalString(m.replacement) &&
   isObject(m.location) &&
-  isObject(m.location.start) &&
-  typeof m.location.start.line === 'number' &&
-  typeof m.location.start.column === 'number';
+  isPosition(m.location.start) &&
+  isPosition(m.location.end);
 
 /** @param {unknown} v */
-const optionalNumber = (v) => v === undefined || typeof v === 'number';
+const optionalNumber = optional(isNumber);
 
 /**
  * The report, checked: thresholds, files, and each mutant's id, status, mutatorName and
@@ -43,7 +51,7 @@ function readReport(tool, report) {
   if (!isObject(report) || !isObject(report.files)) return `${tool}'s report has no files`;
   const { thresholds } = report;
   if (thresholds !== undefined && !(isObject(thresholds) && optionalNumber(thresholds.high) && optionalNumber(thresholds.low))) {
-    return `${tool}'s report has thresholds ${JSON.stringify(thresholds)}, not 100/100: the gate's configuration was not applied`;
+    return `${tool}'s report has thresholds that are not numbers: ${JSON.stringify(thresholds)}`;
   }
   for (const [key, file] of Object.entries(report.files)) {
     if (!isObject(file) || (file.mutants !== undefined && !Array.isArray(file.mutants))) return `${tool}'s report has no mutants list for ${key}`;
@@ -51,7 +59,7 @@ function readReport(tool, report) {
     const mutants = file.mutants ?? [];
     const bad = mutants.find((m) => !isMutant(m));
     if (bad !== undefined) {
-      return `${tool}'s report has a mutant without id, status, mutatorName or location.start in ${key}: ${JSON.stringify(bad).slice(0, 200)}`;
+      return `${tool}'s report has a mutant without id, status, mutatorName or location in ${key}: ${JSON.stringify(bad).slice(0, 200)}`;
     }
   }
   return /** @type {MutationReport} */ (report);

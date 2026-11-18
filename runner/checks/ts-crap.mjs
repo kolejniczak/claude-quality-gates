@@ -18,7 +18,7 @@
 
 import { crapScore, displayScore } from './crap.mjs';
 import { errorMessage } from '../exec.mjs';
-import { isObject } from '../json.mjs';
+import { isNumber, isObject, nullable, optional } from '../json.mjs';
 
 /**
  * The typescript-estree AST, as types only: the parser is the target repo's, loaded at run time.
@@ -188,7 +188,7 @@ function readCoverage(value) {
 }
 
 /** @param {unknown} v @returns {v is Pos} */
-const isPos = (v) => isObject(v) && typeof v.line === 'number' && (v.column === undefined || v.column === null || typeof v.column === 'number');
+const isPos = (v) => isObject(v) && typeof v.line === 'number' && optional(nullable(isNumber))(v.column);
 /** @param {unknown} v @returns {v is Loc} */
 const isLoc = (v) => isObject(v) && isPos(v.start) && isPos(v.end);
 

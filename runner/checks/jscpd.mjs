@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
 import { PINNED, tail, errorMessage } from '../exec.mjs';
-import { isObject, parseJson } from '../json.mjs';
+import { isBoolean, isObject, optional, parseJson } from '../json.mjs';
 
 /**
  * The part of jscpd's JSON report the check reads.
@@ -16,7 +16,7 @@ const isFile = (f) => isObject(f) && typeof f.name === 'string' && typeof f.star
 
 /** @param {unknown} d */
 const isDuplicate = (d) =>
-  isObject(d) && typeof d.lines === 'number' && (d.isNew === undefined || typeof d.isNew === 'boolean') && isFile(d.firstFile) && isFile(d.secondFile);
+  isObject(d) && typeof d.lines === 'number' && optional(isBoolean)(d.isNew) && isFile(d.firstFile) && isFile(d.secondFile);
 
 /**
  * jscpd's report, checked: the duplicates list, statistics.total.newClones and sources, and each

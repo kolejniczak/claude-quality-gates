@@ -13,12 +13,11 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { isObject, parseJson } from '../runner/json.mjs';
-import { countMutants } from '../runner/mutation/report.mjs';
+import { countMutants, isMutant } from '../runner/mutation/report.mjs';
 
 /**
  * The part of a mutation-testing-elements report the tool reads.
- * @typedef {{ line: number, column: number }} Position
- * @typedef {{ mutatorName: string, replacement?: string, status: string, location: { start: Position, end: Position } }} Mutant
+ * @typedef {import('../runner/mutation/report.mjs').Mutant} Mutant
  * @typedef {{ source: string, mutants: Mutant[] }} MutantFile
  */
 
@@ -114,24 +113,6 @@ function runs(oldFile, newFile) {
   for (const d of differences) console.log(`  ${d}`);
 }
 
-/** @param {unknown} p @returns {p is Position} */
-function isPosition(p) {
-  return isObject(p) && typeof p.line === 'number' && typeof p.column === 'number';
-}
-
-/** @param {unknown} m @returns {m is Mutant} */
-function isMutant(m) {
-  return (
-    isObject(m) &&
-    typeof m.status === 'string' &&
-    typeof m.mutatorName === 'string' &&
-    (m.replacement === undefined || typeof m.replacement === 'string') &&
-    isObject(m.location) &&
-    isPosition(m.location.start) &&
-    isPosition(m.location.end)
-  );
-}
-
 /**
  * A mutation-testing-elements report's files, checked: each with its source and mutants, each
  * mutant with its status, mutator and location.
@@ -146,7 +127,7 @@ function readReport(file) {
     /** @type {unknown[]} */
     const mutants = f.mutants;
     const bad = mutants.find((m) => !isMutant(m));
-    if (bad !== undefined) throw new Error(`${file}: ${path} has a mutant without status, mutatorName or location: ${JSON.stringify(bad).slice(0, 200)}`);
+    if (bad !== undefined) throw new Error(`${file}: ${path} has a mutant without id, status, mutatorName or location: ${JSON.stringify(bad).slice(0, 200)}`);
   }
   return /** @type {Record<string, MutantFile>} */ (raw.files);
 }

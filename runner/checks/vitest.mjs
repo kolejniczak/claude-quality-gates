@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
-import { isObject, parseJson } from '../json.mjs';
+import { isObject, isString, listOf, optional, parseJson } from '../json.mjs';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { relativeTo } from './crap.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
@@ -13,19 +13,15 @@ import { forChangedPackages, packageTool } from './ts-packages.mjs';
  * @typedef {{ numTotalTests: number, numFailedTests: number, testResults?: VitestFile[] }} VitestResults
  */
 
-/** @param {unknown} value @returns {value is unknown[] | undefined} */
-const isOptionalList = (value) => value === undefined || Array.isArray(value);
-
 /** @param {unknown} a @returns {a is VitestAssertion} */
 const isAssertion = (a) =>
   isObject(a) &&
   typeof a.fullName === 'string' &&
   typeof a.status === 'string' &&
-  isOptionalList(a.failureMessages) &&
-  (a.failureMessages ?? []).every((m) => typeof m === 'string');
+  optional(listOf(isString))(a.failureMessages);
 
 /** @param {unknown} f @returns {f is VitestFile} */
-const isTestFile = (f) => isObject(f) && typeof f.name === 'string' && isOptionalList(f.assertionResults) && (f.assertionResults ?? []).every(isAssertion);
+const isTestFile = (f) => isObject(f) && typeof f.name === 'string' && optional(listOf(isAssertion))(f.assertionResults);
 
 /**
  * Vitest's results, checked: the test counts, and each test file's name and assertions.
@@ -34,7 +30,7 @@ const isTestFile = (f) => isObject(f) && typeof f.name === 'string' && isOptiona
  */
 function checkResults(raw) {
   if (!isObject(raw) || !Number.isInteger(raw.numTotalTests) || !Number.isInteger(raw.numFailedTests)) throw new Error('have no numTotalTests/numFailedTests');
-  if (!isOptionalList(raw.testResults) || !(raw.testResults ?? []).every(isTestFile)) {
+  if (!optional(listOf(isTestFile))(raw.testResults)) {
     throw new Error('have a test file without a name, or an assertion without fullName and status');
   }
   return /** @type {VitestResults} */ (raw);

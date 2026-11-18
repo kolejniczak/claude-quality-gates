@@ -105,7 +105,7 @@ describe('stryker-net', () => {
     const noLocation = { id: '12Survived', mutatorName: 'Equality', status: 'Survived' };
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [noLocation], exit: 2 }) });
     const { result } = await repo.gate(only('stryker-net'));
-    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report has a mutant without id, status, mutatorName or location\.start/) });
+    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report has a mutant without id, status, mutatorName or location in/) });
   });
 
   test('exit 0 with a survivor is ERROR: the break threshold did not apply', async () => {

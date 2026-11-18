@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { ToolMissingError, parseVersion, runTool, errorMessage } from './exec.mjs';
-import { asString, isObject, parseJson } from './json.mjs';
+import { asString, isBoolean, isObject, optional, optionalString, parseJson } from './json.mjs';
 
 export class NodeToolError extends Error {}
 
@@ -26,8 +26,7 @@ export class NodeToolError extends Error {}
 /** @param {[string, unknown]} entry @returns {entry is [string, string]} */
 const isStringEntry = (entry) => typeof entry[1] === 'string';
 
-/** @param {unknown} v @returns {v is boolean | undefined} */
-const isFlag = (v) => v === undefined || typeof v === 'boolean';
+const isFlag = optional(isBoolean);
 
 /**
  * Check a parsed lock file once: packages is an object of entries whose version is a string and
@@ -42,7 +41,7 @@ function asLock(lock, path) {
   if (!packages) throw new NodeToolError(`${path} is lockfileVersion ${String(lock.lockfileVersion)}; the runner reads version 2 or 3 (npm 7+).`);
   if (!isObject(packages)) throw new NodeToolError(`${path} cannot be read: "packages" is not an object`);
   for (const [key, entry] of Object.entries(packages)) {
-    const valid = isObject(entry) && (entry.version === undefined || typeof entry.version === 'string')
+    const valid = isObject(entry) && optionalString(entry.version)
       && isFlag(entry.optional) && isFlag(entry.link) && isFlag(entry.dev);
     if (!valid) throw new NodeToolError(`${path} cannot be read: packages["${key}"] is not a valid entry`);
   }

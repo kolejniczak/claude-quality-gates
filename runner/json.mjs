@@ -27,8 +27,38 @@ export const hasArrays = (value, keys) => isObject(value) && keys.every((k) => A
 /** @param {unknown} value @returns {string | undefined} */
 export const asString = (value) => (typeof value === 'string' ? value : undefined);
 
+/** @param {unknown} value @returns {value is string} */
+export const isString = (value) => typeof value === 'string';
+/** @param {unknown} value @returns {value is number} */
+export const isNumber = (value) => typeof value === 'number';
+/** @param {unknown} value @returns {value is boolean} */
+export const isBoolean = (value) => typeof value === 'boolean';
+
+/** @typedef {(value: unknown) => boolean} Check a test of one field's shape */
+
 /**
- * Absent, or a string: an optional string field that is present must be one.
+ * Absent, or what `check` accepts: an optional field that is present must be valid.
+ * @param {Check} check
+ * @returns {Check}
+ */
+export const optional = (check) => (value) => value === undefined || check(value);
+
+/**
+ * Null, or what `check` accepts.
+ * @param {Check} check
+ * @returns {Check}
+ */
+export const nullable = (check) => (value) => value === null || check(value);
+
+/**
+ * An array whose every item `check` accepts.
+ * @param {Check} check
+ * @returns {Check}
+ */
+export const listOf = (check) => (value) => Array.isArray(value) && value.every((v) => check(v));
+
+/**
+ * Absent, or a string.
  * @param {unknown} value
  * @returns {value is string | undefined}
  */

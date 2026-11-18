@@ -41,7 +41,7 @@ describe('mutation-parity runs', () => {
   test('a mutant without a location stops the tool naming it', () => {
     const run = runTool('mutation-parity.mjs', ['runs', mutationReport([{ id: '1', mutatorName: 'Equality', status: 'Killed' }]), mutationReport([])]);
     expect(run.code).not.toBe(0);
-    expect(run.stderr).toMatch(/Calc\.cs has a mutant without status, mutatorName or location/);
+    expect(run.stderr).toMatch(/Calc\.cs has a mutant without id, status, mutatorName or location/);
   });
 });
 

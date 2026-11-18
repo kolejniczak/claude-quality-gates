@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
-import { hasArrays, isObject, optionalString, parseJson } from '../json.mjs';
+import { hasArrays, isNumber, isObject, isString, listOf, optional, optionalString, parseJson } from '../json.mjs';
 
 /**
  * The part of semgrep's JSON output the check reads.
@@ -18,8 +18,8 @@ const isResult = (r) =>
   typeof r.path === 'string' &&
   isObject(r.start) &&
   typeof r.start.line === 'number' &&
-  (r.end === undefined || (isObject(r.end) && typeof r.end.line === 'number')) &&
-  (r.extra === undefined || (isObject(r.extra) && optionalString(r.extra.severity) && optionalString(r.extra.message)));
+  optional((end) => isObject(end) && isNumber(end.line))(r.end) &&
+  optional((extra) => isObject(extra) && optionalString(extra.severity) && optionalString(extra.message))(r.extra);
 
 /** @param {unknown} e */
 const isError = (e) =>
@@ -32,7 +32,7 @@ const isError = (e) =>
 
 /** @param {unknown} paths */
 const isPaths = (paths) =>
-  paths === undefined || (isObject(paths) && (paths.scanned === undefined || (Array.isArray(paths.scanned) && paths.scanned.every((p) => typeof p === 'string'))));
+  optional((p) => isObject(p) && optional(listOf(isString))(p.scanned))(paths);
 
 /**
  * Semgrep's report, checked field by field for everything the check and the C# trial tool read.
