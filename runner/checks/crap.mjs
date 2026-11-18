@@ -67,12 +67,12 @@ export function evaluateCrap(input) {
   } catch (e) {
     return fail(errorMessage(e));
   }
-  const covered = all.filter((m) => !isExcludedAssembly(m.assembly));
+  const coveredMethods = all.filter((m) => !isExcludedAssembly(m.assembly));
 
-  const { scoredFiles, problems } = scopeFiles(Object.keys(changes), covered, projectOf, isExcludedAssembly);
+  const { scoredFiles, problems } = scopeFiles(Object.keys(changes), coveredMethods, { projectOf, isExcludedAssembly });
 
   for (const file of scoredFiles) {
-    const scored = scoreFile(file, covered, { change: changes[file], readSource, limit });
+    const scored = scoreFile(file, coveredMethods, { change: changes[file], readSource, limit });
     out.markers.push(...scored.markers);
     out.findings.push(...scored.findings);
     out.methods.push(...scored.methods);
@@ -85,37 +85,46 @@ export function evaluateCrap(input) {
 /**
  * FAIL on any finding, SKIP when no changed method was scored, PASS otherwise.
  * @param {CrapEvaluation} out
- * @param {number} scoredFiles how many changed files were in scope
+ * @param {number} scoredFileCount how many changed files were in scope
  * @returns {CrapEvaluation}
  */
-function verdict(out, scoredFiles) {
+function verdict(out, scoredFileCount) {
   if (out.findings.length > 0) return { ...out, status: 'FAIL' };
   if (out.methods.length > 0) return out;
   const skipReason =
-    scoredFiles === 0
+    scoredFileCount === 0
       ? 'no changed production C# file in scope'
-      : `no changed method in ${scoredFiles} changed C# file(s)`;
+      : `no changed method in ${scoredFileCount} changed C# file(s)`;
   return { ...out, status: 'SKIP', skipReason };
 }
+
+/**
+ * @typedef {{ projectOf: (file: string) => Project | null, isExcludedAssembly: (name: string) => boolean }} Projects
+ *   which project a file belongs to, and whether an assembly is left out
+ * @typedef {{ scored: boolean, problem?: string }} FileScope
+ *   whether a changed file is scored, and the problem that makes the result ERROR, if any
+ * @typedef {{ change: FileChange | undefined, readSource: (file: string) => string, limit: number }} FileScoring
+ *   a file's change, how to read its source, and the CRAP limit
+ * @typedef {{ markers: Marker[], findings: CrapFinding[], methods: ScoredMethod[] }} ScoredFile
+ */
 
 /**
  * Which changed files are scored, and the problems that make the result ERROR. A changed production
  * C# file is scored when its project is covered; a file of an excluded assembly is neither scored
  * nor a problem.
  * @param {string[]} changed
- * @param {RawMethod[]} covered methods of the assemblies that are not excluded
- * @param {(file: string) => Project | null} projectOf
- * @param {(name: string) => boolean} isExcludedAssembly
+ * @param {RawMethod[]} coveredMethods methods of the assemblies that are not excluded
+ * @param {Projects} projects
  * @returns {{ scoredFiles: string[], problems: string[] }}
  */
-function scopeFiles(changed, covered, projectOf, isExcludedAssembly) {
+function scopeFiles(changed, coveredMethods, projects) {
   const coveredProjects = new Set(
-    [...new Set(covered.map((m) => m.file))].flatMap((file) => projectOf(file)?.dir ?? []),
+    [...new Set(coveredMethods.map((m) => m.file))].flatMap((file) => projects.projectOf(file)?.dir ?? []),
   );
   const scopes = changed
     .filter(isProductionSource)
     .sort()
-    .map((file) => ({ file, ...fileScope(file, projectOf(file), coveredProjects, isExcludedAssembly) }));
+    .map((file) => ({ file, ...fileScope(file, coveredProjects, projects) }));
   return {
     scoredFiles: scopes.filter((s) => s.scored).map((s) => s.file),
     problems: scopes.flatMap((s) => s.problem ?? []),
@@ -124,12 +133,12 @@ function scopeFiles(changed, covered, projectOf, isExcludedAssembly) {
 
 /**
  * @param {string} file
- * @param {Project | null} project
  * @param {Set<string>} coveredProjects directories of the projects with coverage
- * @param {(name: string) => boolean} isExcludedAssembly
- * @returns {{ scored: boolean, problem?: string }}
+ * @param {Projects} projects
+ * @returns {FileScope}
  */
-function fileScope(file, project, coveredProjects, isExcludedAssembly) {
+function fileScope(file, coveredProjects, { projectOf, isExcludedAssembly }) {
+  const project = projectOf(file);
   if (!project) return { scored: false, problem: `${file} belongs to no project (no .csproj above it)` };
   if (isExcludedAssembly(project.name)) return { scored: false };
   if (!coveredProjects.has(project.dir)) {
@@ -142,13 +151,12 @@ function fileScope(file, project, coveredProjects, isExcludedAssembly) {
  * Scores one file: its markers, the methods that overlap its change, and its findings, marker
  * problems first, then breaches in start-line order.
  * @param {string} file
- * @param {RawMethod[]} covered
- * @param {{ change: FileChange | undefined, readSource: (file: string) => string, limit: number }} how
- *   the file's change, how to read its source, and the CRAP limit
- * @returns {{ markers: Marker[], findings: CrapFinding[], methods: ScoredMethod[] }}
+ * @param {RawMethod[]} coveredMethods
+ * @param {FileScoring} scoring
+ * @returns {ScoredFile}
  */
-function scoreFile(file, covered, { change, readSource, limit }) {
-  const inFile = covered
+function scoreFile(file, coveredMethods, { change, readSource, limit }) {
+  const inFile = coveredMethods
     .filter((m) => m.file === file)
     .map((m) => score(m, limit))
     .sort((a, b) => a.startLine - b.startLine);
@@ -191,7 +199,7 @@ function breachFinding(file, method, limit) {
 }
 
 /** @param {string} file */
-const isProductionSource =(file) => file.endsWith('.cs') && !isGenerated(file);
+const isProductionSource = (file) => file.endsWith('.cs') && !isGenerated(file);
 
 /**
  * The limit is the first failing score; a crap-allow ceiling is the highest allowed score.
