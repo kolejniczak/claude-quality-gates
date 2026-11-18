@@ -86,7 +86,7 @@ Each check takes `required` (default `true`), `runOn` (`commit`/`push`/`manual`)
 | `ts-crap` | change-scoped | push, manual | `limit` 10 |
 | `jscpd` | change-scoped | push, manual | `paths` (the gated paths), `format`, `ignore` (`**/bin/**,**/obj/**,**/node_modules/**,**/dist/**,**/coverage/**`), `minTokens` |
 | `gitleaks` | change-scoped | commit, push, manual | — |
-| `codescene` | change-scoped | commit, push, manual | `target` 10 |
+| `codescene` | change-scoped | commit, push, manual | `target` 10, `unscored` (none) |
 | `semgrep` | change-scoped | push, manual | `configs` (`p/typescript`, `p/react`, `p/javascript`) |
 | `osv-scanner` | whole-area | push, manual | `config` (`osv-scanner.toml`), `paths` (`.`) |
 | `stryker-net` | change-scoped | push, manual | — (thresholds are fixed at 100) |
@@ -96,6 +96,24 @@ The TypeScript checks run in each package that has a change, and are SKIP with t
 none has.
 
 Python folders have no recipe, so every run lists them as "not gated (no recipe)".
+
+`codescene.unscored` lists source files CodeScene returns no score for and that a person has
+reviewed. An entry says "this exact content was reviewed and may be unscored", not "this file has
+nothing to measure":
+
+```json
+"codescene": {
+  "unscored": [
+    { "path": "tools/semgrep-trial.mjs", "blob": "<40 hex characters>", "reason": "top-level CLI script; reviewed 2026-11-18" }
+  ]
+}
+```
+
+`path` is the file, `blob` the git blob id of the reviewed content (from
+`git -c core.autocrlf=input hash-object <path>`), and `reason` why it may be unscored. Changing a
+listed file makes the check `ERROR`, naming the old and new blob ids: review the new content again,
+then update `blob`. This repo waives its two top-level scripts this way. The full rules are under
+[CodeScene](#codescene-codescene).
 
 `tools.<name>.command` replaces how a tool is started; the tests use it for fake tools.
 
@@ -251,7 +269,49 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
 `cs delta --output-format json --include-metadata <merge-base>` (`--staged` at commit), target
 10.0 for every changed .NET or TypeScript source file.
 
-- Changed files that delta does not list are scored with `cs review`.
+- Changed files that delta does not list, or lists without a `new-score`, are scored with
+  `cs review`.
+- A null score (an explicit `new-score: null`, or `cs review` printing `"score": null`) means cs
+  returned no score, cause unknown. `cs review` output that is not `{ score, review }`, with a
+  number or null score, cannot be read.
+- Every changed file is scored before the status is decided. It is `ERROR` when any file has no
+  score and is not waived, its `cs review` fails or its output cannot be read, naming every such
+  file; then `FAIL` when any file is below target; then `PASS`. On `ERROR` the below-target
+  findings are kept in the result.
+- `codescene.unscored` waives a file cs returns no score for, but only for content a person has
+  reviewed: each entry is `{ path, blob, reason }`. `path` is a literal repo-relative path, as
+  for stack paths; `blob` is the git blob id of the reviewed content, 40 lowercase hex characters
+  (`git -c core.autocrlf=input hash-object <path>`; a SHA-256 repo sees every waiver as changed,
+  which fails closed);
+  `reason` says why, and must not be blank. It means this content was reviewed and may be
+  unscored, not that the file has nothing to measure; cs gives the same null for a file that does
+  not parse.
+  - A listed file whose blob matches gets a note and is listed in `details.unscored`: neither a
+    finding nor a score.
+  - When every changed source file in scope is waived, nothing was measured, so the check is
+    `SKIP` rather than `PASS`, e.g. "CodeScene returned no scores (2 files, all listed in
+    codescene.unscored)", with the notes and `details.unscored` kept. A SKIP never blocks.
+  - A listed file in the change scope that now gets a score is scored as any other (`PASS`, or a
+    `FAIL` finding below target), with a note that its entry is no longer needed. An entry for a
+    file outside the change scope is not judged.
+  - A listed file whose blob differs is `ERROR`, naming both ids in full. Any change to a listed
+    file therefore needs a new review, then the entry's `blob` updated to the new id. An unlisted
+    file stays `ERROR`.
+  - The blob id is git's hashing of the working-tree file in every mode, which is the checked
+    content because commit mode refuses unstaged changes on gated paths and push mode refuses
+    uncommitted ones. The hash normalizes CRLF to LF whatever the repo's `core.autocrlf`, so CRLF
+    and LF checkouts of the same content agree; a file the repo's attributes mark `-text` is hashed
+    as committed. To compute an entry's blob by hand, use the same normalization:
+    `git -c core.autocrlf=input hash-object <path>`.
+  - An entry that cannot be used is `ERROR` naming it, before any `cs` call: two entries for the
+    same path; a path that is not in the working tree under exactly that spelling (case included);
+    a directory, or a symbolic link (the entry itself, or any directory on its path), since git
+    hashes a link's text while cs reads its target; or a file the gate never scores: outside every
+    .NET and TypeScript stack path, or classed as config, test, dependency or any other
+    non-source file (a `*.config.mjs`, say). The file need not be tracked: a new file can be waived before its first commit.
+- A `cs review` that cannot run at all (a timeout, or `cs` failing to start) is `ERROR` naming
+  the file. No further file is sent to `cs review`, since each would most likely wait out the same
+  timeout; those files are named as not scored. Files scored by delta are still read.
 - It is SKIP with a one-line notice when:
   - `cs` is missing;
   - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset;

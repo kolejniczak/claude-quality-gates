@@ -17,6 +17,20 @@
   ],
   "checks": {
     "tsc": { "projects": ["jsconfig.json"] },
+    "codescene": {
+      "unscored": [
+        {
+          "path": "tools/semgrep-trial.mjs",
+          "blob": "df3c396779ff6ef051d09e5d1c886a2e573809c2",
+          "reason": "CLI script that summarises a Semgrep JSON report: argument handling, report reading and console output written as top-level statements, with no named functions for CodeScene to score; reviewed 2026-11-18"
+        },
+        {
+          "path": "tools/ts-crap-fixture.mjs",
+          "blob": "16e1b06bdb7e9d726294565314b1b21ec5e2b786",
+          "reason": "CLI script that regenerates the ts-crap oxc coverage fixture: one Vitest run and a path rewrite written as top-level statements, with no named functions for CodeScene to score; reviewed 2026-11-18"
+        }
+      ]
+    },
     "jscpd": { "paths": ["runner", "tools", "test"], "ignore": ["**/node_modules/**", "**/fixtures/**"] }
   }
 }

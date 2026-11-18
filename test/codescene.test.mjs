@@ -1,11 +1,20 @@
+import { symlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
+import { canSymlink } from './support/symlinks.mjs';
+
+/**
+ * A fake `cs review` per file: its score, a stderr/exit pair for a review that fails, `{ raw }`:
+ * exactly what `cs review` prints for it, or `{ hang: true }`: a review that never finishes.
+ * @typedef {Record<string, number | null | { stderr: string, exit: number } | { raw: unknown } | { hang: true }>} ReviewFake
+ */
 
 /**
  * A fake `cs`. `auth` is what `cs auth status --output-format json` prints; `delta` is the JSON
- * `cs delta` prints (or a stderr/exit pair); `review` maps a file to its `cs review` score.
- * @param {{ version?: string, auth?: object | null, delta?: unknown, review?: Record<string, number | null> }} o
+ * `cs delta` prints (or a stderr/exit pair); `review` is the per-file `cs review` fake (see ReviewFake).
+ * @param {{ version?: string, auth?: object | null, delta?: unknown, review?: ReviewFake }} o
  */
 const cs = (o = {}) => `const out = (v) => console.log(typeof v === 'string' ? v : JSON.stringify(v));
 if (args[0] === 'version') { out('cs version ${o.version ?? '1.0.58'} (b2580d71be8fbfd6a496d7a007062c0c81cd2b60)'); process.exit(0); }
@@ -15,8 +24,15 @@ if (args[0] === 'delta') {
   if (d.stderr) { console.error(d.stderr); process.exit(d.exit); }
   out(d); process.exit(0);
 }
-if (args[0] === 'review') { const scores = ${JSON.stringify(o.review ?? {})}; out({ score: args.at(-1) in scores ? scores[args.at(-1)] : 10, review: [] }); process.exit(0); }
-process.exit(9);`;
+if (args[0] === 'review') {
+  const scores = ${JSON.stringify(o.review ?? {})};
+  const s = args.at(-1) in scores ? scores[args.at(-1)] : 10;
+  if (s && s.stderr) { console.error(s.stderr); process.exit(s.exit); }
+  if (s && s.hang) setTimeout(() => {}, 60000);
+  else { out(s !== null && typeof s === 'object' ? s.raw : { score: s, review: [] }); process.exit(0); }
+} else {
+  process.exit(9);
+}`;
 
 /** @param {Record<string, string>} tools @param {Record<string, unknown>} [config] */
 function csRepo(tools, config) {
@@ -29,7 +45,10 @@ function csRepo(tools, config) {
 }
 
 const only = ['--mode', 'manual', '--only', 'codescene'];
-const result = (/** @type {object} */ delta, /** @type {Record<string, number | null>} */ review = {}) => cs({ delta, review });
+const result = (/** @type {object} */ delta, /** @type {ReviewFake} */ review = {}) => cs({ delta, review });
+const noIssues = { metadata: { status: 'no-issues-found' }, results: [] };
+// A short timeout for a fake `cs review` that hangs.
+const oneSecond = { checks: { codescene: { timeoutSeconds: 1 } } };
 
 describe('codescene', () => {
   // The check reads CS_ACCESS_TOKEN; the machine running the tests may have one.
@@ -95,6 +114,12 @@ describe('codescene', () => {
     expect(repo.calls('cs')).toContainEqual(['delta', '--output-format', 'json', '--include-metadata', base]);
   });
 
+  test('a file new in delta (old-score null) has no "was" in its finding', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Calc.cs', 'old-score': null, 'new-score': 9.1, findings: [] }] };
+    const repo = csRepo({ cs: result(delta) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: 'app/src/Demo.Core/Calc.cs', message: 'Code Health 9.1 < 10' }] });
+  });
+
   test('a changed file delta does not list is scored with cs review', async () => {
     const repo = csRepo({ cs: result({ metadata: { status: 'no-issues-found' }, results: [] }, { 'app/src/Demo.Core/Money.cs': 8.5 }) });
     const { result: r } = await repo.gate(only);
@@ -102,9 +127,321 @@ describe('codescene', () => {
     expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
   });
 
-  test('a changed file cs cannot score is ERROR, not a pass', async () => {
+  test('a changed file cs cannot score is ERROR naming it, not a pass', async () => {
     const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [] }, { 'app/src/Demo.Core/Money.cs': null }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/cs gave no Code Health score for app\/src\/Demo\.Core\/Money\.cs/) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: 'cs gave no Code Health score for app/src/Demo.Core/Money.cs' });
+  });
+
+  test('a file below target and a file without a score: ERROR naming the unscored one, with the finding kept', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': 9.1 }] };
+    const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Calc.cs': null }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: 'cs gave no Code Health score for app/src/Demo.Core/Calc.cs',
+      findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 9.1 < 10' }],
+    });
+  });
+
+  test('two files without a score: the error names both', async () => {
+    const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': null, 'app/src/Demo.Core/Money.cs': null }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: 'cs gave no Code Health score for app/src/Demo.Core/Calc.cs, app/src/Demo.Core/Money.cs',
+    });
+  });
+
+  test('a cs review failure on one file is ERROR naming it, and the next file is still scored', async () => {
+    const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': { stderr: 'parser crashed', exit: 2 }, 'app/src/Demo.Core/Money.cs': 8.5 }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: 'cs review app/src/Demo.Core/Calc.cs exited 2: parser crashed',
+      findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 8.5 < 10' }],
+    });
+  });
+
+  test('a cs review that times out is ERROR naming the file, and the findings and scores collected before it are kept', async () => {
+    const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': 8.5, 'app/src/Demo.Core/Money.cs': { hang: true } }) }, oneSecond);
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: matching(/^cs review app\/src\/Demo\.Core\/Money\.cs could not run \(codescene timed out after 1s/),
+      findings: [{ file: 'app/src/Demo.Core/Calc.cs', message: 'Code Health 8.5 < 10' }],
+      details: { scores: { 'app/src/Demo.Core/Calc.cs': 8.5 } },
+    });
+  }, 15000);
+
+  test('after a cs review times out, a score delta gave is still used', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': 9.1 }] };
+    const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Calc.cs': { hang: true } }) }, oneSecond);
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: matching(/^cs review app\/src\/Demo\.Core\/Calc\.cs could not run/),
+      findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 9.1 < 10' }],
+    });
+  }, 15000);
+
+  test('after a cs review that could not run, no other file is reviewed, and each is named as not scored', async () => {
+    const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': { hang: true }, 'app/src/Demo.Core/Money.cs': 8.5 }) }, oneSecond);
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: matching(/could not run \(.*\); cs review stopped; not scored: app\/src\/Demo\.Core\/Money\.cs$/),
+      findings: [],
+    });
+    expect(repo.calls('cs')).not.toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+  }, 15000);
+
+  test('a licence failure during cs review is still a whole-check SKIP', async () => {
+    const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': 8.5, 'app/src/Demo.Core/Money.cs': { stderr: 'License check failed: [403] Trial expired.', exit: 1 } }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'SKIP', skipReason: matching(/^cs has no valid licence \(License check failed: \[403\]/) });
+  });
+
+  test('a delta result without new-score is scored with cs review', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'old-score': 9.8, findings: [] }] };
+    const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Money.cs': 8.5 }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 8.5 < 10' }] });
+    expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+  });
+
+  test('an explicit new-score null in delta is unscored, not sent to cs review', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': null, findings: [] }] };
+    const repo = csRepo({ cs: result(delta) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: 'cs gave no Code Health score for app/src/Demo.Core/Money.cs' });
+    expect(repo.calls('cs')).not.toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+  });
+
+  test('cs review output {"score":null,"review":[]} is unscored, not malformed', async () => {
+    const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [] }, { 'app/src/Demo.Core/Money.cs': { raw: { score: null, review: [] } } }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: 'cs gave no Code Health score for app/src/Demo.Core/Money.cs' });
+  });
+
+  test.each([
+    ['without a score key', { review: [] }],
+    ['that is not an object', [{ score: 9 }]],
+    ['with a string score', { score: '9.5', review: [] }],
+    ['without a review list', { score: 9.5 }],
+  ])('cs review output %s is ERROR naming the file, and other files are still scored', async (_, raw) => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': 9.1 }] };
+    const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Calc.cs': { raw } }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: matching(/^cs review app\/src\/Demo\.Core\/Calc\.cs output cannot be read/),
+      findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 9.1 < 10' }],
+    });
+  });
+
+  describe('codescene.unscored', () => {
+    const money = 'app/src/Demo.Core/Money.cs';
+    // git's blob id of "class Money { }\n", the content csRepo commits.
+    const moneyBlob = '853d8192a93c6e96975d09152455ce91515b92d8';
+    const reason = 'constants only; reviewed';
+    /** @param {string} [blob] */
+    const waiving = (blob = moneyBlob) => ({ checks: { codescene: { unscored: [{ path: money, blob, reason }] } } });
+    /** @param {...string} paths */
+    const entries = (...paths) => ({ checks: { codescene: { unscored: paths.map((path) => ({ path, blob: moneyBlob, reason })) } } });
+
+    test('a listed file with a matching blob and no score is PASS with a note, and listed in details.unscored', async () => {
+      const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({
+        status: 'PASS',
+        findings: [],
+        notes: [`CodeScene returned no score for ${money}; waived by codescene.unscored (${reason})`],
+        details: { unscored: [money], scores: { 'app/src/Demo.Core/Calc.cs': 10 } },
+      });
+    });
+
+    test('a waived file alongside a file below target is FAIL with the finding, plus the note', async () => {
+      const repo = csRepo({ cs: result(noIssues, { [money]: null, 'app/src/Demo.Core/Calc.cs': 8.5 }) }, waiving());
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({
+        status: 'FAIL',
+        findings: [{ file: 'app/src/Demo.Core/Calc.cs', message: 'Code Health 8.5 < 10' }],
+        notes: [matching(/^CodeScene returned no score for app\/src\/Demo\.Core\/Money\.cs; waived/)],
+      });
+    });
+
+    test('a listed file whose blob changed is ERROR naming both ids in full, with other findings kept', async () => {
+      const old = 'a'.repeat(40);
+      const repo = csRepo({ cs: result(noIssues, { [money]: null, 'app/src/Demo.Core/Calc.cs': 8.5 }) }, waiving(old));
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({
+        status: 'ERROR',
+        error: `CodeScene returned no score for ${money}; listed in codescene.unscored for blob ${old}, now ${moneyBlob}; review the file and update the entry`,
+        findings: [{ file: 'app/src/Demo.Core/Calc.cs', message: 'Code Health 8.5 < 10' }],
+        notes: [],
+      });
+    });
+
+    test('an unlisted file with no score is still ERROR, though another file is waived', async () => {
+      const repo = csRepo({ cs: result(noIssues, { [money]: null, 'app/src/Demo.Core/Calc.cs': null }) }, waiving());
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({
+        status: 'ERROR',
+        error: 'cs gave no Code Health score for app/src/Demo.Core/Calc.cs',
+        details: { unscored: [money] },
+      });
+    });
+
+    describe('every file in scope waived', () => {
+      const calc = 'app/src/Demo.Core/Calc.cs';
+      // git's blob id of "class Calc { }\n", the content csRepo commits.
+      const calcBlob = '5bcaf49b93142a1d9fe9265bee89935d9124412b';
+      const both = { checks: { codescene: { unscored: [{ path: money, blob: moneyBlob, reason }, { path: calc, blob: calcBlob, reason }] } } };
+
+      test('is SKIP saying CodeScene returned no scores, with the notes and details.unscored kept', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: null, [calc]: null }) }, both);
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({
+          status: 'SKIP',
+          skipReason: 'CodeScene returned no scores (2 files, all listed in codescene.unscored)',
+          findings: [],
+          notes: [matching(/^CodeScene returned no score for app\/src\/Demo\.Core\/Calc\.cs; waived/), matching(/^CodeScene returned no score for app\/src\/Demo\.Core\/Money\.cs; waived/)],
+          details: { unscored: [calc, money], scores: {} },
+        });
+      });
+
+      test('the SKIP does not block, though codescene is required', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: null, [calc]: null }) }, both);
+        const { result: r, code } = await repo.gate(only);
+        expect(r('codescene')).toMatchObject({ status: 'SKIP', required: true });
+        expect(code).toBe(0);
+      });
+
+      test('one file waived and one file whose blob changed is ERROR, not SKIP', async () => {
+        const changed = { checks: { codescene: { unscored: [{ path: money, blob: moneyBlob, reason }, { path: calc, blob: 'a'.repeat(40), reason }] } } };
+        const repo = csRepo({ cs: result(noIssues, { [money]: null, [calc]: null }) }, changed);
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/listed in codescene\.unscored for blob a{40}, now 5bcaf49b/) });
+      });
+    });
+
+    test('one file waived and one file at 10.0 is PASS with the note, not SKIP', async () => {
+      const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({
+        status: 'PASS',
+        notes: [matching(/; waived by codescene\.unscored/)],
+        details: { unscored: [money], scores: { 'app/src/Demo.Core/Calc.cs': 10 } },
+      });
+    });
+
+    test('the only changed file waived is SKIP naming 1 file', async () => {
+      const repo = gateRepo({ tools: { cs: result(noIssues, { [money]: null }) }, config: waiving() });
+      repo.git('checkout', '-q', '-b', 'feature');
+      repo.write(money, 'class Money { }\n');
+      repo.commitAll('money only');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'SKIP', skipReason: 'CodeScene returned no scores (1 file, all listed in codescene.unscored)' });
+    });
+
+    describe('a listed file that now gets a score', () => {
+      const noLongerNeeded = (/** @type {number} */ score) => `codescene.unscored entry ${money} is no longer needed: CodeScene now scores it ${score}`;
+
+      test('at 10.0 is PASS with a note that the entry is no longer needed', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: 10 }) }, waiving());
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({
+          status: 'PASS',
+          notes: [noLongerNeeded(10)],
+          details: { unscored: [], scores: { [money]: 10 } },
+        });
+      });
+
+      test('below target is FAIL with the finding and the note', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: 8.5 }) }, waiving());
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({
+          status: 'FAIL',
+          findings: [{ file: money, message: 'Code Health 8.5 < 10' }],
+          notes: [noLongerNeeded(8.5)],
+        });
+      });
+    });
+
+    test('a listed file outside the change scope gets no note and no error', async () => {
+      const outside = 'app/src/Demo.Core/Rates.cs';
+      const config = { checks: { codescene: { unscored: [{ path: outside, blob: 'a'.repeat(40), reason }] } } };
+      const repo = gateRepo({ tools: { cs: result(noIssues, { [outside]: null }) }, config });
+      repo.write(outside, 'class Rates { }\n');
+      repo.commitAll('rates, before the branch');
+      repo.git('checkout', '-q', '-b', 'feature');
+      repo.write('app/src/Demo.Core/Calc.cs', 'class Calc { }\n');
+      repo.commitAll('change');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', notes: [], details: { unscored: [], scores: { 'app/src/Demo.Core/Calc.cs': 10 } } });
+    });
+
+    // The test repo has core.autocrlf=false and no .gitattributes: the check normalizes regardless.
+    test('the same content checked out with CRLF and with LF has the same blob id, so the waiver matches both', async () => {
+      const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
+      repo.write(money, 'class Money { }\r\n');
+      repo.commitAll('CRLF');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
+    });
+
+    test('with core.safecrlf=true a CRLF file is still hashed, not an error', async () => {
+      const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());
+      repo.git('config', 'core.safecrlf', 'true');
+      repo.write(money, 'class Money { }\r\n');
+      repo.commitAll('CRLF');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
+    });
+
+    test('a repo that marks the file -text keeps its CRLF: the blob id is the bytes as committed', async () => {
+      const crlfBlob = '4e39567a1a2ea81172c3b7651e66dc11ac5aefcd'; // git's blob id of "class Money { }\r\n"
+      const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving(crlfBlob));
+      repo.write('.gitattributes', '*.cs -text\n');
+      repo.write(money, 'class Money { }\r\n');
+      repo.commitAll('CRLF kept');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
+    });
+
+    describe('an entry that cannot be used is ERROR naming it, before any cs delta or review', () => {
+      /** @param {ReturnType<typeof csRepo>} repo @param {string} error */
+      async function refused(repo, error) {
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error });
+        const subcommands = repo.calls('cs').map((c) => c[0]);
+        expect(subcommands).not.toContain('delta');
+        expect(subcommands).not.toContain('review');
+      }
+
+      test('two entries for the same path', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, entries(money, money));
+        await refused(repo, `codescene.unscored lists ${money} more than once`);
+      });
+
+      // A wrong-case spelling opens on a case-insensitive file system, but never names a changed file.
+      test.each(['app/src/Demo.Core/Mony.cs', 'app/src/demo.core/Money.cs'])('a path that does not exist: %s', async (path) => {
+        const repo = csRepo({ cs: result(noIssues) }, entries(path));
+        await refused(repo, `codescene.unscored entry ${path}: no such file in the working tree`);
+      });
+
+      test('a directory', async () => {
+        const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Demo.Core'));
+        await refused(repo, 'codescene.unscored entry app/src/Demo.Core: not a regular file (a directory)');
+      });
+
+      // git hashes a link's text, cs reads its target: the blob id would describe something else.
+      test.skipIf(!canSymlink())('a symlink to a valid source file', async () => {
+        const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Demo.Core/Alias.cs'));
+        symlinkSync('Money.cs', join(repo.root, 'app/src/Demo.Core/Alias.cs'), 'file');
+        await refused(repo, 'codescene.unscored entry app/src/Demo.Core/Alias.cs: not a regular file (a symbolic link)');
+      });
+
+      // A junction can be made without privileges on Windows; a link anywhere on the path is refused.
+      test('a path through a linked directory', async () => {
+        const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Linked/Money.cs'));
+        symlinkSync(join(repo.root, 'app/src/Demo.Core'), join(repo.root, 'app/src/Linked'), 'junction');
+        await refused(repo, 'codescene.unscored entry app/src/Linked/Money.cs: not a regular file (app/src/Linked is a symbolic link)');
+      });
+
+      test.each([
+        ['a config file inside a stack path', 'app/Directory.Build.props'],
+        ['a test file inside a stack path', 'app/tests/Demo.Tests/CalcTests.cs'],
+        ['a source-looking file outside every stack path', 'scripts/Tool.cs'],
+      ])('%s', async (_, path) => {
+        const repo = csRepo({ cs: result(noIssues) }, entries(path));
+        repo.write(path, 'class X { }\n');
+        repo.commitAll('add');
+        await refused(repo, `codescene.unscored entry ${path}: not a .NET or TypeScript source file inside the stack paths`);
+      });
+    });
+
+    test('an untracked source file inside a stack path is a usable entry', async () => {
+      const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Demo.Core/New.cs'));
+      repo.write('app/src/Demo.Core/New.cs', 'class Money { }\n');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS' });
+      expect(repo.calls('cs').map((c) => c[0])).toContain('delta');
+    });
   });
 
   test('passes when every changed file is at 10.0', async () => {
@@ -118,6 +455,19 @@ describe('codescene', () => {
     repo.git('add', '-A');
     await repo.gate(['--mode', 'commit', '--only', 'codescene']);
     expect(repo.calls('cs')).toContainEqual(['delta', '--output-format', 'json', '--include-metadata', '--staged']);
+  });
+
+  // cs review reads the working tree, so at commit it would score content that is not committed.
+  // The scope refuses that state first: neither cs delta nor cs review runs.
+  test('at commit, a source file with a staged change and a different unstaged one is refused before cs runs', async () => {
+    const repo = gateRepo({ tools: { cs: result(noIssues) } });
+    repo.write('app/src/Demo.Core/Money.cs', 'class Money { int Staged() => 8; }\n');
+    repo.git('add', '-A');
+    repo.write('app/src/Demo.Core/Money.cs', 'class Money { }\n');
+    const { code, output } = await repo.gate(['--mode', 'commit', '--only', 'codescene']);
+    expect(code).toBe(1);
+    expect(output).toMatch(/ERROR scope: .*unstaged changes: app\/src\/Demo\.Core\/Money\.cs/);
+    expect(repo.calls('cs')).toEqual([]);
   });
 
   test('output it cannot read is ERROR', async () => {

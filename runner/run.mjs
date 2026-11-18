@@ -1,11 +1,12 @@
 // Runs the checks for one mode and returns the run report. Owns the result contract: every check
 // returns PASS, FAIL, ERROR or SKIP with scope, Git state id, config hash, duration, tool version,
-// findings, skip reason and report path. A thrown error, a timeout or a missing tool is ERROR.
+// findings, notes, skip reason and report path. Notes are status-neutral: shown and recorded, they
+// never change a check's status or the verdict. A thrown error, a timeout or a missing tool is ERROR.
 
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { ConfigError, gatedPaths, loadConfig } from './config.mjs';
-import { PINNED, ToolMissingError, findOnPath, parseVersion, runTool, errorMessage } from './exec.mjs';
+import { PINNED, TimeoutError, ToolMissingError, findOnPath, parseVersion, runTool, errorMessage } from './exec.mjs';
 import { git } from './git.mjs';
 import { ScopeError, resolveScope } from './scope.mjs';
 import { crapCheck } from './checks/crap-check.mjs';
@@ -29,16 +30,17 @@ import { trackedFiles } from './mutation/common.mjs';
 /**
  * An Outcome's `coverage` is the run-local handoff to a CRAP check: kept only on PASS, never in the result.
  * @typedef {'PASS' | 'FAIL' | 'ERROR' | 'SKIP'} Status
+ * @typedef {'PASS' | 'BLOCK'} Verdict
  * @typedef {{ file?: string, line?: number, message: string, [key: string]: unknown }} Finding
  * @typedef {{
- *   status: Status, findings?: Finding[], skipReason?: string, error?: string,
+ *   status: Status, findings?: Finding[], notes?: string[], skipReason?: string, error?: string,
  *   reportPath?: string, details?: Record<string, unknown>, toolVersion?: string,
  *   coverage?: import('./checks/coverage.mjs').Coverage,
  * }} Outcome
  * @typedef {{
  *   check: string, status: Status, required: boolean, kind: 'whole-area' | 'change-scoped',
  *   scope: string, stateId: string, configHash: string, durationMs: number,
- *   toolVersion: string | null, findings: Finding[], skipReason: string | null, error: string | null,
+ *   toolVersion: string | null, findings: Finding[], notes: string[], skipReason: string | null, error: string | null,
  *   reportPath: string | null, details?: Record<string, unknown>,
  * }} CheckResult
  * @typedef {{
@@ -59,8 +61,6 @@ import { trackedFiles } from './mutation/common.mjs';
  *   run: (ctx: CheckContext) => Promise<Outcome>,
  * }} Check
  */
-
-export class TimeoutError extends Error {}
 
 /** In run order: each CRAP check reads the coverage its test check produced; mutation runs last. */
 export const CHECKS = /** @type {Check[]} */ ([
@@ -98,7 +98,7 @@ export async function runGates(input) {
     /** @type {CheckResult[]} */ results: [],
     /** @type {string | null} */ error: null,
     /** @type {string | null} */ usageError: null,
-    /** @type {'PASS' | 'BLOCK'} */ verdict: 'BLOCK',
+    /** @type {Verdict} */ verdict: 'BLOCK',
     /** @type {string | null} */ reportPath: null,
   };
 
@@ -200,7 +200,7 @@ export async function runGates(input) {
     log(formatResult(result));
   }
 
-  report.verdict = report.results.some((r) => r.required && (r.status === 'FAIL' || r.status === 'ERROR')) ? 'BLOCK' : 'PASS';
+  report.verdict = verdict(report.results);
   const reportFile = join(runDir, 'result.json');
   report.reportPath = relative(input.repoRoot, reportFile).replaceAll('\\', '/');
   writeFileSync(reportFile, `${JSON.stringify(report, null, 2)}\n`);
@@ -209,11 +209,20 @@ export async function runGates(input) {
 }
 
 /**
+ * A required check that fails or errors blocks; nothing else does, notes included.
+ * @param {CheckResult[]} results
+ * @returns {Verdict}
+ */
+export function verdict(results) {
+  return results.some((r) => r.required && (r.status === 'FAIL' || r.status === 'ERROR')) ? 'BLOCK' : 'PASS';
+}
+
+/**
  * @param {Check} check
- * @param {CheckContext & { configHash: string }} ctx
+ * @param {CheckContext} ctx
  * @returns {Promise<CheckResult>}
  */
-async function runCheck(check, ctx) {
+export async function runCheck(check, ctx) {
   const started = Date.now();
   /** @type {Outcome} */
   let outcome;
@@ -224,7 +233,7 @@ async function runCheck(check, ctx) {
     outcome = { status: 'ERROR', error: message };
   }
   if (outcome.status === 'SKIP' && !outcome.skipReason) {
-    outcome = { status: 'ERROR', error: 'check skipped without giving a reason' };
+    outcome = { status: 'ERROR', error: 'check skipped without giving a reason', notes: outcome.notes };
   }
   // Only a passing run's coverage is handed on; the handoff stays out of the result.
   if (outcome.status === 'PASS' && outcome.coverage) ctx.handoffs.set(check.name, outcome.coverage);
@@ -239,6 +248,7 @@ async function runCheck(check, ctx) {
     durationMs: Date.now() - started,
     toolVersion: outcome.toolVersion ?? null,
     findings: outcome.findings ?? [],
+    notes: outcome.notes ?? [],
     skipReason: outcome.skipReason ?? null,
     error: outcome.error ?? null,
     reportPath: outcome.reportPath ?? null,
@@ -289,6 +299,7 @@ export function formatResult(r) {
   const lines = [head];
   if (r.skipReason) lines.push(`      skipped: ${r.skipReason}`);
   if (r.error) lines.push(`      error: ${r.error}`);
+  for (const note of r.notes) lines.push(`      note: ${note}`);
   for (const f of r.findings.slice(0, 20)) {
     lines.push(`      ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}  ` : ''}${f.message}`);
   }

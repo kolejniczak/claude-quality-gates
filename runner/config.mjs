@@ -33,11 +33,12 @@ const SCHEMA = parseJson(readFileSync(new URL('../schema/quality-gates.schema.js
  *     'ts-crap': Policy & { limit: number },
  *     'stryker-net': Policy,
  *     'stryker-js': Policy & { sandbox: 'package' | 'repo', vitestConfig?: string },
- *     codescene: Policy & { target: number },
+ *     codescene: Policy & { target: number, unscored: UnscoredWaiver[] },
  *     semgrep: Policy & { configs: string[] },
  *   },
  *   tools: Record<string, { command: string[] }>,
  * }} Config
+ * @typedef {{ path: string, blob: string, reason: string }} UnscoredWaiver
  * @typedef {keyof Config['checks']} CheckName
  */
 
@@ -67,7 +68,7 @@ const SCHEMA = parseJson(readFileSync(new URL('../schema/quality-gates.schema.js
  *     'ts-crap'?: RawPolicy & { limit?: number },
  *     'stryker-net'?: RawPolicy,
  *     'stryker-js'?: RawPolicy & { sandbox?: 'package' | 'repo', vitestConfig?: string },
- *     codescene?: RawPolicy & { target?: number },
+ *     codescene?: RawPolicy & { target?: number, unscored?: UnscoredWaiver[] },
  *     semgrep?: RawPolicy & { configs?: string[] },
  *   },
  *   tools?: Record<string, { command: string[] }>,
@@ -146,7 +147,7 @@ function withDefaults(raw) {
       'ts-crap': policy(PUSH, 60, { limit: 10, ...checks['ts-crap'] }),
       'stryker-net': policy(PUSH, 7200, checks['stryker-net'] ?? {}),
       'stryker-js': policy(PUSH, 7200, { sandbox: /** @type {const} */ ('package'), ...checks['stryker-js'] }),
-      codescene: policy(ALL, 600, { target: 10, ...checks.codescene }),
+      codescene: policy(ALL, 600, { target: 10, unscored: [], ...checks.codescene }),
       semgrep: policy(PUSH, 900, { configs: ['p/typescript', 'p/react', 'p/javascript'], ...checks.semgrep }),
     },
     tools: raw.tools ?? {},
