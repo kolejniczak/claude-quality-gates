@@ -54,3 +54,17 @@ export const semgrepMisuse = (report) => {
   // @ts-expect-error paths is optional, so reading scanned needs ?.
   void report.paths.scanned;
 };
+
+// The second reader: the mutation report's file-keyed record, against its old typedefs.
+/** @typedef {import('../../runner/mutation/report.mjs').MutationReport} MutationReport */
+/** @typedef {{ line: number, column: number }} Position */
+/** @typedef {{ id: string, status: string, mutatorName: string, replacement?: string, location: { start: Position, end: Position } }} OldMutant */
+
+/** @type {Equal<MutationReport, { thresholds?: { high?: number, low?: number }, files: Record<string, { mutants?: OldMutant[] }> }>} */
+export const mutationReport = true;
+
+/** @param {MutationReport} report */
+export const mutationMisuse = (report) => {
+  // @ts-expect-error mutants is optional, so iterating it needs ?? []
+  void report.files['src/a.ts'].mutants.length;
+};

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { auditSuppressions } from '../runner/mutation/suppressions.mjs';
 import { planMutation } from '../runner/mutation/plan.mjs';
+import { evaluateMutation } from '../runner/mutation/report.mjs';
 
 describe('auditSuppressions: Stryker.NET', () => {
   const audit = (/** @type {string} */ text, /** @type {'all' | number[]} */ changed = 'all') =>
@@ -122,5 +123,25 @@ describe('planMutation', () => {
     expect(ts(['web/src/test/setup.ts']).widened).toBe('test file changed: web/src/test/setup.ts');
     expect(ts(['web/vitest.config.ts']).widened).toBe('config file changed: web/vitest.config.ts');
     expect(ts(['web/package-lock.json'])).toEqual({ files: ['web/src/a.ts', 'web/src/b.tsx'], widened: 'dependency file changed: web/package-lock.json' });
+  });
+});
+
+describe('evaluateMutation: a malformed report', () => {
+  const evaluate = (/** @type {unknown} */ report) =>
+    evaluateMutation({ tool: 'StrykerJS', report, requested: ['src/a.ts'], toRepo: (k) => k, exitCode: 0, breakExit: 1, audit: { suppressions: [], problems: [] } });
+  const position = { line: 1, column: 1 };
+  const thresholds = { high: 100, low: 100 };
+
+  test('is ERROR naming the first bad field, with file keys escaped as JSON Pointer tokens', () => {
+    const mutant = { id: '1', status: 'Survived', mutatorName: 'Equality', location: { start: position } };
+    expect(evaluate({ thresholds, files: { 'src/a.ts': { mutants: [mutant] } } })).toEqual({
+      status: 'ERROR',
+      error: `StrykerJS's report is malformed: /files/src~1a.ts/mutants/0/location/end: is missing in {"start":{"line":1,"column":1}}`,
+    });
+  });
+
+  test('is ERROR when it has no files or its thresholds are not numbers', () => {
+    expect(evaluate({ thresholds })).toEqual({ status: 'ERROR', error: `StrykerJS's report is malformed: /files: is missing in {"thresholds":{"high":100,"low":100}}` });
+    expect(evaluate({ thresholds: { high: '100' }, files: {} })).toEqual({ status: 'ERROR', error: `StrykerJS's report is malformed: /thresholds/high: must be number in "100"` });
   });
 });
