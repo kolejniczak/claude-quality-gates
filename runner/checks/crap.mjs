@@ -67,37 +67,13 @@ export function evaluateCrap(input) {
   } catch (e) {
     return fail(errorMessage(e));
   }
+  const covered = all.filter((m) => !isExcludedAssembly(m.assembly));
 
-  const production = Object.keys(changes)
-    .filter((f) => f.endsWith('.cs') && !isGenerated(f))
-    .sort();
-  /** @type {string[]} */
-  const problems = [];
-  /** @type {string[]} */
-  const scoredFiles = [];
-  const coveredFiles = new Set(all.filter((m) => !isExcludedAssembly(m.assembly)).map((m) => m.file));
-  const coveredProjects = new Set();
-  for (const file of coveredFiles) {
-    const project = projectOf(file);
-    if (project) coveredProjects.add(project.dir);
-  }
-  for (const file of production) {
-    const project = projectOf(file);
-    if (!project) {
-      problems.push(`${file} belongs to no project (no .csproj above it)`);
-      continue;
-    }
-    if (isExcludedAssembly(project.name)) continue;
-    if (!coveredProjects.has(project.dir)) {
-      problems.push(`project ${project.name} (${project.dir}) is changed but missing from coverage`);
-      continue;
-    }
-    scoredFiles.push(file);
-  }
+  const { scoredFiles, problems } = scopeFiles(Object.keys(changes), covered, projectOf, isExcludedAssembly);
 
   for (const file of scoredFiles) {
-    const inFile = all
-      .filter((m) => m.file === file && !isExcludedAssembly(m.assembly))
+    const inFile = covered
+      .filter((m) => m.file === file)
       .map((m) => score(m, limit))
       .sort((a, b) => a.startLine - b.startLine);
     const markers = readMarkers(file, readSource(file), inFile);
@@ -141,6 +117,49 @@ export function evaluateCrap(input) {
   }
   return out;
 }
+
+/**
+ * Which changed files are scored, and the problems that make the result ERROR. A changed production
+ * C# file is scored when its project is covered; a file of an excluded assembly is neither scored
+ * nor a problem.
+ * @param {string[]} changed
+ * @param {RawMethod[]} covered methods of the assemblies that are not excluded
+ * @param {(file: string) => Project | null} projectOf
+ * @param {(name: string) => boolean} isExcludedAssembly
+ * @returns {{ scoredFiles: string[], problems: string[] }}
+ */
+function scopeFiles(changed, covered, projectOf, isExcludedAssembly) {
+  const coveredProjects = new Set(
+    [...new Set(covered.map((m) => m.file))].flatMap((file) => projectOf(file)?.dir ?? []),
+  );
+  const scopes = changed
+    .filter(isProductionSource)
+    .sort()
+    .map((file) => ({ file, ...fileScope(file, projectOf(file), coveredProjects, isExcludedAssembly) }));
+  return {
+    scoredFiles: scopes.filter((s) => s.scored).map((s) => s.file),
+    problems: scopes.flatMap((s) => s.problem ?? []),
+  };
+}
+
+/**
+ * @param {string} file
+ * @param {Project | null} project
+ * @param {Set<string>} coveredProjects directories of the projects with coverage
+ * @param {(name: string) => boolean} isExcludedAssembly
+ * @returns {{ scored: boolean, problem?: string }}
+ */
+function fileScope(file, project, coveredProjects, isExcludedAssembly) {
+  if (!project) return { scored: false, problem: `${file} belongs to no project (no .csproj above it)` };
+  if (isExcludedAssembly(project.name)) return { scored: false };
+  if (!coveredProjects.has(project.dir)) {
+    return { scored: false, problem: `project ${project.name} (${project.dir}) is changed but missing from coverage` };
+  }
+  return { scored: true };
+}
+
+/** @param {string} file */
+const isProductionSource = (file) => file.endsWith('.cs') && !isGenerated(file);
 
 /**
  * The limit is the first failing score; a crap-allow ceiling is the highest allowed score.
