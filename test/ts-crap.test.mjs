@@ -155,4 +155,33 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
     expect(score({ source: 'export function (' })).toMatchObject({ status: 'ERROR', error: matching(/cannot be parsed/) });
   });
 });
+
+// Characterisation: an ERROR result keeps what was listed before the error. No caller reads it,
+// but the phases of scoreTsCrap must not change it.
+describe('an ERROR result keeps what was listed before the error', () => {
+  const synthetic = transform === 'esbuild' ? [{ line: 10, reason: 'class field initializers (no constructor in the source)' }] : [];
+
+  test('an Istanbul function that maps to nothing keeps the synthetic constructors listed before it', () => {
+    const cov = coverage();
+    cov.fnMap['99'] = { name: 'gone', decl: { start: { line: 40, column: 0 }, end: { line: 40, column: 4 } }, loc: { start: { line: 40, column: 0 }, end: { line: 41, column: 1 } } };
+    cov.f['99'] = 1;
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', functions: [], findings: [], synthetic });
+  });
+
+  test('a straddling statement keeps every synthetic constructor', () => {
+    const cov = coverage();
+    cov.statementMap['99'] = { start: { line: 5, column: 2 }, end: { line: 14, column: 10 } };
+    cov.s['99'] = 1;
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', functions: [], findings: [], synthetic });
+  });
+
+  test('a unit with no Istanbul function keeps the functions and findings scored before it', () => {
+    const cov = coverage();
+    delete cov.fnMap[/** @type {string} */ (fnAt(cov, 32))];
+    const result = score({ coverage: cov, limit: 3 });
+    expect(result).toMatchObject({ status: 'ERROR', error: matching(/unused \(line 32\): no Istanbul function maps to it/), synthetic });
+    expect(result.functions.map((f) => f.name)).toEqual(EXPECTED.slice(0, 7).map((e) => e.name));
+    expect(result.findings.map((f) => f.function)).toEqual(['Badge', 'Cart.total', 'Cart.discount', 'outer']);
+  });
+});
 });
