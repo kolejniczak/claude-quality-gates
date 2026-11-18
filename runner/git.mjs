@@ -6,12 +6,13 @@ export class GitError extends Error {}
  * Run git in `cwd`. Throws GitError on a non-zero exit unless `allowFail`.
  * @param {string} cwd
  * @param {string[]} args
- * @param {{ allowFail?: boolean }} [options]
+ * @param {{ allowFail?: boolean, input?: Buffer }} [options] input: written to git's stdin.
  * @returns {{ ok: boolean, stdout: string, stderr: string }}
  */
 export function git(cwd, args, options = {}) {
   const r = spawnSync('git', ['-c', 'core.quotePath=false', ...args], {
     cwd,
+    input: options.input,
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
     windowsHide: true,

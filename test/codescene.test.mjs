@@ -1,9 +1,9 @@
-import { appendFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
+import { canSymlink } from './support/symlinks.mjs';
 
 /**
  * A fake `cs review` per file: its score, a stderr/exit pair for a review that fails, `{ raw }`:
@@ -42,20 +42,6 @@ function csRepo(tools, config) {
   repo.write('app/src/Demo.Core/Money.cs', 'class Money { }\n');
   repo.commitAll('change');
   return repo;
-}
-
-/** Whether this machine lets the tests make a file symlink: Windows needs Developer Mode or admin. */
-function canSymlinkFiles() {
-  const dir = mkdtempSync(join(tmpdir(), 'qg-link-'));
-  try {
-    writeFileSync(join(dir, 'target'), '');
-    symlinkSync('target', join(dir, 'link'), 'file');
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 }
 
 const only = ['--mode', 'manual', '--only', 'codescene'];
@@ -425,7 +411,7 @@ describe('codescene', () => {
       });
 
       // git hashes a link's text, cs reads its target: the blob id would describe something else.
-      test.skipIf(!canSymlinkFiles())('a symlink to a valid source file', async () => {
+      test.skipIf(!canSymlink())('a symlink to a valid source file', async () => {
         const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Demo.Core/Alias.cs'));
         symlinkSync('Money.cs', join(repo.root, 'app/src/Demo.Core/Alias.cs'), 'file');
         await refused(repo, 'codescene.unscored entry app/src/Demo.Core/Alias.cs: not a regular file (a symbolic link)');
@@ -435,9 +421,6 @@ describe('codescene', () => {
       test('a path through a linked directory', async () => {
         const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Linked/Money.cs'));
         symlinkSync(join(repo.root, 'app/src/Demo.Core'), join(repo.root, 'app/src/Linked'), 'junction');
-        // Kept out of git's view: on Linux it is a directory symlink, which manual scope cannot hash
-        // as an untracked file. The entry check reads the file system, not git.
-        appendFileSync(join(repo.root, '.git/info/exclude'), '/app/src/Linked\n');
         await refused(repo, 'codescene.unscored entry app/src/Linked/Money.cs: not a regular file (app/src/Linked is a symbolic link)');
       });
 

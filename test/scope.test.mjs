@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { ScopeError, resolveScope } from '../runner/scope.mjs';
 import { lines, makeRepo } from './support/git-repo.mjs';
 import { anyOf } from './support/match.mjs';
+import { canSymlink } from './support/symlinks.mjs';
 
 const GATED = ['app'];
 
@@ -238,6 +239,40 @@ describe('manual scope', () => {
     const second = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
     expect(second.stateId).not.toBe(first);
     expect(second.dirty).toEqual(['app/a.cs', 'docs/readme.md']);
+  });
+
+  // A literal recorded before untracked links were hashed by their text: regular files must keep
+  // their ids, so a report made before that change still matches the same working tree.
+  test('the dirty state id of regular untracked files is unchanged', () => {
+    const repo = baseRepo();
+    repo.write('app/b.cs', 'new\n').write('app/c.cs', 'other\n');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+    expect(scope.stateId).toBe(`commit:${repo.git('rev-parse', 'HEAD')}+dirty:ad3bda6ec9eb`);
+  });
+
+  describe.skipIf(!canSymlink())('an untracked symbolic link', () => {
+    // git hash-object follows a link, and cannot hash a directory.
+    test('to a directory inside a gated path is part of the dirty state', () => {
+      const repo = baseRepo();
+      repo.write('app/real/x.cs', 'x\n').commitAll('real');
+      symlinkSync('real', join(repo.root, 'app/linked'), 'dir');
+      const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+      expect(scope.dirty).toEqual(['app/linked']);
+      expect(scope.stateId).toMatch(/\+dirty:[0-9a-f]{12}$/);
+    });
+
+    test('to a file changes the state id when pointed at another file with the same content', () => {
+      const repo = baseRepo();
+      repo.write('app/one.cs', 'same\n').write('app/two.cs', 'same\n').commitAll('targets');
+      const link = join(repo.root, 'app/alias.cs');
+      symlinkSync('one.cs', link, 'file');
+      const first = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+      rmSync(link);
+      symlinkSync('two.cs', link, 'file');
+      const second = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+      expect(first.dirty).toEqual(['app/alias.cs']);
+      expect(second.stateId).not.toBe(first.stateId);
+    });
   });
 
   test('--base overrides the upstream and base branch', () => {
