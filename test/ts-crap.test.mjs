@@ -200,11 +200,11 @@ const snippetCoverage = (decls) => ({
   })),
   f: Object.fromEntries(decls.map((_, i) => [`${i}`, 1])),
 });
-/** @param {string} source @param {[number, number][]} decls */
-const scoreSnippet = (source, decls) => scoreTsCrap({ file: 'web/src/snippet.ts', source, coverage: snippetCoverage(decls), parse, changes: 'all', limit: 10 });
-/** @param {string} source @param {[number, number][]} decls */
-const scored = (source, decls) => {
-  const result = scoreSnippet(source, decls);
+/** @param {string} source @param {unknown} coverage */
+const scoreSnippet = (source, coverage) => scoreTsCrap({ file: 'web/src/snippet.ts', source, coverage, parse, changes: 'all', limit: 10 });
+/** Each scored function's name and complexity, after checking the snippet scored without error. @param {string} source @param {[number, number][]} decls */
+const namesAndComplexity = (source, decls) => {
+  const result = scoreSnippet(source, snippetCoverage(decls));
   expect(result.error).toBeUndefined();
   return result.functions.map((f) => ({ name: f.name, complexity: f.complexity }));
 };
@@ -213,35 +213,35 @@ const scored = (source, decls) => {
 describe('complexity counts decisions the fixture does not use', () => {
   test('each switch case with a test counts; default does not', () => {
     const src = ['function pick(x) {', '  switch (x) {', "    case 1: return 'a';", "    case 2: return 'b';", "    default: return 'c';", '  }', '}'].join('\n');
-    expect(scored(src, [[1, 0]])).toEqual([{ name: 'pick', complexity: 3 }]);
+    expect(namesAndComplexity(src, [[1, 0]])).toEqual([{ name: 'pick', complexity: 3 }]);
   });
 
   test('each logical assignment counts; a plain assignment does not', () => {
     const src = ['function fill(o) {', '  o.a &&= 1;', '  o.b ||= 2;', '  o.c ??= 3;', '  o.d = 4;', '}'].join('\n');
-    expect(scored(src, [[1, 0]])).toEqual([{ name: 'fill', complexity: 4 }]);
+    expect(namesAndComplexity(src, [[1, 0]])).toEqual([{ name: 'fill', complexity: 4 }]);
   });
 });
 
 describe('names the fixture does not use', () => {
   test('a function assigned to a property is named after the assignment target', () => {
-    expect(scored('obj.x = function () {};', [[1, 8]])).toEqual([{ name: 'obj.x', complexity: 1 }]);
+    expect(namesAndComplexity('obj.x = function () {};', [[1, 8]])).toEqual([{ name: 'obj.x', complexity: 1 }]);
   });
 
   test("a named function keeps its own name over the assignment's or variable's", () => {
     const src = ['obj.y = function own() {};', 'const v = function inner() {};'].join('\n');
-    expect(scored(src, [[1, 8], [2, 6]]).map((f) => f.name)).toEqual(['own', 'inner']);
+    expect(namesAndComplexity(src, [[1, 8], [2, 6]]).map((f) => f.name)).toEqual(['own', 'inner']);
   });
 
   test('a #private method is named with its #', () => {
-    expect(scored(['class C {', '  #m() {}', '}'].join('\n'), [[2, 2]])).toEqual([{ name: 'C.#m', complexity: 1 }]);
+    expect(namesAndComplexity(['class C {', '  #m() {}', '}'].join('\n'), [[2, 2]])).toEqual([{ name: 'C.#m', complexity: 1 }]);
   });
 
   test('a method of an anonymous class is named after (class)', () => {
-    expect(scored(['const C = class {', '  m() {}', '};'].join('\n'), [[2, 2]])).toEqual([{ name: '(class).m', complexity: 1 }]);
+    expect(namesAndComplexity(['const C = class {', '  m() {}', '};'].join('\n'), [[2, 2]])).toEqual([{ name: '(class).m', complexity: 1 }]);
   });
 
   test('a function with no owner or binding is named after its position', () => {
-    expect(scored('(function () {})();', [[1, 1]])).toEqual([{ name: '(anonymous 1:1)', complexity: 1 }]);
+    expect(namesAndComplexity('(function () {})();', [[1, 1]])).toEqual([{ name: '(anonymous 1:1)', complexity: 1 }]);
   });
 });
 
@@ -251,7 +251,6 @@ describe('a straddling statement the fixture does not have', () => {
     const cov = snippetCoverage([[2, 0]]);
     cov.statementMap = { 0: { start: { line: 1, column: 0 }, end: { line: 3, column: 11 } } };
     cov.s = { 0: 1 };
-    expect(scoreTsCrap({ file: 'web/src/snippet.ts', source: src, coverage: cov, parse, changes: 'all', limit: 10 }))
-      .toMatchObject({ status: 'ERROR', error: matching(/statement at 1:0-3:11 straddles a function boundary/) });
+    expect(scoreSnippet(src, cov)).toMatchObject({ status: 'ERROR', error: matching(/statement at 1:0-3:11 straddles a function boundary/) });
   });
 });
