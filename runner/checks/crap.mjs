@@ -22,6 +22,7 @@ import { errorMessage } from '../exec.mjs';
  *   status: 'PASS' | 'FAIL' | 'ERROR' | 'SKIP', error?: string, skipReason?: string,
  *   findings: CrapFinding[], methods: ScoredMethod[], markers: Marker[]
  * }} CrapEvaluation
+ * @typedef {import('../xml.mjs').XmlElement} XmlElement
  */
 
 /**
@@ -156,6 +157,8 @@ const percent = (c) => `${(Math.round(c * 10000) / 100).toString()}%`;
  *   assembly: string, file: string, rawClass: string, rawMethod: string, signature: string,
  *   complexity: number, lines: Map<number, number>
  * }} RawMethod
+ * @typedef {{ assembly: string, rawClass: string, file: string, method: XmlElement }} MethodSite
+ *   a <method> with its package (assembly) name, its class name and the class's repo-relative file
  */
 
 /**
@@ -166,60 +169,120 @@ const percent = (c) => `${(Math.round(c * 10000) / 100).toString()}%`;
 function mergeReports(reports, repoRoot) {
   /** @type {Map<string, RawMethod>} */
   const merged = new Map();
+  // Kept sequential, one report read, listed and merged before the next is read: an earlier
+  // report's error must win over a later report that cannot be read.
   for (const report of reports) {
-    let root;
-    try {
-      root = parseXml(report.text);
-    } catch (e) {
-      throw new Error(`Coverage report ${report.path} cannot be read: ${errorMessage(e)}`);
-    }
-    if (root.name !== 'coverage') throw new Error(`Coverage report ${report.path} is not Cobertura (root <${root.name}>)`);
-    for (const packages of childrenNamed(root, 'packages')) {
-      for (const pkg of childrenNamed(packages, 'package')) {
-        for (const classes of childrenNamed(pkg, 'classes')) {
-          for (const cls of childrenNamed(classes, 'class')) {
-            const file = relativeTo(repoRoot, cls.attrs.filename ?? '');
-            if (file === null || isGenerated(file)) continue;
-            for (const methods of childrenNamed(cls, 'methods')) {
-              for (const method of childrenNamed(methods, 'method')) {
-                const key = [file, cls.attrs.name, method.attrs.name, method.attrs.signature].join('\u0000');
-                const complexity = Number(method.attrs.complexity);
-                if (!Number.isFinite(complexity)) {
-                  throw new Error(`Coverage report ${report.path}: method ${method.attrs.name} has no complexity`);
-                }
-                let entry = merged.get(key);
-                if (!entry) {
-                  entry = {
-                    assembly: pkg.attrs.name ?? '',
-                    file,
-                    rawClass: cls.attrs.name ?? '',
-                    rawMethod: method.attrs.name ?? '',
-                    signature: method.attrs.signature ?? '',
-                    complexity,
-                    lines: new Map(),
-                  };
-                  merged.set(key, entry);
-                }
-                entry.complexity = Math.max(entry.complexity, complexity);
-                for (const lines of childrenNamed(method, 'lines')) {
-                  for (const line of childrenNamed(lines, 'line')) {
-                    const n = Number(line.attrs.number);
-                    const hits = Number(line.attrs.hits);
-                    if (!Number.isInteger(n) || !Number.isFinite(hits)) {
-                      throw new Error(`Coverage report ${report.path}: bad <line> in ${method.attrs.name}`);
-                    }
-                    entry.lines.set(n, (entry.lines.get(n) ?? 0) + hits);
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
+    for (const site of reportMethods(readReport(report), repoRoot)) {
+      const entry = mergeMethod(merged, report, site);
+      addLineHits(entry, site.method, report);
     }
   }
   // A method without sequence points has nothing to score.
   return [...merged.values()].filter((m) => m.lines.size > 0);
+}
+
+/**
+ * The root of a Cobertura report; throws when the report cannot be read or is not Cobertura.
+ * @param {Report} report
+ * @returns {XmlElement}
+ */
+function readReport(report) {
+  let root;
+  try {
+    root = parseXml(report.text);
+  } catch (e) {
+    throw new Error(`Coverage report ${report.path} cannot be read: ${errorMessage(e)}`);
+  }
+  if (root.name !== 'coverage') throw new Error(`Coverage report ${report.path} is not Cobertura (root <${root.name}>)`);
+  return root;
+}
+
+/**
+ * A report's <method>s in document order, each with its package, class and file. A class whose
+ * file is outside the repo or generated is left out.
+ * @param {XmlElement} root
+ * @param {string} repoRoot
+ * @returns {MethodSite[]}
+ */
+function reportMethods(root, repoRoot) {
+  return childrenAlong(root, 'packages', 'package').flatMap((pkg) =>
+    childrenAlong(pkg, 'classes', 'class').flatMap((cls) => classMethods(pkg, cls, repoRoot)),
+  );
+}
+
+/**
+ * @param {XmlElement} pkg
+ * @param {XmlElement} cls
+ * @param {string} repoRoot
+ * @returns {MethodSite[]}
+ */
+function classMethods(pkg, cls, repoRoot) {
+  const file = relativeTo(repoRoot, cls.attrs.filename ?? '');
+  if (file === null || isGenerated(file)) return [];
+  const assembly = pkg.attrs.name ?? '';
+  const rawClass = cls.attrs.name ?? '';
+  return childrenAlong(cls, 'methods', 'method').map((method) => ({ assembly, rawClass, file, method }));
+}
+
+/**
+ * Merges a <method> into the running total and returns its entry: the same file, class, method
+ * name and signature across reports is one entry, with the highest complexity seen. Throws on a
+ * method without a numeric complexity.
+ * @param {Map<string, RawMethod>} merged
+ * @param {Report} report
+ * @param {MethodSite} site
+ * @returns {RawMethod}
+ */
+function mergeMethod(merged, report, { assembly, rawClass, file, method }) {
+  const key = [file, rawClass, method.attrs.name, method.attrs.signature].join('\u0000');
+  const complexity = Number(method.attrs.complexity);
+  if (!Number.isFinite(complexity)) {
+    throw new Error(`Coverage report ${report.path}: method ${method.attrs.name} has no complexity`);
+  }
+  let entry = merged.get(key);
+  if (!entry) {
+    entry = {
+      assembly,
+      file,
+      rawClass,
+      rawMethod: method.attrs.name ?? '',
+      signature: method.attrs.signature ?? '',
+      complexity,
+      lines: new Map(),
+    };
+    merged.set(key, entry);
+  }
+  entry.complexity = Math.max(entry.complexity, complexity);
+  return entry;
+}
+
+/**
+ * Adds a <method>'s line hits to its merged entry; throws on a <line> without an integer
+ * number or a numeric hit count.
+ * @param {RawMethod} entry
+ * @param {XmlElement} method
+ * @param {Report} report
+ */
+function addLineHits(entry, method, report) {
+  for (const line of childrenAlong(method, 'lines', 'line')) {
+    const lineNumber = Number(line.attrs.number);
+    const hits = Number(line.attrs.hits);
+    if (!Number.isInteger(lineNumber) || !Number.isFinite(hits)) {
+      throw new Error(`Coverage report ${report.path}: bad <line> in ${method.attrs.name}`);
+    }
+    entry.lines.set(lineNumber, (entry.lines.get(lineNumber) ?? 0) + hits);
+  }
+}
+
+/**
+ * The elements reached from `element` by following child names in order, in document order:
+ * `childrenAlong(root, 'packages', 'package')` is every <package> of every <packages>.
+ * @param {XmlElement} element
+ * @param {...string} names
+ * @returns {XmlElement[]}
+ */
+function childrenAlong(element, ...names) {
+  return names.reduce((level, name) => level.flatMap((e) => childrenNamed(e, name)), [element]);
 }
 
 /**
