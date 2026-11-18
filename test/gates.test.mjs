@@ -82,7 +82,7 @@ function changeCalcLine(repo, n) {
 const only = (/** @type {string} */ checks) => ['--mode', 'manual', '--only', checks];
 
 describe('result contract', () => {
-  test('every result carries scope, state, config hash, duration, tool version and report path', async () => {
+  test('every result carries scope, state, config hash, duration, tool version, notes and report path', async () => {
     const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
     changeCalcLine(repo, 5);
     const { code, output, result, ran } = await repo.gate(only('gitleaks'));
@@ -100,6 +100,7 @@ describe('result contract', () => {
       durationMs: anyOf(Number),
       toolVersion: 'gitleaks 8.30.1',
       findings: [],
+      notes: [],
       skipReason: null,
       reportPath: matching(/^\.metrics\/quality-gates\/.+-manual\/gitleaks\/gitleaks\.json$/),
     });
