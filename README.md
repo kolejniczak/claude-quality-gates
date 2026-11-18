@@ -251,10 +251,15 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
 `cs delta --output-format json --include-metadata <merge-base>` (`--staged` at commit), target
 10.0 for every changed .NET or TypeScript source file.
 
-- Changed files that delta does not list are scored with `cs review`.
+- Changed files that delta does not list, or lists without a `new-score`, are scored with
+  `cs review`.
+- A null score (an explicit `new-score: null`, or `cs review` printing `"score": null`) means cs
+  returned no score, cause unknown. `cs review` output that is not `{ score, review }`, with a
+  number or null score, cannot be read.
 - Every changed file is scored before the status is decided. It is `ERROR` when any file has no
-  score or its `cs review` fails, naming every such file; then `FAIL` when any file is below
-  target; then `PASS`. On `ERROR` the below-target findings are kept in the result.
+  score, its `cs review` fails or its output cannot be read, naming every such file; then `FAIL`
+  when any file is below target; then `PASS`. On `ERROR` the below-target findings are kept in the
+  result.
 - It is SKIP with a one-line notice when:
   - `cs` is missing;
   - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset;

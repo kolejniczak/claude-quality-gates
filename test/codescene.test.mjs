@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
 
-/** A fake `cs review` per file: its score, or a stderr/exit pair for a review that fails. @typedef {Record<string, number | null | { stderr: string, exit: number }>} ReviewFake */
+/**
+ * A fake `cs review` per file: its score, a stderr/exit pair for a review that fails, or `{ raw }`:
+ * exactly what `cs review` prints for it.
+ * @typedef {Record<string, number | null | { stderr: string, exit: number } | { raw: unknown }>} ReviewFake
+ */
 
 /**
  * A fake `cs`. `auth` is what `cs auth status --output-format json` prints; `delta` is the JSON
- * `cs delta` prints (or a stderr/exit pair); `review` maps a file to its `cs review` score, or to a
- * stderr/exit pair for a review that fails.
+ * `cs delta` prints (or a stderr/exit pair); `review` maps a file to its `cs review` score.
  * @param {{ version?: string, auth?: object | null, delta?: unknown, review?: ReviewFake }} o
  */
 const cs = (o = {}) => `const out = (v) => console.log(typeof v === 'string' ? v : JSON.stringify(v));
@@ -22,7 +25,7 @@ if (args[0] === 'review') {
   const scores = ${JSON.stringify(o.review ?? {})};
   const s = args.at(-1) in scores ? scores[args.at(-1)] : 10;
   if (s && s.stderr) { console.error(s.stderr); process.exit(s.exit); }
-  out({ score: s, review: [] }); process.exit(0);
+  out(s !== null && typeof s === 'object' ? s.raw : { score: s, review: [] }); process.exit(0);
 }
 process.exit(9);`;
 
@@ -146,6 +149,40 @@ describe('codescene', () => {
   test('a licence failure during cs review is still a whole-check SKIP', async () => {
     const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': 8.5, 'app/src/Demo.Core/Money.cs': { stderr: 'License check failed: [403] Trial expired.', exit: 1 } }) });
     expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'SKIP', skipReason: matching(/^cs has no valid licence \(License check failed: \[403\]/) });
+  });
+
+  test('a delta result without new-score is scored with cs review', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'old-score': 9.8, findings: [] }] };
+    const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Money.cs': 8.5 }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 8.5 < 10' }] });
+    expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+  });
+
+  test('an explicit new-score null in delta is unscored, not sent to cs review', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': null, findings: [] }] };
+    const repo = csRepo({ cs: result(delta) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: 'cs gave no Code Health score for app/src/Demo.Core/Money.cs' });
+    expect(repo.calls('cs')).not.toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+  });
+
+  test('cs review output {"score":null,"review":[]} is unscored, not malformed', async () => {
+    const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [] }, { 'app/src/Demo.Core/Money.cs': { raw: { score: null, review: [] } } }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: 'cs gave no Code Health score for app/src/Demo.Core/Money.cs' });
+  });
+
+  test.each([
+    ['without a score key', { review: [] }],
+    ['that is not an object', [{ score: 9 }]],
+    ['with a string score', { score: '9.5', review: [] }],
+    ['without a review list', { score: 9.5 }],
+  ])('cs review output %s is ERROR naming the file, and other files are still scored', async (_, raw) => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': 9.1 }] };
+    const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Calc.cs': { raw } }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: matching(/^cs review app\/src\/Demo\.Core\/Calc\.cs output cannot be read/),
+      findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 9.1 < 10' }],
+    });
   });
 
   test('passes when every changed file is at 10.0', async () => {

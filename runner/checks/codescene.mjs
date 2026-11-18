@@ -10,7 +10,10 @@
 //   CS_ACCESS_TOKEN also counts as a login.
 // - `cs delta --output-format json --include-metadata [<base> | --staged]` lists files with
 //   findings or a score change: `{ metadata, results: [{ name, old-score?, new-score?, findings }] }`.
-//   Other changed files are scored with `cs review --output-format json <file>`.
+//   Other changed files, and a listed file without a `new-score` key, are scored with
+//   `cs review --output-format json <file>`, which prints `{ score, review }`. An explicit null
+//   score, from either, means cs returned no score; output of any other shape cannot be read.
+//   Both are ERROR naming the file, and every other file is still scored.
 
 import { ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
@@ -76,7 +79,7 @@ export const codescene = {
       return { status: 'ERROR', toolVersion, error: `cs delta output cannot be read (${errorMessage(e)}): ${tail(delta.stdout)}` };
     }
 
-    /** @type {Record<string, number | null>} */
+    /** @type {Record<string, number>} */
     const scores = {};
     /** @type {import('../run.mjs').Finding[]} */
     const findings = [];
@@ -88,14 +91,15 @@ export const codescene = {
     const listed = new Map(results.map((r) => [r.name.replaceAll('\\', '/'), r]));
     for (const file of files) {
       const r = listed.get(file);
-      /** @type {unknown} */
+      /** @type {number | null | undefined} */
       let score;
       /** @type {number | null | undefined} */
       let old;
       /** @type {string[]} */
       let categories = [];
-      if (r) {
-        score = r['new-score'] ?? null;
+      // A result without a `new-score` key is scored as if delta had not listed the file.
+      if (r && Object.hasOwn(r, 'new-score')) {
+        score = r['new-score'];
         old = r['old-score'];
         categories = (r.findings ?? []).flatMap((f) => (f.category ? [f.category] : []));
       } else {
@@ -108,8 +112,8 @@ export const codescene = {
         }
         try {
           score = reviewScore(review.stdout);
-        } catch {
-          errors.push(`cs review ${file} output cannot be read: ${tail(review.stdout)}`);
+        } catch (e) {
+          errors.push(`cs review ${file} output cannot be read (${errorMessage(e)}): ${tail(review.stdout)}`);
           continue;
         }
       }
@@ -165,14 +169,16 @@ function readDelta(text) {
 }
 
 /**
- * The score in `cs review` output (`{ score, review }`, as cs 1.0.58 prints it), unchecked: no
- * number means no score.
+ * The score in `cs review` output (`{ score, review }`, as cs 1.0.58 prints it), checked. A null
+ * score means cs returned no score, cause unknown: cs 1.0.58 prints `{"score":null,"review":[]}`
+ * alike for a file of constants, an empty file and a file that does not parse.
  * @param {string} text
- * @returns {unknown}
+ * @returns {number | null}
  */
 function reviewScore(text) {
   const raw = parseJson(text);
-  return isObject(raw) ? (raw.score ?? null) : null;
+  if (!isObject(raw) || !nullable(isNumber)(raw.score) || !Array.isArray(raw.review)) throw new Error('not { score, review }');
+  return /** @type {number | null} */ (raw.score);
 }
 
 /**
