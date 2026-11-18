@@ -68,6 +68,15 @@ console.log('Checking formatting...'); console.log('All matched files use Pretti
   });
 });
 
+test('when every package skips, the check is SKIP with each package\'s reason, never PASS', async () => {
+  const repo = twoPackages({});
+  const { result } = await repo.gate(only('prettier'));
+  expect(result('prettier')).toMatchObject({
+    status: 'SKIP',
+    skipReason: 'web does not use Prettier (no prettier in its package.json or config); api does not use Prettier (no prettier in its package.json or config)',
+  });
+});
+
 describe('the lock file a package uses', () => {
   /** @param {(repo: ReturnType<typeof gateRepo>) => void} arrange */
   async function tscWith(arrange) {

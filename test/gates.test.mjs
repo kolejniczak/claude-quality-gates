@@ -375,6 +375,16 @@ ignore = true
     ]);
   });
 
+  test('an IgnoredVulns entry that is not a table fails rather than going unaudited', async () => {
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    repo.write('osv-scanner.toml', 'IgnoredVulns = ["GHSA-aaaa"]\n');
+    const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
+    expect(result('osv-scanner')).toMatchObject({
+      status: 'FAIL',
+      findings: [expect.objectContaining({ message: 'IgnoredVulns: an entry is not a table (write each one as [[IgnoredVulns]])' })],
+    });
+  });
+
   test('a package-wide ignore fails: an exception names one advisory', async () => {
     const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
     repo.write(

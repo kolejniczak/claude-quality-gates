@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TomlDateTime, parseToml } from '../toml.mjs';
 import { tail, errorMessage } from '../exec.mjs';
-import { isObject, parseJson } from '../json.mjs';
+import { isObject, optionalString, parseJson } from '../json.mjs';
 
 const VULNS_FOUND = 1;
 const NO_PACKAGES = 128;
@@ -86,8 +86,6 @@ export const osvScanner = {
  * @typedef {{ results: OsvResult[] }} OsvReport
  */
 
-/** @param {unknown} v */
-const optionalString = (v) => v === undefined || typeof v === 'string';
 /** @param {unknown} v */
 const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
 /** An optional list whose every item passes the test. @param {unknown} v @param {(item: unknown) => boolean} test */
@@ -198,11 +196,20 @@ export function auditExceptions(text, file, today) {
     });
   };
 
-  for (const entry of asArray(data.IgnoredVulns)) {
+  /** The tables of an array-of-tables key; anything else in it is a problem, not skipped. @param {string} key */
+  const tables = (key) => {
+    const value = data[key];
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || !value.every(isObject)) {
+      problems.push({ file, message: `${key}: an entry is not a table (write each one as [[${key}]])` });
+    }
+    return Array.isArray(value) ? value.filter(isObject) : [];
+  };
+  for (const entry of tables('IgnoredVulns')) {
     const note = (commentsOf.get(entry) ?? []).map((c) => /^package:\s*(.+)$/i.exec(c)?.[1]?.trim()).find(Boolean);
     check('IgnoredVulns', entry, typeof entry.id === 'string' ? entry.id : '', note ?? '');
   }
-  for (const entry of asArray(data.PackageOverrides)) {
+  for (const entry of tables('PackageOverrides')) {
     const ignores = entry.ignore === true || (isObject(entry.vulnerability) && entry.vulnerability.ignore === true);
     if (!ignores) continue;
     const name = typeof entry.name === 'string' ? entry.name : '(no name)';
@@ -212,5 +219,3 @@ export function auditExceptions(text, file, today) {
   return { problems, exceptions };
 }
 
-/** The tables of a TOML array of tables. @param {unknown} v @returns {Record<string, unknown>[]} */
-const asArray = (v) => (Array.isArray(v) ? v.filter(isObject) : []);

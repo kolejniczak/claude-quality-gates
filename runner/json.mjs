@@ -26,3 +26,10 @@ export const hasArrays = (value, keys) => isObject(value) && keys.every((k) => A
 
 /** @param {unknown} value @returns {string | undefined} */
 export const asString = (value) => (typeof value === 'string' ? value : undefined);
+
+/**
+ * Absent, or a string: an optional string field that is present must be one.
+ * @param {unknown} value
+ * @returns {value is string | undefined}
+ */
+export const optionalString = (value) => value === undefined || typeof value === 'string';

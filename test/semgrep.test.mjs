@@ -63,6 +63,18 @@ describe('semgrep', () => {
     expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report cannot be read: a result without check_id, path or start\.line/) });
   });
 
+  test('a result whose end line is not a number is ERROR, not a finding silently dropped', async () => {
+    const repo = semgrepRepo({ semgrep: semgrep({ results: [{ ...finding(3), end: { line: 'x' } }] }) });
+    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report cannot be read: a result/) });
+  });
+
+  test('an error entry or a scanned list of the wrong shape is ERROR', async () => {
+    const badError = semgrepRepo({ semgrep: semgrep({ errors: [null] }) });
+    expect((await badError.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report cannot be read: an error without/) });
+    const badScanned = semgrepRepo({ semgrep: semgrep({ scanned: /** @type {any} */ ('web/src/app.ts') }) });
+    expect((await badScanned.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report cannot be read: .*paths\.scanned/) });
+  });
+
   test('a requested file semgrep did not scan is ERROR', async () => {
     const repo = semgrepRepo({ semgrep: semgrep({ scanned: [] }) });
     expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/did not scan web\/src\/app\.ts/) });

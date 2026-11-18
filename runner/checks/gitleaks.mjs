@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
 import { git } from '../git.mjs';
-import { isObject, parseJson } from '../json.mjs';
+import { isObject, optionalString, parseJson } from '../json.mjs';
 
 // Gitleaks exits 1 for a scan error as well as for leaks by default; --exit-code 2 tells them apart.
 const LEAKS = 2;
@@ -96,8 +96,6 @@ function plan(ctx) {
   return scans;
 }
 
-/** @param {unknown} v */
-const optionalString = (v) => v === undefined || typeof v === 'string';
 
 /** @param {unknown} l @returns {l is Leak} */
 const isLeak = (l) =>
