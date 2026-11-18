@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -353,6 +353,9 @@ describe('codescene', () => {
       test('a path through a linked directory', async () => {
         const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Linked/Money.cs'));
         symlinkSync(join(repo.root, 'app/src/Demo.Core'), join(repo.root, 'app/src/Linked'), 'junction');
+        // Kept out of git's view: on Linux it is a directory symlink, which manual scope cannot hash
+        // as an untracked file. The entry check reads the file system, not git.
+        appendFileSync(join(repo.root, '.git/info/exclude'), '/app/src/Linked\n');
         await refused(repo, 'codescene.unscored entry app/src/Linked/Money.cs: not a regular file (app/src/Linked is a symbolic link)');
       });
 
