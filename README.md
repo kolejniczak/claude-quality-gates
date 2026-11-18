@@ -86,7 +86,7 @@ Each check takes `required` (default `true`), `runOn` (`commit`/`push`/`manual`)
 | `ts-crap` | change-scoped | push, manual | `limit` 10 |
 | `jscpd` | change-scoped | push, manual | `paths` (the gated paths), `format`, `ignore` (`**/bin/**,**/obj/**,**/node_modules/**,**/dist/**,**/coverage/**`), `minTokens` |
 | `gitleaks` | change-scoped | commit, push, manual | — |
-| `codescene` | change-scoped | commit, push, manual | `target` 10 |
+| `codescene` | change-scoped | commit, push, manual | `target` 10, `unscored` (none) |
 | `semgrep` | change-scoped | push, manual | `configs` (`p/typescript`, `p/react`, `p/javascript`) |
 | `osv-scanner` | whole-area | push, manual | `config` (`osv-scanner.toml`), `paths` (`.`) |
 | `stryker-net` | change-scoped | push, manual | — (thresholds are fixed at 100) |
@@ -257,9 +257,24 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   returned no score, cause unknown. `cs review` output that is not `{ score, review }`, with a
   number or null score, cannot be read.
 - Every changed file is scored before the status is decided. It is `ERROR` when any file has no
-  score, its `cs review` fails or its output cannot be read, naming every such file; then `FAIL`
-  when any file is below target; then `PASS`. On `ERROR` the below-target findings are kept in the
-  result.
+  score and is not waived, its `cs review` fails or its output cannot be read, naming every such
+  file; then `FAIL` when any file is below target; then `PASS`. On `ERROR` the below-target
+  findings are kept in the result.
+- `codescene.unscored` waives a file cs returns no score for, but only for content a person has
+  reviewed: each entry is `{ path, blob, reason }`. `path` is a literal repo-relative path, as
+  for stack paths; `blob` is the git blob id of the reviewed content, 40 lowercase hex characters
+  (`git hash-object <path>`; a SHA-256 repo sees every waiver as changed, which fails closed);
+  `reason` says why, and must not be blank. It means this content was reviewed and may be
+  unscored, not that the file has nothing to measure; cs gives the same null for a file that does
+  not parse.
+  - A listed file whose blob matches gets a note and is listed in `details.unscored`: neither a
+    finding nor a score.
+  - A listed file whose blob differs is `ERROR`, naming both ids in full, so the entry can be
+    updated after review. An unlisted file stays `ERROR`.
+  - The blob id is git's hashing of the working-tree file in every mode, which is the checked
+    content because commit mode refuses unstaged changes on gated paths and push mode refuses
+    uncommitted ones. git normalizes line endings as the repo's attributes say, so CRLF and LF
+    checkouts of the same content agree.
 - A `cs review` that cannot run at all (a timeout, or `cs` failing to start) is `ERROR` naming
   the file. No further file is sent to `cs review`, since each would most likely wait out the same
   timeout; those files are named as not scored. Files scored by delta are still read.

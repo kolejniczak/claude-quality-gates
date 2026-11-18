@@ -130,6 +130,38 @@ describe('loadConfig', () => {
     expect(config.stacks.python?.paths).toEqual(python);
   });
 
+  describe('codescene.unscored', () => {
+    const blob = 'a'.repeat(40);
+    /** @param {unknown} entry */
+    const withWaiver = (entry) => repoWith({ ...minimal, checks: { codescene: { unscored: [entry] } } });
+
+    test('defaults to no waivers, and accepts a literal path, a 40-hex blob and a reason', () => {
+      expect(loadConfig(repoWith(minimal)).config.checks.codescene.unscored).toEqual([]);
+      const entry = { path: 'tools/run.mjs', blob, reason: 'top-level CLI script, reviewed' };
+      expect(loadConfig(withWaiver(entry)).config.checks.codescene.unscored).toEqual([entry]);
+    });
+
+    test.each([
+      ['a short blob', { blob: 'a'.repeat(39) }, '/checks/codescene/unscored/0/blob'],
+      ['an uppercase blob', { blob: 'A'.repeat(40) }, '/checks/codescene/unscored/0/blob'],
+      ['a SHA-256 blob', { blob: 'a'.repeat(64) }, '/checks/codescene/unscored/0/blob'],
+      ['an empty reason', { reason: '' }, '/checks/codescene/unscored/0/reason'],
+      ['a whitespace-only reason', { reason: ' \t\n' }, '/checks/codescene/unscored/0/reason'],
+      ['a glob path', { path: 'tools/*.mjs' }, '/checks/codescene/unscored/0/path'],
+      ['a dotted path', { path: './tools/run.mjs' }, '/checks/codescene/unscored/0/path'],
+      ['a backslash path', { path: 'tools\\run.mjs' }, '/checks/codescene/unscored/0/path'],
+    ])('refuses %s', (_, change, pointer) => {
+      const entry = { path: 'tools/run.mjs', blob, reason: 'reviewed', ...change };
+      expect(() => loadConfig(withWaiver(entry))).toThrow(`${pointer}: `);
+    });
+
+    test.each(['path', 'blob', 'reason'])('refuses an entry without %s', (key) => {
+      const entry = /** @type {Record<string, string>} */ ({ path: 'tools/run.mjs', blob, reason: 'reviewed' });
+      delete entry[key];
+      expect(() => loadConfig(withWaiver(entry))).toThrow(`/checks/codescene/unscored/0: missing required property "${key}"`);
+    });
+  });
+
   // outputDir is one folder, matched literally (StrykerJS leaves exactly it out of a repo sandbox):
   // a second spelling such as "out/" or "./out" is refused, as for stack paths.
   test.each(['out/', './out', '.', 'out/*', 'a//b', '../out', '/out', 'a\\b'])('rejects %j as outputDir, saying why', (dir) => {

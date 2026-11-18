@@ -13,11 +13,13 @@
 //   Other changed files, and a listed file without a `new-score` key, are scored with
 //   `cs review --output-format json <file>`, which prints `{ score, review }`. An explicit null
 //   score, from either, means cs returned no score; output of any other shape cannot be read.
-//   Both are ERROR naming the file, and every other file is still scored. A `cs review` that
+//   Both are ERROR naming the file, and every other file is still scored. A file with no score is
+//   waived instead when `codescene.unscored` lists it for its current git blob id: a note, not an error. A `cs review` that
 //   cannot run at all (a timeout, or cs failing to start) is ERROR too, and stops further reviews.
 
 import { TimeoutError, ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
+import { git } from '../git.mjs';
 import { hasArrays, isNumber, isObject, listOf, nullable, optional, optionalString, parseJson } from '../json.mjs';
 
 const NOT_CHECKED = 'Code Health not checked';
@@ -85,7 +87,7 @@ export const codescene = {
     /** @type {import('../run.mjs').Finding[]} */
     const findings = [];
     /** @type {string[]} */
-    const unscored = [];
+    const noScore = [];
     // A file cs review fails on is collected as an error, and the next file is still scored.
     /** @type {string[]} */
     const errors = [];
@@ -137,9 +139,9 @@ export const codescene = {
           continue;
         }
       }
-      // A changed source file without a score was not checked: that is no pass.
+      // A changed source file without a score was not checked: that is no pass, unless waived.
       if (typeof score !== 'number') {
-        unscored.push(file);
+        noScore.push(file);
         continue;
       }
       scores[file] = score;
@@ -150,15 +152,61 @@ export const codescene = {
         });
       }
     }
-    const details = { target, scores };
-    // ERROR if any file is unscored, failed review or was not reviewed, then FAIL if any is below target, then PASS.
-    // The findings stay in the result on ERROR.
+    const waived = waive(ctx, noScore);
+    const details = { target, scores, unscored: waived.files };
+    // ERROR if any file is unscored and not waived, failed review or was not reviewed, then FAIL if
+    // any is below target, then PASS. The findings and notes stay in the result on ERROR.
     if (notReviewed.length) errors.push(`cs review stopped; not scored: ${notReviewed.join(', ')}`);
-    if (unscored.length) errors.push(`cs gave no Code Health score for ${unscored.join(', ')}`);
-    if (errors.length) return { status: 'ERROR', toolVersion, error: errors.join('; '), findings, details };
-    return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, details };
+    errors.push(...waived.errors);
+    if (waived.unlisted.length) errors.push(`cs gave no Code Health score for ${waived.unlisted.join(', ')}`);
+    if (errors.length) return { status: 'ERROR', toolVersion, error: errors.join('; '), findings, notes: waived.notes, details };
+    return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, notes: waived.notes, details };
   },
 };
+
+/**
+ * Sorts the files cs returned no score for by `codescene.unscored`. A listed file whose content
+ * is the reviewed blob is waived, with a note; a listed file whose blob changed is an error naming
+ * both ids, so the entry can be updated after review; an unlisted file stays unscored.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @param {string[]} noScore the changed files cs returned no score for
+ */
+function waive(ctx, noScore) {
+  const entries = new Map(ctx.config.checks.codescene.unscored.map((w) => [w.path, w]));
+  /** @type {string[]} */
+  const files = [];
+  /** @type {string[]} */
+  const notes = [];
+  /** @type {string[]} */
+  const errors = [];
+  /** @type {string[]} */
+  const unlisted = [];
+  for (const file of noScore) {
+    const entry = entries.get(file);
+    if (!entry) {
+      unlisted.push(file);
+      continue;
+    }
+    const noScoreFor = `CodeScene returned no score for ${file}`;
+    // git's own hashing of the working-tree file, in every mode. The working-tree file is the
+    // content checked in every mode only because the runner refuses the rest: commit mode refuses
+    // unstaged changes on gated paths, push mode refuses uncommitted ones. git's hashing also
+    // normalizes line endings as the repo's attributes say, so CRLF and LF checkouts agree.
+    const hashed = git(ctx.repoRoot, ['hash-object', '--', file], { allowFail: true });
+    if (!hashed.ok) {
+      errors.push(`${noScoreFor}; its blob id cannot be computed: ${tail(hashed.stderr)}`);
+      continue;
+    }
+    const blob = hashed.stdout.trim();
+    if (blob === entry.blob) {
+      files.push(file);
+      notes.push(`${noScoreFor}; waived by codescene.unscored (${entry.reason})`);
+    } else {
+      errors.push(`${noScoreFor}; listed in codescene.unscored for blob ${entry.blob}, now ${blob}; review the file and update the entry`);
+    }
+  }
+  return { files, notes, errors, unlisted };
+}
 
 /**
  * A file in `cs delta` output: the part the check reads.

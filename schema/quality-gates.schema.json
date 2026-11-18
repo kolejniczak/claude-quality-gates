@@ -351,6 +351,34 @@
               "description": "Lowest Code Health a changed file may have. Default 10.0.",
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "unscored": {
+              "description": "Changed source files CodeScene may return no score for, each for the content a person reviewed. A listed file whose content changed, or an unlisted one, is ERROR when cs returns no score.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "blob",
+                  "reason"
+                ],
+                "properties": {
+                  "path": {
+                    "$ref": "#/$defs/literalPath"
+                  },
+                  "blob": {
+                    "description": "the git blob id (git hash-object) of the reviewed content: exactly 40 lowercase hex characters (SHA-1)",
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                  },
+                  "reason": {
+                    "description": "why the file may be unscored: must contain non-whitespace text",
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                }
+              }
             }
           }
         },
@@ -414,14 +442,17 @@
         "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\.\\.)[^\\\\]+$"
       }
     },
+    "literalPath": {
+      "description": "a literal repo-relative path: . for the root, else folder or file names joined by single / (no wildcards * or ?, no trailing /, no . or .. segment, no backslash, not absolute)",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:\\.|(?![A-Za-z]:)(?!\\.\\.?(?:/|$))[^/\\\\*?]+(?:/(?!\\.\\.?(?:/|$))[^/\\\\*?]+)*)$"
+    },
     "literalPaths": {
       "type": "array",
       "minItems": 1,
       "items": {
-        "description": "a literal repo-relative path: . for the root, else folder or file names joined by single / (no wildcards * or ?, no trailing /, no . or .. segment, no backslash, not absolute)",
-        "type": "string",
-        "minLength": 1,
-        "pattern": "^(?:\\.|(?![A-Za-z]:)(?!\\.\\.?(?:/|$))[^/\\\\*?]+(?:/(?!\\.\\.?(?:/|$))[^/\\\\*?]+)*)$"
+        "$ref": "#/$defs/literalPath"
       }
     },
     "required": {
