@@ -62,7 +62,12 @@ Validated against [`schema/quality-gates.schema.json`](schema/quality-gates.sche
 }
 ```
 
-- Each `typescript` path is a package folder with `package.json` and an npm lock file.
+- Stack paths, `jscpd` paths and `osv-scanner` paths are literal repo-relative paths, not globs:
+  `.` for the repo root, otherwise names joined by single `/`, with no `*` or `?`, no trailing
+  `/`, and no `.` or `..` segment. A path covers itself and everything under it. `packages/*` is
+  refused: list each package instead.
+- Each `typescript` path is a package folder with `package.json` and an npm lock file; each
+  `dotnet` path is a folder; a `python` path may be a file or a folder.
 - `criticalPaths` are repo-relative globs where mutation testing applies: `**` spans folders, `*`
   stays inside one, and a plain path covers everything under it. The default is `**`.
 

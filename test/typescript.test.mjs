@@ -176,6 +176,17 @@ describe('eslint', () => {
     });
   });
 
+  test('in a package at the repo root, reads the config from a tracked source file when only a test changed', async () => {
+    const repo = gateRepo({ tools: { eslint: eslintTool([lintResult([])], 0) }, config: { stacks: { typescript: { paths: ['.'] } } } });
+    tsPackage(repo, '.', LOCKED);
+    repo.commitAll('root package');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('src/app.test.ts', 'export const checked = true;\n');
+    repo.commitAll('change a test');
+    expect((await repo.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'PASS', details: { package: '.' } });
+    expect(repo.calls('eslint')).toContainEqual(['--print-config', 'src/app.ts']);
+  });
+
   test('passes when every linted file is clean', async () => {
     const repo = tsRepo({ eslint: eslintTool([lintResult([])], 0) });
     const { result } = await repo.gate(only('eslint'));

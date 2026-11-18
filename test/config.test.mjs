@@ -102,6 +102,42 @@ describe('loadConfig', () => {
     expect(() => loadConfig(repoWith({ stacks: { python: { paths: ['../other'] } } }))).toThrow(/\/stacks\/python\/paths\/0/);
   });
 
+  // A stack path is matched literally (exact or a descendant): a glob or a second spelling of the
+  // same folder would make the checks disagree on which files are in the stack.
+  test.each(['packages/*', 'src/?', 'frontend/', './frontend', 'a/./b', 'a/.', 'a//b', '..', 'a/../b', '/abs', 'C:/x', 'a\\b', '.a/..'])(
+    'rejects %j as a stack, jscpd or osv-scanner path, saying why',
+    (path) => {
+      for (const [config, pointer] of /** @type {const} */ ([
+        [{ stacks: { typescript: { paths: [path] } } }, '/stacks/typescript/paths/0'],
+        [{ stacks: { dotnet: { paths: [path], solution: 'App.slnx' } } }, '/stacks/dotnet/paths/0'],
+        [{ stacks: { python: { paths: [path] } } }, '/stacks/python/paths/0'],
+        [{ ...minimal, checks: { jscpd: { paths: [path] } } }, '/checks/jscpd/paths/0'],
+        [{ ...minimal, checks: { 'osv-scanner': { paths: [path] } } }, '/checks/osv-scanner/paths/0'],
+      ])) {
+        expect(() => loadConfig(repoWith(config)), pointer).toThrow(`${pointer}: "${path}" is not allowed: a literal repo-relative path`);
+      }
+    },
+  );
+
+  test('accepts the repo root, short and dotted names, nested folders and files as literal paths', () => {
+    const python = ['x', 'ab', 'main.py', '.github/workflows', 'tools/a.b/c'];
+    const { config } = loadConfig(
+      repoWith({
+        stacks: { typescript: { paths: ['.'] }, dotnet: { paths: ['backend/src'], solution: 'App.slnx' }, python: { paths: python } },
+        checks: { jscpd: { paths: ['backend/src', 'main.py'] }, 'osv-scanner': { paths: ['frontend/package-lock.json'] } },
+      }),
+    );
+    expect(config.stacks.python?.paths).toEqual(python);
+  });
+
+  test('criticalPaths take repo-relative globs', () => {
+    const { config } = loadConfig(repoWith({ ...minimal, criticalPaths: ['connector/src/**', 'connector/*.cs', 'src/a?.ts'] }));
+    expect(config.criticalPaths).toEqual(['connector/src/**', 'connector/*.cs', 'src/a?.ts']);
+    expect(() => loadConfig(repoWith({ ...minimal, criticalPaths: ['../**'] }))).toThrow(
+      '/criticalPaths/0: "../**" is not allowed: a repo-relative glob',
+    );
+  });
+
   test('rejects an unknown runOn value', () => {
     expect(() => loadConfig(repoWith({ ...minimal, checks: { gitleaks: { runOn: ['nightly'] } } }))).toThrow(
       /\/checks\/gitleaks\/runOn\/0: must be one of commit, push, manual/,

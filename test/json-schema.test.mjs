@@ -18,6 +18,20 @@ describe('validate', () => {
     ]);
   });
 
+  test('a failed pattern gives the string schema description, or the pattern when it has none', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        described: { type: 'string', pattern: '^[a-z]+$', description: 'lower-case letters only' },
+        bare: { type: 'string', pattern: '^[a-z]+$' },
+      },
+    };
+    expect(validate({ described: 'A1', bare: 'B2' }, schema)).toEqual([
+      '/described: "A1" is not allowed: lower-case letters only',
+      '/bare: "B2" is not allowed (pattern ^[a-z]+$)',
+    ]);
+  });
+
   test('a schema that is not an object (or true) throws', () => {
     // false used to accept every value, and null failed with a TypeError.
     expect(() => validate(1, false)).toThrow('Schema at (root) must be an object or true');

@@ -1,5 +1,5 @@
 import { fileKind } from '../file-kinds.mjs';
-import { globMatch } from '../glob.mjs';
+import { globMatch, underPath } from '../glob.mjs';
 
 /**
  * @typedef {{ kind: 'scope' } | { kind: 'all' } | { kind: 'path', path: string }} MutateTarget
@@ -22,7 +22,7 @@ import { globMatch } from '../glob.mjs';
  * @returns {{ files: string[], widened: string | null }}
  */
 export function planMutation({ stack, stackPaths, criticalPaths, tracked, changed, target }) {
-  const inStack = (/** @type {string} */ f) => stackPaths.some((p) => p === '.' || globMatch(p, f));
+  const inStack = (/** @type {string} */ f) => stackPaths.some((p) => underPath(p, f));
   const critical = (/** @type {string} */ f) => criticalPaths.some((g) => globMatch(g, f));
   const source = (/** @type {string} */ f) => inStack(f) && fileKind(stack, f) === 'source';
   const allCritical = () => tracked.filter((f) => source(f) && critical(f)).sort();

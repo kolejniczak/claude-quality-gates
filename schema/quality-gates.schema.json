@@ -35,7 +35,7 @@
           ],
           "properties": {
             "paths": {
-              "$ref": "#/$defs/paths"
+              "$ref": "#/$defs/literalPaths"
             },
             "solution": {
               "description": "Repo-relative .sln/.slnx the tests run against.",
@@ -53,7 +53,7 @@
           }
         },
         "python": {
-          "description": "Python folders: no recipe; every run lists them as not gated.",
+          "description": "Python files and folders: no recipe; every run lists them as not gated.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -61,7 +61,7 @@
           ],
           "properties": {
             "paths": {
-              "$ref": "#/$defs/paths"
+              "$ref": "#/$defs/literalPaths"
             }
           }
         },
@@ -74,7 +74,7 @@
           ],
           "properties": {
             "paths": {
-              "$ref": "#/$defs/paths"
+              "$ref": "#/$defs/literalPaths"
             }
           }
         }
@@ -82,7 +82,7 @@
     },
     "criticalPaths": {
       "description": "Repo-relative globs where mutation testing applies (** spans folders, * stays inside one). Default: everything.",
-      "$ref": "#/$defs/paths"
+      "$ref": "#/$defs/globs"
     },
     "checks": {
       "type": "object",
@@ -137,7 +137,7 @@
               "$ref": "#/$defs/timeoutSeconds"
             },
             "paths": {
-              "$ref": "#/$defs/paths"
+              "$ref": "#/$defs/literalPaths"
             },
             "format": {
               "type": "string",
@@ -190,7 +190,7 @@
               "minLength": 1
             },
             "paths": {
-              "$ref": "#/$defs/paths"
+              "$ref": "#/$defs/literalPaths"
             }
           }
         },
@@ -403,13 +403,24 @@
     }
   },
   "$defs": {
-    "paths": {
+    "globs": {
       "type": "array",
       "minItems": 1,
       "items": {
+        "description": "a repo-relative glob: not absolute, no drive letter, no .., no backslash",
         "type": "string",
         "minLength": 1,
         "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\.\\.)[^\\\\]+$"
+      }
+    },
+    "literalPaths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "a literal repo-relative path: . for the root, else folder or file names joined by single / (no wildcards * or ?, no trailing /, no . or .. segment, no backslash, not absolute)",
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?:\\.|(?![A-Za-z]:)(?!\\.\\.?(?:/|$))[^/\\\\*?]+(?:/(?!\\.\\.?(?:/|$))[^/\\\\*?]+)*)$"
       }
     },
     "required": {

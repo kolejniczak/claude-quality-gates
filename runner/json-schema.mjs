@@ -58,7 +58,9 @@ function check(value, schema, root, at, problems) {
     const pattern = keyword.string('pattern');
     if (minLength !== undefined && value.length < minLength) problem(`must not be empty`);
     if (pattern !== undefined && !new RegExp(pattern, 'u').test(value)) {
-      problem(`"${value}" is not allowed (pattern ${pattern})`);
+      // The schema's description says what the pattern means; the regex is the fallback.
+      const description = keyword.string('description');
+      problem(description ? `"${value}" is not allowed: ${description}` : `"${value}" is not allowed (pattern ${pattern})`);
     }
   }
   if (typeof value === 'number') {

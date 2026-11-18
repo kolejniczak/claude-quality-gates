@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { ToolMissingError, findOnPath, parseVersion, tail } from '../exec.mjs';
+import { underPath } from '../glob.mjs';
 
 /**
  * Changed files under the .NET stack's paths; with `includeDeleted`, also the files the scope removes.
@@ -9,7 +10,7 @@ import { ToolMissingError, findOnPath, parseVersion, tail } from '../exec.mjs';
 export function dotnetChanges(ctx, options = {}) {
   const paths = ctx.config.stacks.dotnet?.paths ?? [];
   const files = [...Object.keys(ctx.scope.changes), ...(options.includeDeleted ? ctx.scope.deleted : [])];
-  return files.filter((f) => paths.some((p) => p === '.' || f === p || f.startsWith(`${p}/`)));
+  return files.filter((f) => paths.some((p) => underPath(p, f)));
 }
 
 /** @type {import('../run.mjs').Check} */
