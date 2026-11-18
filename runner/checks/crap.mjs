@@ -22,6 +22,7 @@ import { errorMessage } from '../exec.mjs';
  *   status: 'PASS' | 'FAIL' | 'ERROR' | 'SKIP', error?: string, skipReason?: string,
  *   findings: CrapFinding[], methods: ScoredMethod[], markers: Marker[]
  * }} CrapEvaluation
+ * @typedef {import('../xml.mjs').XmlElement} XmlElement
  */
 
 /**
@@ -167,13 +168,7 @@ function mergeReports(reports, repoRoot) {
   /** @type {Map<string, RawMethod>} */
   const merged = new Map();
   for (const report of reports) {
-    let root;
-    try {
-      root = parseXml(report.text);
-    } catch (e) {
-      throw new Error(`Coverage report ${report.path} cannot be read: ${errorMessage(e)}`);
-    }
-    if (root.name !== 'coverage') throw new Error(`Coverage report ${report.path} is not Cobertura (root <${root.name}>)`);
+    const root = readReport(report);
     for (const packages of childrenNamed(root, 'packages')) {
       for (const pkg of childrenNamed(packages, 'package')) {
         for (const classes of childrenNamed(pkg, 'classes')) {
@@ -220,6 +215,22 @@ function mergeReports(reports, repoRoot) {
   }
   // A method without sequence points has nothing to score.
   return [...merged.values()].filter((m) => m.lines.size > 0);
+}
+
+/**
+ * The root of a Cobertura report; throws when the report cannot be read or is not Cobertura.
+ * @param {Report} report
+ * @returns {XmlElement}
+ */
+function readReport(report) {
+  let root;
+  try {
+    root = parseXml(report.text);
+  } catch (e) {
+    throw new Error(`Coverage report ${report.path} cannot be read: ${errorMessage(e)}`);
+  }
+  if (root.name !== 'coverage') throw new Error(`Coverage report ${report.path} is not Cobertura (root <${root.name}>)`);
+  return root;
 }
 
 /**
