@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { fileKind } from '../file-kinds.mjs';
 import { asString, isObject, parseJson } from '../json.mjs';
 import { lockedPackage } from '../node-tools.mjs';
+import { upstreamCoverage } from './coverage.mjs';
 import { displayScore, relativeTo } from './crap.mjs';
 import { parserFrom, scoreTsCrap } from './ts-crap.mjs';
 import { tsPackages } from './ts-packages.mjs';
@@ -26,19 +27,9 @@ export const tsCrapCheck = {
     for (const pkg of packages) parsers.push(await loadParser(ctx.repoRoot, pkg.dir));
     const toolVersion = [...new Set(parsers.map((p) => `${PARSER} ${p.version}`))].join(', ');
 
-    const tests = ctx.results.get('vitest');
-    if (!tests) return { status: 'ERROR', toolVersion, error: 'the vitest check did not run in this run, so there is no coverage' };
-    if (tests.status === 'SKIP') return { status: 'SKIP', toolVersion, skipReason: `vitest skipped: ${tests.skipReason}` };
-    if (tests.status !== 'PASS') return { status: 'ERROR', toolVersion, error: `vitest is ${tests.status}; coverage from this run is not trusted` };
-    // The vitest check's details: one per package ({ packages: [...] }) or a single package.
-    const perPackage = tests.details?.packages;
-    const reports = Array.isArray(perPackage) ? /** @type {unknown[]} */ (perPackage) : [tests.details];
-    /** @type {Map<string | undefined, string>} */
-    const coverageOf = new Map();
-    for (const d of reports) {
-      const coverageFile = isObject(d) ? asString(d.coverageFile) : undefined;
-      if (isObject(d) && coverageFile) coverageOf.set(asString(d.package), coverageFile);
-    }
+    const upstream = upstreamCoverage(ctx, 'vitest');
+    if ('outcome' in upstream) return { ...upstream.outcome, toolVersion };
+    const coverageOf = new Map(upstream.coverage.map((c) => [c.package, c.file]));
 
     /** @type {{ file: string, functions: ScoredFunction[], synthetic: TsCrapResult['synthetic'] }[]} */
     const files = [];
@@ -52,8 +43,8 @@ export const tsCrapCheck = {
       if (changed.length === 0) continue;
       const coverageFile = coverageOf.get(pkg.path);
       if (!coverageFile) return { status: 'ERROR', toolVersion, error: `vitest produced no coverage for ${pkg.path}` };
-      const report = parseJson(readFileSync(join(ctx.repoRoot, coverageFile), 'utf8'));
-      if (!isObject(report)) return { status: 'ERROR', toolVersion, error: `${coverageFile} is not Istanbul coverage (no object of files)` };
+      const report = parseJson(readFileSync(coverageFile, 'utf8'));
+      if (!isObject(report)) return { status: 'ERROR', toolVersion, error: `${ctx.rel(coverageFile)} is not Istanbul coverage (no object of files)` };
       // Each file's coverage is checked by scoreTsCrap; here only its path is read.
       /** @type {Record<string, unknown>} */
       const byFile = {};

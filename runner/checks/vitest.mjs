@@ -104,7 +104,12 @@ export const vitest = {
         }
         const coverageFile = join(coverageDir, 'coverage-final.json');
         if (!existsSync(coverageFile)) return { ...base, status: 'ERROR', error: `${pkg.path}: vitest passed but wrote no Istanbul coverage (${ctx.rel(coverageFile)})` };
-        return { ...base, status: 'PASS', details: { package: pkg.path, tests: total, coverageFile: ctx.rel(coverageFile) } };
+        return {
+          ...base,
+          status: 'PASS',
+          details: { package: pkg.path, tests: total, coverageFile: ctx.rel(coverageFile) },
+          coverage: [{ package: pkg.path, file: coverageFile }],
+        };
       },
       (tools) =>
         [...new Set(tools.map((t) => `vitest ${t.version}, @vitest/coverage-istanbul ${t.coverageVersion}`))].join('; '),

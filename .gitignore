@@ -5,3 +5,5 @@ coverage/
 .claude/*
 !.claude/quality-gates.json
 .scratch/
+docs/architecture-review/
+pr.md
