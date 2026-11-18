@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileKind } from '../file-kinds.mjs';
+import { underPath } from '../glob.mjs';
 import { trackedFiles } from '../mutation/common.mjs';
 import { tail, errorMessage } from '../exec.mjs';
 import { hasArrays, isNumber, isObject, isString, nullable, optional, parseJson } from '../json.mjs';
@@ -107,7 +108,7 @@ const SENTINELS = [
  */
 async function recipeProblems(ctx, pkg, command) {
   const own = (/** @type {string} */ f) => fileKind('typescript', f) === 'source';
-  const sample = pkg.changed.find(own) ?? trackedFiles(ctx.repoRoot).find((f) => f.startsWith(`${pkg.path}/`) && own(f));
+  const sample = pkg.changed.find(own) ?? trackedFiles(ctx.repoRoot).find((f) => underPath(pkg.path, f) && own(f));
   if (!sample) return `${pkg.path}: no TypeScript source file to read the ESLint config for`;
   const file = relative(pkg.dir, join(ctx.repoRoot, sample)).replaceAll('\\', '/');
   const run = await ctx.exec(command, ['--print-config', file], { cwd: pkg.dir });
