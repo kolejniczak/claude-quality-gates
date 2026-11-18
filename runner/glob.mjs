@@ -22,3 +22,14 @@ export function globMatch(glob, path) {
   }
   return new RegExp(`^${re}$`).test(path);
 }
+
+/**
+ * Whether a file is a stack path or under it. Stack paths are literal (the schema refuses
+ * wildcards and second spellings), so this is no glob: `.` is the repo root, otherwise an exact
+ * match or a descendant. Stack membership is decided with it, so the checks share one rule.
+ * @param {string} path repo-relative, as `$defs/literalPaths` allows
+ * @param {string} file repo-relative, forward slashes
+ */
+export function underPath(path, file) {
+  return path === '.' || file === path || file.startsWith(`${path}/`);
+}

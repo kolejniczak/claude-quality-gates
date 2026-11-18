@@ -103,7 +103,7 @@ export const jscpd = {
       const n = name.replaceAll('\\', '/');
       if (existsSync(join(ctx.repoRoot, n))) return n;
       const path = policy.paths.find((p) => existsSync(join(ctx.repoRoot, p, n)));
-      return path ? `${path.replace(/\/$/, '')}/${n}` : n;
+      return path ? `${path}/${n}` : n;
     };
     const findings = fresh.map((d) => {
       const first = inRepo(d.firstFile.name);

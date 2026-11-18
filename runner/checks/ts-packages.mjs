@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { underPath } from '../glob.mjs';
 import { resolveNodeTool } from '../node-tools.mjs';
 
 /**
@@ -15,13 +16,11 @@ import { resolveNodeTool } from '../node-tools.mjs';
 export function tsPackages(ctx) {
   const paths = ctx.config.stacks.typescript?.paths ?? [];
   const files = Object.keys(ctx.scope.changes);
-  /** @param {string} p @returns {(f: string) => boolean} */
-  const inside = (p) => (f) => p === '.' || f === p || f.startsWith(`${p}/`);
   return paths.map((p) => ({
     path: p,
     dir: join(ctx.repoRoot, p),
-    changed: files.filter(inside(p)),
-    deleted: ctx.scope.deleted.filter(inside(p)),
+    changed: files.filter((f) => underPath(p, f)),
+    deleted: ctx.scope.deleted.filter((f) => underPath(p, f)),
   }));
 }
 
