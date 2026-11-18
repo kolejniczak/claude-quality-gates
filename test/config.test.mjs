@@ -130,6 +130,17 @@ describe('loadConfig', () => {
     expect(config.stacks.python?.paths).toEqual(python);
   });
 
+  // outputDir is one folder, matched literally (StrykerJS leaves exactly it out of a repo sandbox):
+  // a second spelling such as "out/" or "./out" is refused, as for stack paths.
+  test.each(['out/', './out', '.', 'out/*', 'a//b', '../out', '/out', 'a\\b'])('rejects %j as outputDir, saying why', (dir) => {
+    expect(() => loadConfig(repoWith({ ...minimal, outputDir: dir }))).toThrow(`/outputDir: "${dir}" is not allowed: a literal repo-relative folder`);
+  });
+
+  test('accepts a folder or a nested folder as outputDir', () => {
+    expect(loadConfig(repoWith({ ...minimal, outputDir: 'out' })).config.outputDir).toBe('out');
+    expect(loadConfig(repoWith({ ...minimal, outputDir: '.metrics/qg' })).config.outputDir).toBe('.metrics/qg');
+  });
+
   test('criticalPaths take repo-relative globs', () => {
     const { config } = loadConfig(repoWith({ ...minimal, criticalPaths: ['connector/src/**', 'connector/*.cs', 'src/a?.ts'] }));
     expect(config.criticalPaths).toEqual(['connector/src/**', 'connector/*.cs', 'src/a?.ts']);

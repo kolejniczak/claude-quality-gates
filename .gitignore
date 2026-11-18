@@ -4,3 +4,4 @@ coverage/
 # Claude Code: local settings stay local; the quality-gates config is shared
 .claude/*
 !.claude/quality-gates.json
+.scratch/

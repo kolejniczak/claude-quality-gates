@@ -211,15 +211,35 @@ process.exit(${o.exit ?? 0});`;
 
 describe('stryker-js', () => {
   const LOCKED = { '@stryker-mutator/core': '10.1.1', '@stryker-mutator/vitest-runner': '10.1.1', vitest: '2.1.8' };
-  /** @param {Record<string, string>} tools @param {Record<string, string>} [locked] */
-  function jsRepo(tools, locked = LOCKED) {
-    const repo = gateRepo({ tools, config: { stacks: { typescript: { paths: ['web'] } } } });
-    tsPackage(repo, 'web', locked);
-    repo.commitAll('web');
+  /** @param {Record<string, string>} tools @param {Record<string, string>} [locked] @param {string} [pkg] */
+  function jsRepo(tools, locked = LOCKED, pkg = 'web') {
+    const repo = gateRepo({ tools, config: { stacks: { typescript: { paths: [pkg] } } } });
+    tsPackage(repo, pkg, locked);
+    repo.commitAll(pkg);
     repo.git('checkout', '-q', '-b', 'feature');
-    repo.write('web/src/app.ts', 'export const one = () => 1;\n');
+    repo.write(`${pkg}/src/app.ts`, 'export const one = () => 1;\n');
     repo.commitAll('change');
     return repo;
+  }
+
+  /**
+   * The StrykerJS config the runner writes for a sandbox "repo" run over the package, with the
+   * given other stacks.
+   * @param {{ pkg?: string, python?: string[], dotnet?: string[] }} o
+   */
+  async function repoSandboxConfig(o) {
+    const pkg = o.pkg ?? 'web';
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) }, LOCKED, pkg);
+    repo.write(`${pkg}/node_modules/@stryker-mutator/vitest-runner/package.json`, JSON.stringify({ name: '@stryker-mutator/vitest-runner', version: '10.1.1', main: 'index.js' }));
+    repo.write(`${pkg}/node_modules/@stryker-mutator/vitest-runner/index.js`, 'export const strykerPlugins = [];\n');
+    repo.configure((config) => {
+      config.checks = { 'stryker-js': { sandbox: 'repo' } };
+      if (o.python) config.stacks.python = { paths: o.python };
+      if (o.dotnet) config.stacks.dotnet = { paths: o.dotnet, solution: 'Demo.slnx' };
+    });
+    const { result } = await repo.gate(only('stryker-js'));
+    expect(result('stryker-js')).toMatchObject({ status: 'PASS' });
+    return /** @type {{ ignorePatterns: string[] }} */ (parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8')));
   }
 
   test('writes a Vitest-runner config at 100/100/100 for the changed files and passes when all are killed', async () => {
@@ -234,6 +254,8 @@ describe('stryker-js', () => {
     expect(run).toBe('run');
     const config = parseJson(readFileSync(configFile, 'utf8'));
     expect(config).toMatchObject({ testRunner: 'vitest', mutate: ['src/app.ts'], thresholds: { high: 100, low: 100, break: 100 }, reporters: arrayContaining(['json']) });
+    // The package sandbox copies only the package: nothing to leave out.
+    expect(config).not.toHaveProperty('ignorePatterns');
   });
 
   test('sandbox "repo" runs from the repo root, so tests may import files outside the package', async () => {
@@ -252,8 +274,19 @@ describe('stryker-js', () => {
       mutate: ['web/src/app.ts'],
       vitest: { configFile: 'web/vitest.mutation.config.ts' },
       plugins: [join(repo.root, 'web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js').replaceAll('\\', '/')],
-      ignorePatterns: arrayContaining(['app', 'tools', '.metrics/quality-gates', '**/bin', '**/obj']),
+      // Stryker reads these as .gitignore lines: anchored, so only the folders at the repo root go.
+      ignorePatterns: ['/app', '/tools', '/.metrics/quality-gates', '**/bin', '**/obj'],
     });
+  });
+
+  test('sandbox "repo" keeps a stack at the root, or one holding the package, in the copy', async () => {
+    const written = await repoSandboxConfig({ pkg: 'apps/web', python: ['.', 'tools'], dotnet: ['apps'] });
+    expect(written.ignorePatterns).toEqual(['/tools', '/.metrics/quality-gates', '**/bin', '**/obj']);
+  });
+
+  test('sandbox "repo" excludes a stack path with .gitignore syntax in it as that literal name', async () => {
+    const written = await repoSandboxConfig({ python: ['lib[1]', '!keep', '#notes', 'a{b,c}', '+(x)'] });
+    expect(written.ignorePatterns).toEqual(['/lib\\[1\\]', '/\\!keep', '/\\#notes', '/a\\{b,c\\}', '/\\+\\(x\\)', '/.metrics/quality-gates', '**/bin', '**/obj']);
   });
 
   test('sandbox "repo" with a Vitest runner whose package.json names no usable entry is ERROR saying so', async () => {

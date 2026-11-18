@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { tail, errorMessage } from '../exec.mjs';
+import { underPath } from '../glob.mjs';
 import { asString, isObject, parseJson } from '../json.mjs';
 import { auditFiles, targetLabel, trackedFiles } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
@@ -76,20 +77,22 @@ async function runPackage(ctx, pkg, command, plan) {
   const policy = ctx.config.checks['stryker-js'];
   // sandbox "repo": StrykerJS copies the repository instead of the package, so tests may import
   // files outside it (shared contracts). It runs from the repo root, loads the Vitest runner from
-  // the package and leaves the other stacks out of the copy.
+  // the package and leaves the other stacks out of the copy, except a stack path at or above the
+  // package, which would take the package with it.
   const repoSandbox = policy.sandbox === 'repo';
   const cwd = repoSandbox ? ctx.repoRoot : pkg.dir;
   const fromCwd = (/** @type {string} */ f) => relative(cwd, join(ctx.repoRoot, f)).replaceAll('\\', '/');
   const others = Object.entries(ctx.config.stacks)
     .filter(([name]) => name !== 'typescript')
-    .flatMap(([, stack]) => stack?.paths ?? []);
+    .flatMap(([, stack]) => stack?.paths ?? [])
+    .filter((path) => !underPath(path, pkg.path));
   // The runner writes the config, so the thresholds cannot be weakened by the repo.
   const config = {
     testRunner: 'vitest',
     ...(repoSandbox
       ? {
           plugins: [runnerEntry(ctx.repoRoot, pkg.dir)],
-          ignorePatterns: [...others, ctx.config.outputDir, '**/bin', '**/obj'],
+          ignorePatterns: [...others, ctx.config.outputDir].map(ignoreLine).concat('**/bin', '**/obj'),
         }
       : {}),
     ...(policy.vitestConfig || repoSandbox ? { vitest: { configFile: fromCwd(`${pkg.path}/${policy.vitestConfig ?? 'vitest.config.ts'}`) } } : {}),
@@ -142,6 +145,18 @@ async function runPackage(ctx, pkg, command, plan) {
     audit: auditFiles(ctx, 'typescript', plan.files),
   });
   return { ...base, ...outcome, details: { package: pkg.path, widened: plan.widened, ...outcome.details } };
+}
+
+/**
+ * An ignorePatterns line (.gitignore syntax) for exactly one literal repo-relative path. Unanchored,
+ * a name without a "/" would match at any depth, so it is anchored at the repo root. StrykerJS
+ * matches the lines with minimatch, so every character with a meaning there (classes, braces,
+ * extglobs, negation, comments) is escaped; `*`, `?` and `\` cannot occur in a literal path.
+ * StrykerJS ignores case, so a root folder that differs only in case is left out too.
+ * @param {string} path
+ */
+function ignoreLine(path) {
+  return `/${path.replace(/[[\]{}()!+@#]/g, '\\$&')}`;
 }
 
 /**

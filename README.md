@@ -46,6 +46,7 @@ node runner/cli.mjs mutate --all                           # every critical path
 
 Reports go to `<outputDir>/<timestamp>-<mode>/`, with one folder per check and a `result.json`,
 plus `<outputDir>/last-run.json`. The runner refuses an `outputDir` that git does not ignore.
+`outputDir` is a literal repo-relative folder, like a stack path but never `.`: `out`, not `out/` or `./out`.
 
 ## Config: `.claude/quality-gates.json`
 
