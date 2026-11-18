@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { ConfigError, loadConfig } from '../runner/config.mjs';
+import { isObject, parseJson } from '../runner/json.mjs';
 
 /** @param {unknown} content raw string or object to serialise */
 function repoWith(content) {
@@ -44,16 +45,22 @@ describe('loadConfig', () => {
     // RawConfig and Config restate the schema in JSDoc; this catches a check or setting added to
     // one of them and not the others.
     const { CHECKS } = await import('../runner/run.mjs');
-    const schema = JSON.parse(readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8'));
-    const inSchema = schema.properties.checks.properties;
+    const schema = parseJson(readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8'));
+    const checks = isObject(schema) && isObject(schema.properties) && isObject(schema.properties.checks) ? schema.properties.checks.properties : undefined;
+    if (!isObject(checks)) throw new Error('the schema has no checks');
+    /** The settings the schema lets a repo give one check. @param {string} name */
+    const settable = (name) => {
+      const check = checks[name];
+      return isObject(check) && isObject(check.properties) ? Object.keys(check.properties) : [];
+    };
+    const inSchema = checks;
     const { config } = loadConfig(repoWith(minimal));
     const names = (/** @type {string[]} */ list) => [...list].sort();
     expect(names(Object.keys(inSchema))).toEqual(names(CHECKS.map((c) => c.name)));
     expect(names(Object.keys(config.checks))).toEqual(names(Object.keys(inSchema)));
     for (const [name, policy] of Object.entries(config.checks)) {
       // Every default setting is one the schema lets a repo set (required/optional settings aside).
-      const settable = Object.keys(inSchema[name].properties);
-      expect(Object.keys(policy).filter((k) => !settable.includes(k)), name).toEqual([]);
+      expect(Object.keys(policy).filter((k) => !settable(name).includes(k)), name).toEqual([]);
     }
   });
 

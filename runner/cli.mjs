@@ -73,7 +73,7 @@ export async function main(argv, io = {}) {
     if (mode !== 'commit' && mode !== 'push' && mode !== 'manual') return usage('--mode must be commit, push or manual');
     if (values.base !== undefined && mode !== 'manual') return usage('--base applies to --mode manual only');
     const known = CHECKS.map((c) => c.name);
-    const unknown = (only ?? []).filter((name) => !known.includes(/** @type {any} */ (name)));
+    const unknown = (only ?? []).filter((name) => !known.some((k) => k === name));
     if (only && (only.length === 0 || unknown.length > 0)) {
       // A typo must not become a run of no checks that passes.
       return usage(`unknown check: ${unknown.join(', ') || '(none given)'}; checks are ${known.join(', ')}`);

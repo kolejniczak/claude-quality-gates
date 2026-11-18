@@ -171,7 +171,7 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
  * @param {unknown} value
  * @returns {FileCoverage | string}
  */
-function readCoverage(value) {
+export function readCoverage(value) {
   if (!isObject(value) || !isObject(value.statementMap) || !isObject(value.s) || !isObject(value.fnMap) || !isObject(value.f)) {
     return 'no statementMap, s, fnMap or f';
   }

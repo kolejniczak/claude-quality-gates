@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
+import { containing, matching } from './support/match.mjs';
 
 const LOCKED = { typescript: '5.6.3' };
 const only = (/** @type {string} */ checks) => ['--mode', 'manual', '--only', checks];
@@ -40,7 +41,7 @@ describe('several TypeScript packages', () => {
     const { result } = await repo.gate(only('tsc'));
     expect(result('tsc')).toMatchObject({
       status: 'FAIL',
-      findings: [{ file: 'api/src/app.ts', line: 1, message: expect.stringContaining('TS2322') }],
+      findings: [{ file: 'api/src/app.ts', line: 1, message: containing('TS2322') }],
       details: { packages: [{ status: 'PASS', package: 'web' }, { status: 'FAIL', package: 'api' }] },
     });
   });
@@ -50,7 +51,7 @@ describe('several TypeScript packages', () => {
     const { result } = await repo.gate(only('tsc'));
     expect(result('tsc')).toMatchObject({
       status: 'ERROR',
-      error: expect.stringMatching(/^web: tsconfig\.json lists no files and references no projects/),
+      error: matching(/^web: tsconfig\.json lists no files and references no projects/),
       findings: [{ file: 'api/src/app.ts' }],
     });
   });
@@ -100,7 +101,7 @@ describe('the lock file a package uses', () => {
 
   test('no lock file is ERROR saying to commit one', async () => {
     const result = await tscWith((repo) => rmSync(join(repo.root, 'web/package-lock.json')));
-    expect(result).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/No package-lock\.json for .*web; tool versions come from the lock file/) });
+    expect(result).toMatchObject({ status: 'ERROR', error: matching(/No package-lock\.json for .*web; tool versions come from the lock file/) });
   });
 
   test.each(['pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'])('a %s is ERROR: only npm lock files are read', async (lock) => {
@@ -108,16 +109,16 @@ describe('the lock file a package uses', () => {
       rmSync(join(repo.root, 'web/package-lock.json'));
       repo.write(`web/${lock}`, 'not an npm lock\n');
     });
-    expect(result).toMatchObject({ status: 'ERROR', error: expect.stringContaining(`${lock}: only npm lock files (package-lock.json) are supported`) });
+    expect(result).toMatchObject({ status: 'ERROR', error: containing(`${lock}: only npm lock files (package-lock.json) are supported`) });
   });
 
   test('a lock file from npm 6 (lockfileVersion 1) is ERROR', async () => {
     const result = await tscWith((repo) => repo.write('web/package-lock.json', JSON.stringify({ lockfileVersion: 1, dependencies: {} })));
-    expect(result).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/is lockfileVersion 1; the runner reads version 2 or 3/) });
+    expect(result).toMatchObject({ status: 'ERROR', error: matching(/is lockfileVersion 1; the runner reads version 2 or 3/) });
   });
 
   test('a lock file that is not JSON is ERROR', async () => {
     const result = await tscWith((repo) => repo.write('web/package-lock.json', '{ not json'));
-    expect(result).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/package-lock\.json cannot be read/) });
+    expect(result).toMatchObject({ status: 'ERROR', error: matching(/package-lock\.json cannot be read/) });
   });
 });

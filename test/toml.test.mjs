@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { isObject } from '../runner/json.mjs';
 import { TomlDateTime, parseToml } from '../runner/toml.mjs';
 
 describe('parseToml', () => {
@@ -6,7 +7,9 @@ describe('parseToml', () => {
     const { data, commentsOf } = parseToml(
       ['[[IgnoredVulns]]', '# package: picomatch', 'id = "GHSA-1"', 'effectiveUntil = 2027-01-31', 'tags = [["a"], 1]'].join('\n'),
     );
-    const [entry] = /** @type {any[]} */ (data.IgnoredVulns);
+    const list = data.IgnoredVulns;
+    if (!Array.isArray(list) || !isObject(list[0])) throw new Error('no [[IgnoredVulns]] table');
+    const entry = list[0];
     expect(entry.id).toBe('GHSA-1');
     expect(entry.effectiveUntil).toBeInstanceOf(TomlDateTime);
     expect(entry.tags).toEqual([['a'], 1]);

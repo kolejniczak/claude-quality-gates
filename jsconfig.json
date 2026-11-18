@@ -15,6 +15,11 @@
   },
   "include": [
     "runner/**/*.mjs",
-    "tools/**/*.mjs"
+    "tools/**/*.mjs",
+    "test/**/*.mjs",
+    "*.mjs"
+  ],
+  "exclude": [
+    "test/fixtures/**"
   ]
 }

@@ -1,11 +1,30 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main } from '../../runner/cli.mjs';
+import { isObject, parseJson } from '../../runner/json.mjs';
 import { lines, makeRepo } from './git-repo.mjs';
+
+/** What runGates writes to last-run.json. @typedef {Awaited<ReturnType<typeof import('../../runner/run.mjs').runGates>>} RunReport */
+
+/**
+ * last-run.json, checked as a run report: a verdict and a results list of checks with a status.
+ * @param {string} text
+ * @returns {RunReport}
+ */
+function readRunReport(text) {
+  const raw = parseJson(text);
+  const valid =
+    isObject(raw) &&
+    typeof raw.verdict === 'string' &&
+    Array.isArray(raw.results) &&
+    raw.results.every((r) => isObject(r) && typeof r.check === 'string' && typeof r.status === 'string' && Array.isArray(r.findings));
+  if (!valid) throw new Error(`last-run.json is not a run report: ${text.slice(0, 200)}`);
+  return /** @type {RunReport} */ (raw);
+}
 
 /**
  * A git repo with a quality-gates config whose tools are fake Node scripts.
- * @param {{ config?: Record<string, any>, tools?: Record<string, string> }} [options]
+ * @param {{ config?: Record<string, unknown>, tools?: Record<string, string> }} [options]
  *   tools: name -> script body; the body sees `args` (string[]) and `fs`, `path`.
  */
 export function gateRepo(options = {}) {
@@ -25,18 +44,40 @@ export function gateRepo(options = {}) {
   const config = {
     stacks: { dotnet: { paths: ['app'], solution: 'app/Demo.slnx' } },
     ...options.config,
-    tools: { ...tools, ...options.config?.tools },
+    tools: { ...tools, ...(isObject(options.config?.tools) ? options.config.tools : {}) },
   };
   repo.write('.claude/quality-gates.json', JSON.stringify(config, null, 2));
 
+  /** Arguments each call of a fake tool received. @param {string} name @returns {string[][]} */
+  const calls = (name) => {
+    const file = join(repo.root, '.fake', `${name}.calls`);
+    if (!existsSync(file)) return [];
+    return readFileSync(file, 'utf8').trim().split('\n').map((l) => {
+      const args = parseJson(l);
+      if (!Array.isArray(args) || !args.every((a) => typeof a === 'string')) throw new Error(`a fake ${name} call is not a list of arguments: ${l}`);
+      return /** @type {string[]} */ (args);
+    });
+  };
+
   return {
     ...repo,
-    /** Arguments each call of a fake tool received. @param {string} name @returns {string[][]} */
-    calls(name) {
-      const file = join(repo.root, '.fake', `${name}.calls`);
-      return existsSync(file)
-        ? readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
-        : [];
+    calls,
+    /** The arguments of the last call a fake tool received; a test fails here when it had none. @param {string} name */
+    lastCall(name) {
+      const last = calls(name).at(-1);
+      if (!last) throw new Error(`the fake ${name} was never called`);
+      return last;
+    },
+    /**
+     * Change the repo's quality-gates config in place.
+     * @param {(config: Record<string, unknown> & { stacks: Record<string, unknown> }) => void} change
+     */
+    configure(change) {
+      const path = join(repo.root, '.claude', 'quality-gates.json');
+      const config = parseJson(readFileSync(path, 'utf8'));
+      if (!isObject(config) || !isObject(config.stacks)) throw new Error('the test config has no stacks');
+      change(/** @type {Record<string, unknown> & { stacks: Record<string, unknown> }} */ (config));
+      repo.write('.claude/quality-gates.json', JSON.stringify(config, null, 2));
     },
     /** @param {string[]} argv @param {{ now?: Date }} [o] */
     async gate(argv, o = {}) {
@@ -47,8 +88,23 @@ export function gateRepo(options = {}) {
         now: o.now ? () => /** @type {Date} */ (o.now) : undefined,
       });
       const last = join(repo.root, '.metrics', 'quality-gates', 'last-run.json');
-      const report = existsSync(last) ? JSON.parse(readFileSync(last, 'utf8')) : null;
-      return { code, output: out.join('\n'), report, result: (/** @type {string} */ check) => report?.results.find((/** @type {any} */ r) => r.check === check) };
+      const report = existsSync(last) ? readRunReport(readFileSync(last, 'utf8')) : null;
+      return {
+        code,
+        output: out.join('\n'),
+        report,
+        /** The run's report; a test that expects one fails here when the run wrote none. */
+        ran: () => {
+          if (!report) throw new Error(`the run wrote no last-run.json:\n${out.join('\n')}`);
+          return report;
+        },
+        /** The result of one check in the run; a test fails here when that check did not run. @param {string} check */
+        result: (/** @type {string} */ check) => {
+          const found = report?.results.find((r) => r.check === check);
+          if (!found) throw new Error(`check ${check} did not run:\n${out.join('\n')}`);
+          return found;
+        },
+      };
     },
   };
 }
@@ -95,3 +151,5 @@ function fakeTool(root, name, body) {
   );
   return [process.execPath, script];
 }
+
+/** A gate repo, as gateRepo returns it. @typedef {ReturnType<typeof gateRepo>} GateRepo */

@@ -2,7 +2,9 @@ import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
+import { isObject, parseJson } from '../runner/json.mjs';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
+import { arrayContaining, containing, matching } from './support/match.mjs';
 
 const LOCKED = { typescript: '5.6.3', eslint: '9.17.0', vitest: '2.1.8', '@vitest/coverage-istanbul': '2.1.8' };
 const TS = { stacks: { typescript: { paths: ['web'] } } };
@@ -10,7 +12,7 @@ const TS = { stacks: { typescript: { paths: ['web'] } } };
 /**
  * A repo with a TypeScript package `web` and a feature branch that changes web/src/app.ts.
  * @param {Record<string, string>} tools
- * @param {{ config?: Record<string, any>, locked?: Record<string, string>, installed?: Record<string, string>, before?: (repo: any) => void }} [o]
+ * @param {{ config?: Record<string, unknown>, locked?: Record<string, string>, installed?: Record<string, string>, before?: (repo: import('./support/gate-repo.mjs').GateRepo) => void }} [o]
  */
 function tsRepo(tools, o = {}) {
   const repo = gateRepo({ tools, config: { ...TS, ...o.config } });
@@ -45,7 +47,7 @@ describe('tsc', () => {
     expect(result('tsc')).toMatchObject({
       status: 'FAIL',
       toolVersion: 'typescript 5.6.3',
-      findings: [{ file: 'web/src/app.ts', line: 1, message: expect.stringContaining('TS2322') }],
+      findings: [{ file: 'web/src/app.ts', line: 1, message: containing('TS2322') }],
     });
     expect(repo.calls('tsc').at(-1)).toEqual(['--noEmit', '--pretty', 'false', '-p', 'tsconfig.json']);
   });
@@ -78,20 +80,20 @@ describe('tsc', () => {
   test('an option or project error (TS5xxx) is ERROR: tsc checked no code', async () => {
     const repo = tsRepo({ tsc: tscFake(`console.log("error TS5058: The specified path does not exist: 'tsconfig.json'."); process.exit(1);`) });
     const { result } = await repo.gate(only('tsc'));
-    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: expect.stringContaining('TS5058') });
+    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: containing('TS5058') });
   });
 
   test('a tool the lock file does not list is ERROR naming the install command, even with nothing changed', async () => {
     const repo = tsRepo({}, { locked: { vitest: '2.1.8' } });
     repo.git('checkout', '-q', 'main');
     const { result } = await repo.gate(only('tsc'));
-    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/typescript is not installed.*npm install --save-dev typescript/) });
+    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: matching(/typescript is not installed.*npm install --save-dev typescript/) });
   });
 
   test('a tool installed at a version other than the locked one is ERROR', async () => {
     const repo = tsRepo({}, { installed: { ...LOCKED, typescript: '5.5.0' } });
     const { result } = await repo.gate(only('tsc'));
-    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/typescript 5\.5\.0 is installed in web, but the lock file pins 5\.6\.3\. Run: npm ci/) });
+    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: matching(/typescript 5\.5\.0 is installed in web, but the lock file pins 5\.6\.3\. Run: npm ci/) });
   });
 
   test('a node_modules that does not match the lock file is ERROR saying npm ci, not a list of type errors', async () => {
@@ -99,7 +101,7 @@ describe('tsc', () => {
     const { result } = await repo.gate(only('tsc'));
     expect(result('tsc')).toMatchObject({
       status: 'ERROR',
-      error: expect.stringMatching(/node_modules in web does not match package-lock\.json: react-router 7\.18\.4 missing\. Run: npm ci/),
+      error: matching(/node_modules in web does not match package-lock\.json: react-router 7\.18\.4 missing\. Run: npm ci/),
     });
   });
 
@@ -130,11 +132,12 @@ const eslintTool = (report, code, rules = RECIPE_RULES) =>
 fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}.replaceAll('{PKG}', process.cwd().replaceAll(path.sep, '/'))); process.exit(${code});`,
   );
 
-const lintResult = (/** @type {object[]} */ messages) => ({
+/** @typedef {{ ruleId: string | null, severity: number, line: number, message?: string }} LintMessage */
+const lintResult = (/** @type {LintMessage[]} */ messages) => ({
   filePath: '{PKG}/src/app.ts',
   messages,
-  errorCount: messages.filter((/** @type {any} */ m) => m.severity === 2).length,
-  warningCount: messages.filter((/** @type {any} */ m) => m.severity === 1).length,
+  errorCount: messages.filter((m) => m.severity === 2).length,
+  warningCount: messages.filter((m) => m.severity === 1).length,
 });
 
 describe('eslint', () => {
@@ -151,25 +154,25 @@ describe('eslint', () => {
       status: 'FAIL',
       toolVersion: 'eslint 9.17.0',
       findings: [
-        { file: 'web/src/app.ts', line: 3, message: expect.stringMatching(/^error @typescript-eslint\/no-floating-promises: Promises/) },
-        { file: 'web/src/app.ts', line: 7, message: expect.stringMatching(/^warning react-hooks\/exhaustive-deps/) },
+        { file: 'web/src/app.ts', line: 3, message: matching(/^error @typescript-eslint\/no-floating-promises: Promises/) },
+        { file: 'web/src/app.ts', line: 7, message: matching(/^warning react-hooks\/exhaustive-deps/) },
       ],
     });
-    expect(repo.calls('eslint').at(-1)).toEqual(expect.arrayContaining(['.', '--format', 'json', '--output-file']));
+    expect(repo.calls('eslint').at(-1)).toEqual(arrayContaining(['.', '--format', 'json', '--output-file']));
   });
 
   test('a config without recommendedTypeChecked FAILs, and so does a React package without react-hooks', async () => {
     const plain = tsRepo({ eslint: eslintTool([lintResult([])], 0, { 'no-unused-vars': 'error', '@typescript-eslint/no-floating-promises': 'off' }) });
     expect((await plain.gate(only('eslint'))).result('eslint')).toMatchObject({
       status: 'FAIL',
-      findings: [{ file: 'web/package.json', message: expect.stringMatching(/recommendedTypeChecked.*no-floating-promises is off/) }],
+      findings: [{ file: 'web/package.json', message: matching(/recommendedTypeChecked.*no-floating-promises is off/) }],
     });
     expect(plain.calls('eslint')).toContainEqual(['--print-config', 'src/app.ts']);
 
     const react = tsRepo({ eslint: eslintTool([lintResult([])], 0, { '@typescript-eslint/no-floating-promises': [2] }) }, { locked: { ...LOCKED, react: '18.3.1' } });
     expect((await react.gate(only('eslint'))).result('eslint')).toMatchObject({
       status: 'FAIL',
-      findings: [{ file: 'web/package.json', message: expect.stringMatching(/react-hooks recommended.*rules-of-hooks is off/) }],
+      findings: [{ file: 'web/package.json', message: matching(/react-hooks recommended.*rules-of-hooks is off/) }],
     });
   });
 
@@ -181,19 +184,19 @@ describe('eslint', () => {
 
   test('a config error (exit 2) is ERROR, and so is a run that linted no files', async () => {
     const crash = tsRepo({ eslint: fake('v9.17.0', `console.error('ESLint could not find an eslint.config.(js|mjs|cjs) file.'); process.exit(2);`) });
-    expect((await crash.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 2.*eslint\.config/s) });
+    expect((await crash.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: matching(/exited 2.*eslint\.config/s) });
     const empty = tsRepo({ eslint: eslintTool([], 0) });
-    expect((await empty.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/linted no files/) });
+    expect((await empty.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: matching(/linted no files/) });
   });
 
   test('a report result without messages, or a message without text, is ERROR', async () => {
     const noMessages = tsRepo({ eslint: eslintTool([{ filePath: '{PKG}/src/app.ts', errorCount: 0 }], 0) });
     expect((await noMessages.gate(only('eslint'))).result('eslint')).toMatchObject({
       status: 'ERROR',
-      error: expect.stringMatching(/^web: eslint report cannot be read: a result without filePath, messages/),
+      error: matching(/^web: eslint report cannot be read: a result without filePath, messages/),
     });
     const noText = tsRepo({ eslint: eslintTool([lintResult([{ ruleId: 'semi', severity: 2, line: 1 }])], 1) });
-    expect((await noText.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/eslint report cannot be read/) });
+    expect((await noText.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: matching(/eslint report cannot be read/) });
   });
 });
 
@@ -207,7 +210,8 @@ describe('prettier', () => {
   test('a transitive prettier in the lock file does not mean the package uses Prettier', async () => {
     const repo = tsRepo({}, {
       before: (r) => {
-        const lock = JSON.parse(readFileSync(join(r.root, 'web/package-lock.json'), 'utf8'));
+        const lock = parseJson(readFileSync(join(r.root, 'web/package-lock.json'), 'utf8'));
+        if (!isObject(lock) || !isObject(lock.packages)) throw new Error('the test lock file has no packages');
         lock.packages['node_modules/prettier'] = { version: '3.4.2', dev: true };
         r.write('web/package-lock.json', JSON.stringify(lock));
         r.write('web/node_modules/prettier/package.json', JSON.stringify({ name: 'prettier', version: '3.4.2' }));
@@ -219,7 +223,7 @@ describe('prettier', () => {
   test('a Prettier config without Prettier in the lock file is ERROR', async () => {
     const repo = tsRepo({}, { before: (r) => r.write('web/.prettierrc', '{}\n') });
     const { result } = await repo.gate(only('prettier'));
-    expect(result('prettier')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/prettier is not installed/) });
+    expect(result('prettier')).toMatchObject({ status: 'ERROR', error: matching(/prettier is not installed/) });
   });
 
   test('FAILs listing each unformatted file; exit 2 is ERROR', async () => {
@@ -233,7 +237,7 @@ describe('prettier', () => {
     expect(unformatted.calls('prettier').at(-1)).toEqual(['--check', '.']);
 
     const broken = tsRepo({ prettier: fake('3.4.2', "console.error('[error] Invalid configuration'); process.exit(2);") }, { locked: withPrettier });
-    expect((await broken.gate(only('prettier'))).result('prettier')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 2.*Invalid configuration/s) });
+    expect((await broken.gate(only('prettier'))).result('prettier')).toMatchObject({ status: 'ERROR', error: matching(/exited 2.*Invalid configuration/s) });
   });
 });
 
@@ -266,10 +270,10 @@ describe('vitest', () => {
     expect(result('vitest')).toMatchObject({
       status: 'PASS',
       toolVersion: 'vitest 2.1.8, @vitest/coverage-istanbul 2.1.8',
-      details: { package: 'web', tests: 3, coverageFile: expect.stringMatching(/^\.metrics\/quality-gates\/.+\/vitest\/web\/coverage\/coverage-final\.json$/) },
+      details: { package: 'web', tests: 3, coverageFile: matching(/^\.metrics\/quality-gates\/.+\/vitest\/web\/coverage\/coverage-final\.json$/) },
     });
     expect(repo.calls('vitest').at(-1)).toEqual(
-      expect.arrayContaining(['run', '--coverage.enabled=true', '--coverage.provider=istanbul', '--coverage.reporter=json']),
+      arrayContaining(['run', '--coverage.enabled=true', '--coverage.provider=istanbul', '--coverage.reporter=json']),
     );
   });
 
@@ -294,31 +298,32 @@ process.exit(1);`,
   test('a run with no tests is ERROR, not PASS', async () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 0, code: 0 }) });
     const { result } = await repo.gate(only('vitest'));
-    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/ran no tests/) });
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/ran no tests/) });
   });
 
   test('without @vitest/coverage-istanbul in the lock file it is ERROR naming the install', async () => {
     const noCoverage = Object.fromEntries(Object.entries(LOCKED).filter(([name]) => name !== '@vitest/coverage-istanbul'));
     const repo = tsRepo({ vitest: vitestTool({ total: 3 }) }, { locked: noCoverage });
     const { result } = await repo.gate(only('vitest'));
-    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/@vitest\/coverage-istanbul is not installed.*npm install --save-dev @vitest\/coverage-istanbul/) });
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/@vitest\/coverage-istanbul is not installed.*npm install --save-dev @vitest\/coverage-istanbul/) });
   });
 
   test('a coverage provider at another version than vitest is ERROR', async () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 3 }) }, { locked: { ...LOCKED, '@vitest/coverage-istanbul': '2.1.4' } });
     const { result } = await repo.gate(only('vitest'));
-    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/coverage-istanbul 2\.1\.4 does not match vitest 2\.1\.8/) });
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/coverage-istanbul 2\.1\.4 does not match vitest 2\.1\.8/) });
   });
 
   test('a passing run that wrote no coverage is ERROR', async () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 3, coverage: false }) });
     const { result } = await repo.gate(only('vitest'));
-    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/no Istanbul coverage/) });
+    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/no Istanbul coverage/) });
   });
 });
 
 describe('ts-crap', () => {
-  const estree = JSON.parse(readFileSync(new URL('../node_modules/@typescript-eslint/typescript-estree/package.json', import.meta.url), 'utf8')).version;
+  const estreeManifest = parseJson(readFileSync(new URL('../node_modules/@typescript-eslint/typescript-estree/package.json', import.meta.url), 'utf8'));
+  const estree = isObject(estreeManifest) && typeof estreeManifest.version === 'string' ? estreeManifest.version : '(unknown)';
   const fixtureSource = readFileSync(new URL('./fixtures/ts-crap/src/fixture.tsx', import.meta.url), 'utf8');
   const fixtureCoverage = readFileSync(new URL('./fixtures/ts-crap/coverage-final.esbuild.json', import.meta.url), 'utf8');
 
@@ -333,7 +338,7 @@ fs.mkdirSync(val('--coverage.reportsDirectory'), { recursive: true });
 fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), JSON.stringify({ [file]: { ...cov, path: file } }));`,
   );
 
-  /** @param {{ linkParser?: boolean, change?: (repo: any) => void, vitest?: string }} [o] */
+  /** @param {{ linkParser?: boolean, change?: (repo: import('./support/gate-repo.mjs').GateRepo) => void, vitest?: string }} [o] */
   function crapRepo(o = {}) {
     const locked = { ...LOCKED, '@typescript-eslint/typescript-estree': estree };
     const repo = gateRepo({ tools: { vitest: o.vitest ?? coveringVitest }, config: TS });
@@ -372,7 +377,7 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
       },
     });
     const { result } = await repo.gate(only('vitest,ts-crap'));
-    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/other\.ts: no Istanbul coverage for this file/) });
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: matching(/web\/src\/other\.ts: no Istanbul coverage for this file/) });
   });
 
   test('a coverage file that is not an object of files is ERROR', async () => {
@@ -385,18 +390,18 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
     );
     const repo = crapRepo({ vitest: nullCoverage });
     const { result } = await repo.gate(only('vitest,ts-crap'));
-    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/coverage-final\.json is not Istanbul coverage/) });
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: matching(/coverage-final\.json is not Istanbul coverage/) });
   });
 
   test('without typescript-estree installed in the package it is ERROR', async () => {
     const repo = crapRepo({ linkParser: false });
     const { result } = await repo.gate(only('vitest,ts-crap'));
-    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/typescript-estree .* is in the lock file but not installed in web/) });
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: matching(/typescript-estree .* is in the lock file but not installed in web/) });
   });
 
   test('is ERROR when vitest did not run in this run, so there is no coverage', async () => {
     const repo = crapRepo();
     const { result } = await repo.gate(only('ts-crap'));
-    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/vitest check did not run/) });
+    expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: matching(/vitest check did not run/) });
   });
 });

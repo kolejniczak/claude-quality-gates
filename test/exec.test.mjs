@@ -6,8 +6,11 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = /** @type {typeof import('node:child_process')} */ (await importOriginal());
   return {
     ...actual,
-    spawnSync: (/** @type {string} */ cmd, /** @type {any[]} */ ...rest) =>
-      /taskkill/i.test(cmd) ? { status: 1, error: undefined } : actual.spawnSync(cmd, ...rest),
+    spawnSync: (
+      /** @type {string} */ cmd,
+      /** @type {readonly string[] | undefined} */ args,
+      /** @type {import('node:child_process').SpawnSyncOptions | undefined} */ options,
+    ) => (/taskkill/i.test(cmd) ? { status: 1, error: undefined } : actual.spawnSync(cmd, args, options)),
   };
 });
 

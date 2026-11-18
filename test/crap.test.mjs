@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { crapScore, displayNames, evaluateCrap } from '../runner/checks/crap.mjs';
+import { matching } from './support/match.mjs';
 
 const ROOT = 'C:\\repo';
 /** @param {string} name */
@@ -141,7 +142,7 @@ describe('evaluateCrap: verdict', () => {
   });
 
   test('is ERROR when there is no coverage report', () => {
-    expect(run({ reports: [] })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/no coverage report/i) });
+    expect(run({ reports: [] })).toMatchObject({ status: 'ERROR', error: matching(/no coverage report/i) });
   });
 
   test('is ERROR when a report cannot be read', () => {

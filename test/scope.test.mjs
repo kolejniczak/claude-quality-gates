@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { ScopeError, resolveScope } from '../runner/scope.mjs';
 import { lines, makeRepo } from './support/git-repo.mjs';
+import { anyOf } from './support/match.mjs';
 
 const GATED = ['app'];
 
@@ -84,7 +85,7 @@ describe('push scope', () => {
     const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
     expect(scope.via).toBe('upstream');
     expect(scope.changes).toEqual({ 'app/a.cs': [7] });
-    expect(scope.commits).toEqual({ base: expect.any(String), head, count: 1 });
+    expect(scope.commits).toEqual({ base: anyOf(String), head, count: 1 });
     expect(scope.stateId).toBe(`commit:${head}`);
     expect(scope.description).toContain('@{u}..HEAD');
   });

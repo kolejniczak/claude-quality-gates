@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { gateRepo } from './support/gate-repo.mjs';
+import { matching } from './support/match.mjs';
 
 /**
  * A fake `cs`. `auth` is what `cs auth status --output-format json` prints; `delta` is the JSON
  * `cs delta` prints (or a stderr/exit pair); `review` maps a file to its `cs review` score.
- * @param {{ version?: string, auth?: object | null, delta?: object | { stderr: string, exit: number }, review?: Record<string, number | null> }} o
+ * @param {{ version?: string, auth?: object | null, delta?: unknown, review?: Record<string, number | null> }} o
  */
 const cs = (o = {}) => `const out = (v) => console.log(typeof v === 'string' ? v : JSON.stringify(v));
 if (args[0] === 'version') { out('cs version ${o.version ?? '1.0.58'} (b2580d71be8fbfd6a496d7a007062c0c81cd2b60)'); process.exit(0); }
@@ -17,7 +18,7 @@ if (args[0] === 'delta') {
 if (args[0] === 'review') { const scores = ${JSON.stringify(o.review ?? {})}; out([{ score: args.at(-1) in scores ? scores[args.at(-1)] : 10, review: [] }]); process.exit(0); }
 process.exit(9);`;
 
-/** @param {Record<string, string>} tools @param {Record<string, any>} [config] */
+/** @param {Record<string, string>} tools @param {Record<string, unknown>} [config] */
 function csRepo(tools, config) {
   const repo = gateRepo({ tools, config });
   repo.git('checkout', '-q', '-b', 'feature');
@@ -64,17 +65,17 @@ describe('codescene', () => {
     const atAuth = csRepo({ cs: cs({ auth: null }) });
     expect((await atAuth.gate(only)).result('codescene')).toMatchObject({ status: 'SKIP', skipReason: 'cs has no valid licence (License check failed: [401] The user must reauthorize.); Code Health not checked' });
     const atDelta = csRepo({ cs: result({ stderr: 'License check failed: [403] Trial expired.', exit: 1 }) });
-    expect((await atDelta.gate(only)).result('codescene')).toMatchObject({ status: 'SKIP', skipReason: expect.stringMatching(/^cs has no valid licence \(License check failed: \[403\]/) });
+    expect((await atDelta.gate(only)).result('codescene')).toMatchObject({ status: 'SKIP', skipReason: matching(/^cs has no valid licence \(License check failed: \[403\]/) });
   });
 
   test('a licence server that cannot be reached is ERROR, not a skip', async () => {
     const repo = csRepo({ cs: result({ stderr: 'License check failed, could not reach CodeScene servers (https://x/api/v2/tool-license/cli)', exit: 1 }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/could not reach/) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/could not reach/) });
   });
 
   test('any other cs error is ERROR', async () => {
     const repo = csRepo({ cs: result({ stderr: 'fatal: bad revision', exit: 1 }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cs delta exited 1: fatal: bad revision/) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/cs delta exited 1: fatal: bad revision/) });
   });
 
   test('logged in: a changed file below 10.0 FAILs; delta runs against the merge-base', async () => {
@@ -103,7 +104,7 @@ describe('codescene', () => {
 
   test('a changed file cs cannot score is ERROR, not a pass', async () => {
     const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [] }, { 'app/src/Demo.Core/Money.cs': null }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cs gave no Code Health score for app\/src\/Demo\.Core\/Money\.cs/) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/cs gave no Code Health score for app\/src\/Demo\.Core\/Money\.cs/) });
   });
 
   test('passes when every changed file is at 10.0', async () => {
@@ -120,17 +121,17 @@ describe('codescene', () => {
   });
 
   test('output it cannot read is ERROR', async () => {
-    const repo = csRepo({ cs: cs({ delta: /** @type {any} */ ('not json') }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cs delta output cannot be read/) });
+    const repo = csRepo({ cs: cs({ delta: 'not json' }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/cs delta output cannot be read/) });
   });
 
   test('a delta result without a name is ERROR, not silently replaced by cs review', async () => {
     const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [{ 'new-score': 7.2, findings: [] }] }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cs delta output cannot be read \(a result without a name/) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/cs delta output cannot be read \(a result without a name/) });
   });
 
   test('a cs at a version other than the pinned one is ERROR', async () => {
     const repo = csRepo({ cs: cs({ version: '1.0.29' }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/1\.0\.29 is installed; the plugin pins 1\.0\.58/) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/1\.0\.29 is installed; the plugin pins 1\.0\.58/) });
   });
 });

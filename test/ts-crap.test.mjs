@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { parse } from '@typescript-eslint/typescript-estree';
 import { describe, expect, test } from 'vitest';
-import { scoreTsCrap } from '../runner/checks/ts-crap.mjs';
+import { readCoverage, scoreTsCrap } from '../runner/checks/ts-crap.mjs';
+import { isObject, parseJson } from '../runner/json.mjs';
+import { matching } from './support/match.mjs';
 
 const dir = new URL('./fixtures/ts-crap/', import.meta.url);
 const source = readFileSync(new URL('src/fixture.tsx', dir), 'utf8');
@@ -39,11 +41,17 @@ const EXPECTED = [
 ];
 
 describe.each(FIXTURES)('%s coverage', (transform) => {
-  const coverage = () => structuredClone(JSON.parse(readFileSync(new URL(`coverage-final.${transform}.json`, dir), 'utf8'))['src/fixture.tsx']);
+  /** The fixture's coverage, checked by the runner's own reader and fresh for each test. */
+  const coverage = () => {
+    const all = parseJson(readFileSync(new URL(`coverage-final.${transform}.json`, dir), 'utf8'));
+    const cov = readCoverage(isObject(all) ? all['src/fixture.tsx'] : undefined);
+    if (typeof cov === 'string') throw new Error(`the ${transform} fixture is not Istanbul coverage: ${cov}`);
+    return structuredClone(cov);
+  };
   /** @param {Partial<Parameters<typeof scoreTsCrap>[0]>} [o] */
   const score = (o = {}) => scoreTsCrap({ file: 'web/src/fixture.tsx', source, coverage: coverage(), parse, changes: 'all', limit: 10, ...o });
-  /** The id of the Istanbul function declared on a line. @param {any} cov @param {number} line */
-  const fnAt = (cov, line) => Object.keys(cov.fnMap).find((id) => cov.fnMap[id].decl.start.line === line);
+  /** The id of the Istanbul function declared on a line. @param {ReturnType<typeof coverage>} cov @param {number} line */
+  const fnAt = (cov, line) => Object.keys(cov.fnMap).find((id) => cov.fnMap[id].decl?.start.line === line);
 
 describe('scoreTsCrap on real Istanbul output', () => {
   test('scores every function to the hand-calculated values', () => {
@@ -83,68 +91,68 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
   test('a source function with no Istanbul function', () => {
     const cov = coverage();
     delete cov.fnMap['1'];
-    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Badge \(line 4\): no Istanbul function maps to it/) });
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: matching(/Badge \(line 4\): no Istanbul function maps to it/) });
   });
 
   test('a source function with two Istanbul functions', () => {
     const cov = coverage();
     cov.fnMap['99'] = structuredClone(cov.fnMap['1']);
     cov.f['99'] = 0;
-    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Badge \(line 4\): 2 Istanbul functions map to it/) });
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: matching(/Badge \(line 4\): 2 Istanbul functions map to it/) });
   });
 
   test('an Istanbul function the source does not have (stale coverage)', () => {
     const cov = coverage();
-    cov.fnMap['99'] = { name: 'gone', decl: { start: { line: 40, column: 0 }, end: { line: 40, column: 4 } }, loc: { start: { line: 40, column: 0 }, end: { line: 41, column: 1 } }, line: 40 };
+    cov.fnMap['99'] = { name: 'gone', decl: { start: { line: 40, column: 0 }, end: { line: 40, column: 4 } }, loc: { start: { line: 40, column: 0 }, end: { line: 41, column: 1 } } };
     cov.f['99'] = 1;
-    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Istanbul function "gone" at 40:0 matches no function in the source/) });
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: matching(/Istanbul function "gone" at 40:0 matches no function in the source/) });
   });
 
   test('a statement that starts in one function and ends in another', () => {
     const cov = coverage();
     cov.statementMap['99'] = { start: { line: 5, column: 2 }, end: { line: 14, column: 10 } };
     cov.s['99'] = 1;
-    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/statement at 5:2-14:10 straddles a function boundary/) });
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: matching(/statement at 5:2-14:10 straddles a function boundary/) });
   });
 
   test('a changed file with no coverage at all', () => {
-    expect(score({ coverage: undefined })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/web\/src\/fixture\.tsx: no Istanbul coverage for this file/) });
+    expect(score({ coverage: undefined })).toMatchObject({ status: 'ERROR', error: matching(/web\/src\/fixture\.tsx: no Istanbul coverage for this file/) });
   });
 
   test('coverage that is not Istanbul file coverage', () => {
-    expect(score({ coverage: { path: 'src/fixture.tsx' } })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/malformed Istanbul coverage: no statementMap, s, fnMap or f/) });
+    expect(score({ coverage: { path: 'src/fixture.tsx' } })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: no statementMap, s, fnMap or f/) });
   });
 
   test('a statement without a start line', () => {
     const cov = coverage();
-    cov.statementMap['0'] = { start: { column: 17 }, end: { line: 2, column: null } };
-    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/malformed Istanbul coverage: statement 0 has no start and end line/) });
+    const malformed = { ...cov, statementMap: { ...cov.statementMap, 0: { start: { column: 17 }, end: { line: 2, column: null } } } };
+    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: statement 0 has no start and end line/) });
   });
 
   test('a function without a location', () => {
     const cov = coverage();
-    delete cov.fnMap['1'].loc;
-    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/malformed Istanbul coverage: function 1 has no name or location/) });
+    const malformed = { ...cov, fnMap: { ...cov.fnMap, 1: { name: cov.fnMap['1'].name, decl: cov.fnMap['1'].decl } } };
+    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: function 1 has no name or location/) });
   });
 
   test('a hit count that is not a number', () => {
     const cov = coverage();
-    cov.s['0'] = '1';
-    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/malformed Istanbul coverage: s\["0"\] is not a count/) });
+    const malformed = { ...cov, s: { ...cov.s, 0: '1' } };
+    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: s\["0"\] is not a count/) });
   });
 
   test('a parser that returns no syntax tree', () => {
-    expect(score({ parse: () => null })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/the parser returned no syntax tree/) });
+    expect(score({ parse: () => null })).toMatchObject({ status: 'ERROR', error: matching(/the parser returned no syntax tree/) });
   });
 
   test('a parser node without a location is ERROR, not a node silently skipped', () => {
     const at = { start: { line: 1, column: 0 }, end: { line: 1, column: 5 } };
     const tree = { type: 'Program', loc: at, range: [0, 5], body: [{ type: 'ExpressionStatement', range: [0, 5] }] };
-    expect(score({ parse: () => tree })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/the parser returned a ExpressionStatement node without loc or range/) });
+    expect(score({ parse: () => tree })).toMatchObject({ status: 'ERROR', error: matching(/the parser returned a ExpressionStatement node without loc or range/) });
   });
 
   test('source that does not parse', () => {
-    expect(score({ source: 'export function (' })).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/cannot be parsed/) });
+    expect(score({ source: 'export function (' })).toMatchObject({ status: 'ERROR', error: matching(/cannot be parsed/) });
   });
 });
 });

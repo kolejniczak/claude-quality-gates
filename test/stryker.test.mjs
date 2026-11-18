@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
+import { parseJson } from '../runner/json.mjs';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
+import { arrayContaining, matching } from './support/match.mjs';
 
 const MANIFEST = JSON.stringify({ version: 1, isRoot: true, tools: { 'dotnet-stryker': { version: '5.0.0', commands: ['dotnet-stryker'] } } });
 
@@ -23,7 +25,7 @@ process.exit(${o.exit ?? 0});`;
 
 const mutant = (/** @type {string} */ status, line = 12, mutatorName = 'Equality') => ({ id: `${line}${status}`, mutatorName, status, location: { start: { line, column: 4 }, end: { line, column: 9 } } });
 
-/** @param {Record<string, string>} tools @param {Record<string, any>} [config] */
+/** @param {Record<string, string>} tools @param {Record<string, unknown>} [config] */
 function netRepo(tools, config = {}) {
   const repo = gateRepo({ tools, config });
   repo.write('app/dotnet-tools.json', MANIFEST);
@@ -45,8 +47,8 @@ describe('stryker-net', () => {
       toolVersion: 'dotnet-stryker 5.0.0',
       details: { files: ['app/src/Demo.Core/Calc.cs'], widened: null, counts: { killed: 1, survived: 0, noCoverage: 0, timeout: 1, ignored: 1 }, newSuppressions: [] },
     });
-    const args = repo.calls('dotnet-stryker').at(-1);
-    expect(args).toEqual(expect.arrayContaining(['--break-at', '100', '--threshold-high', '100', '--threshold-low', '100', '-r', 'json']));
+    const args = repo.lastCall('dotnet-stryker');
+    expect(args).toEqual(arrayContaining(['--break-at', '100', '--threshold-high', '100', '--threshold-low', '100', '-r', 'json']));
     expect(args.slice(args.indexOf('-m'), args.indexOf('-m') + 2)).toEqual(['-m', '**/app/src/Demo.Core/Calc.cs']);
   });
 
@@ -79,18 +81,18 @@ describe('stryker-net', () => {
   test('a Stryker error (exit 1, no report) is ERROR', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ exit: 1 }) });
     const { result } = await repo.gate(only('stryker-net'));
-    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 1/) });
+    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: matching(/exited 1/) });
   });
 
   test('a requested file that is not in the report is ERROR: wrong file selection', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], files: ['app/src/Demo.Core/Other.cs'] }) });
     const { result } = await repo.gate(only('stryker-net'));
-    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/app\/src\/Demo\.Core\/Calc\.cs is not in the report/) });
+    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: matching(/app\/src\/Demo\.Core\/Calc\.cs is not in the report/) });
   });
 
   test('a file outside the plan with tested mutants is ERROR; one with only compile errors or ignored mutants is fine', async () => {
     const wide = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], extra: { 'app/src/Demo.Core/Other.cs': [mutant('Killed', 3)] } }) });
-    expect((await wide.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/Other.cs has tested mutants but was not asked for/) });
+    expect((await wide.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({ status: 'ERROR', error: matching(/Other.cs has tested mutants but was not asked for/) });
     const filtered = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], extra: { 'app/src/Demo.Core/Other.cs': [mutant('CompileError', 3), mutant('Ignored', 4)] } }) });
     expect((await filtered.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({ status: 'PASS' });
   });
@@ -98,26 +100,26 @@ describe('stryker-net', () => {
   test('a report whose thresholds are not 100 is ERROR: the config was not applied', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], thresholds: { high: 80, low: 60 } }) });
     const { result } = await repo.gate(only('stryker-net'));
-    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/thresholds high 80, low 60/) });
+    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: matching(/thresholds high 80, low 60/) });
   });
 
   test('a survivor without a location is ERROR, not a finding at "undefined"', async () => {
     const noLocation = { id: '12Survived', mutatorName: 'Equality', status: 'Survived' };
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [noLocation], exit: 2 }) });
     const { result } = await repo.gate(only('stryker-net'));
-    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/report has a mutant without id, status, mutatorName or location in/) });
+    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: matching(/report has a mutant without id, status, mutatorName or location in/) });
   });
 
   test('exit 0 with a survivor is ERROR: the break threshold did not apply', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Survived')], exit: 0 }) });
     const { result } = await repo.gate(only('stryker-net'));
-    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 0 with 1 survivor/) });
+    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: matching(/exited 0 with 1 survivor/) });
   });
 
   test('a banner version other than the manifest pin is ERROR', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], version: '4.8.0' }) });
     const { result } = await repo.gate(only('stryker-net'));
-    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/reports version 4\.8\.0.*pins 5\.0\.0/) });
+    expect(result('stryker-net')).toMatchObject({ status: 'ERROR', error: matching(/reports version 4\.8\.0.*pins 5\.0\.0/) });
   });
 
   test('a suppression without a reason FAILs although every mutant is killed; new suppressions are listed', async () => {
@@ -127,7 +129,7 @@ describe('stryker-net', () => {
     const { result } = await repo.gate(only('stryker-net'));
     expect(result('stryker-net')).toMatchObject({
       status: 'FAIL',
-      findings: [{ file: 'app/src/Demo.Core/Calc.cs', line: 3, message: expect.stringMatching(/gives no reason/) }],
+      findings: [{ file: 'app/src/Demo.Core/Calc.cs', line: 3, message: matching(/gives no reason/) }],
       details: { newSuppressions: ['app/src/Demo.Core/Calc.cs:1 String: the message is never shown'] },
     });
   });
@@ -147,7 +149,7 @@ describe('stryker-net', () => {
     unpinned.commitAll('docs');
     expect((await unpinned.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({
       status: 'ERROR',
-      error: expect.stringMatching(/dotnet-stryker is not installed.*dotnet tool install dotnet-stryker --version 5\.0\.0/),
+      error: matching(/dotnet-stryker is not installed.*dotnet tool install dotnet-stryker --version 5\.0\.0/),
     });
   });
 
@@ -176,8 +178,8 @@ describe('the mutate entry point', () => {
     expect(all.result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs', 'app/src/Demo.Core/Money.cs'], target: 'all critical paths' } });
     const one = await repo.gate(['mutate', 'app/src/Demo.Core/Money.cs']);
     expect(one.result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Money.cs'], target: 'app/src/Demo.Core/Money.cs' } });
-    expect(one.report.mode).toBe('manual');
-    expect(one.report.results.map((/** @type {any} */ r) => r.check)).toEqual(['stryker-net']);
+    expect(one.ran().mode).toBe('manual');
+    expect(one.ran().results.map((r) => r.check)).toEqual(['stryker-net']);
   });
 
   test('with no argument it mutates the critical-path files changed in scope', async () => {
@@ -228,41 +230,41 @@ describe('stryker-js', () => {
       toolVersion: '@stryker-mutator/core 10.1.1, @stryker-mutator/vitest-runner 10.1.1',
       details: { files: ['web/src/app.ts'], counts: { killed: 1, survived: 0 } },
     });
-    const [run, configFile] = repo.calls('stryker').at(-1);
+    const [run, configFile] = repo.lastCall('stryker');
     expect(run).toBe('run');
-    const config = JSON.parse(readFileSync(configFile, 'utf8'));
-    expect(config).toMatchObject({ testRunner: 'vitest', mutate: ['src/app.ts'], thresholds: { high: 100, low: 100, break: 100 }, reporters: expect.arrayContaining(['json']) });
+    const config = parseJson(readFileSync(configFile, 'utf8'));
+    expect(config).toMatchObject({ testRunner: 'vitest', mutate: ['src/app.ts'], thresholds: { high: 100, low: 100, break: 100 }, reporters: arrayContaining(['json']) });
   });
 
   test('sandbox "repo" runs from the repo root, so tests may import files outside the package', async () => {
     const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
     repo.write('web/node_modules/@stryker-mutator/vitest-runner/package.json', JSON.stringify({ name: '@stryker-mutator/vitest-runner', version: '10.1.1', exports: { '.': './dist/src/index.js' } }));
     repo.write('web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js', 'export const strykerPlugins = [];\n');
-    const config = JSON.parse(readFileSync(join(repo.root, '.claude/quality-gates.json'), 'utf8'));
-    config.checks = { 'stryker-js': { sandbox: 'repo', vitestConfig: 'vitest.mutation.config.ts' } };
-    config.stacks.python = { paths: ['tools'] };
-    config.stacks.dotnet = { paths: ['app'], solution: 'app/Demo.slnx' };
-    repo.write('.claude/quality-gates.json', JSON.stringify(config));
+    repo.configure((config) => {
+      config.checks = { 'stryker-js': { sandbox: 'repo', vitestConfig: 'vitest.mutation.config.ts' } };
+      config.stacks.python = { paths: ['tools'] };
+      config.stacks.dotnet = { paths: ['app'], solution: 'app/Demo.slnx' };
+    });
     const { result } = await repo.gate(only('stryker-js'));
     expect(result('stryker-js')).toMatchObject({ status: 'PASS', details: { files: ['web/src/app.ts'] } });
-    const written = JSON.parse(readFileSync(repo.calls('stryker').at(-1)[1], 'utf8'));
+    const written = parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'));
     expect(written).toMatchObject({
       mutate: ['web/src/app.ts'],
       vitest: { configFile: 'web/vitest.mutation.config.ts' },
       plugins: [join(repo.root, 'web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js').replaceAll('\\', '/')],
-      ignorePatterns: expect.arrayContaining(['app', 'tools', '.metrics/quality-gates', '**/bin', '**/obj']),
+      ignorePatterns: arrayContaining(['app', 'tools', '.metrics/quality-gates', '**/bin', '**/obj']),
     });
   });
 
   test('sandbox "repo" with a Vitest runner whose package.json names no usable entry is ERROR saying so', async () => {
     const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
     repo.write('web/node_modules/@stryker-mutator/vitest-runner/package.json', JSON.stringify({ name: '@stryker-mutator/vitest-runner', version: '10.1.1', exports: { '.': { require: './dist/index.cjs' } } }));
-    const config = JSON.parse(readFileSync(join(repo.root, '.claude/quality-gates.json'), 'utf8'));
-    config.checks = { 'stryker-js': { sandbox: 'repo' } };
-    repo.write('.claude/quality-gates.json', JSON.stringify(config));
+    repo.configure((config) => {
+      config.checks = { 'stryker-js': { sandbox: 'repo' } };
+    });
     expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
       status: 'ERROR',
-      error: expect.stringMatching(/@stryker-mutator\/vitest-runner's package\.json has no import or default entry for "\." in exports/),
+      error: matching(/@stryker-mutator\/vitest-runner's package\.json has no import or default entry for "\." in exports/),
     });
   });
 
@@ -289,7 +291,7 @@ process.exit(1);`,
     repo.commitAll('second file');
     expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
       status: 'ERROR',
-      error: expect.stringMatching(/StrykerJS instrumented 1 of 2 planned files/),
+      error: matching(/StrykerJS instrumented 1 of 2 planned files/),
     });
   });
 
@@ -303,7 +305,7 @@ process.exit(1);`,
     repo.commitAll('blanket');
     expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
       status: 'FAIL',
-      findings: [{ file: 'web/src/app.ts', line: 1, message: expect.stringMatching(/disables all mutators/) }],
+      findings: [{ file: 'web/src/app.ts', line: 1, message: matching(/disables all mutators/) }],
     });
   });
 
@@ -311,14 +313,14 @@ process.exit(1);`,
     const survived = jsRepo({ stryker: strykerJs({ mutants: [mutant('Survived', 1, 'ArrowFunction')], exit: 1 }) });
     expect((await survived.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({ status: 'FAIL', findings: [{ file: 'web/src/app.ts', line: 1 }] });
     const broken = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1)], exit: 1 }) });
-    expect((await broken.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/exited 1 without a survivor/) });
+    expect((await broken.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({ status: 'ERROR', error: matching(/exited 1 without a survivor/) });
   });
 
   test('without the Vitest runner in the lock file it is ERROR naming the install', async () => {
     const repo = jsRepo({ stryker: strykerJs() }, { '@stryker-mutator/core': '10.1.1', vitest: '2.1.8' });
     expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
       status: 'ERROR',
-      error: expect.stringMatching(/@stryker-mutator\/vitest-runner is not installed.*npm install --save-dev @stryker-mutator\/vitest-runner/),
+      error: matching(/@stryker-mutator\/vitest-runner is not installed.*npm install --save-dev @stryker-mutator\/vitest-runner/),
     });
   });
 });
