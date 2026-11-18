@@ -73,7 +73,8 @@ const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
 export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, changes, limit }) {
   /**
    * An ERROR result keeps what the phases before the error had listed.
-   * @param {string} message @param {Partial<TsCrapResult>} [listed] @returns {TsCrapResult}
+   * @param {string} message @param {Partial<Pick<TsCrapResult, 'functions' | 'findings' | 'synthetic'>>} [listed]
+   * @returns {TsCrapResult}
    */
   const mappingError = (message, listed) => ({ status: 'ERROR', functions: [], findings: [], synthetic: [], ...listed, error: `${file}: ${message}` });
   const input = checkedInput(file, source, rawCoverage, parse);

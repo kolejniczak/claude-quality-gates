@@ -156,8 +156,8 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
   });
 });
 
-// Characterisation: an ERROR result keeps what was listed before the error. No caller reads it,
-// but the phases of scoreTsCrap must not change it.
+// Characterisation: an ERROR result carries the synthetic constructors, functions and findings
+// listed before the error, as it always has.
 describe('an ERROR result keeps what was listed before the error', () => {
   const synthetic = transform === 'esbuild' ? [{ line: 10, reason: 'class field initializers (no constructor in the source)' }] : [];
 
