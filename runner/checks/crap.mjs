@@ -79,18 +79,23 @@ export function evaluateCrap(input) {
   }
 
   if (problems.length > 0) return fail(problems.join('; '));
+  return verdict(out, scoredFiles.length);
+}
+
+/**
+ * FAIL on any finding, SKIP when no changed method was scored, PASS otherwise.
+ * @param {CrapEvaluation} out
+ * @param {number} scoredFiles how many changed files were in scope
+ * @returns {CrapEvaluation}
+ */
+function verdict(out, scoredFiles) {
   if (out.findings.length > 0) return { ...out, status: 'FAIL' };
-  if (out.methods.length === 0) {
-    return {
-      ...out,
-      status: 'SKIP',
-      skipReason:
-        scoredFiles.length === 0
-          ? 'no changed production C# file in scope'
-          : `no changed method in ${scoredFiles.length} changed C# file(s)`,
-    };
-  }
-  return out;
+  if (out.methods.length > 0) return out;
+  const skipReason =
+    scoredFiles === 0
+      ? 'no changed production C# file in scope'
+      : `no changed method in ${scoredFiles} changed C# file(s)`;
+  return { ...out, status: 'SKIP', skipReason };
 }
 
 /**
