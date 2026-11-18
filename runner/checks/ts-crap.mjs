@@ -397,15 +397,30 @@ function decisions(fn) {
   /** @param {Node} node */
   const visit = (node) => {
     if (node !== fn && isFunction(node)) return;
-    if (DECISION.has(node.type)) n++;
-    else if (is(node, 'SwitchCase') && node.test) n++;
-    else if (is(node, 'AssignmentExpression') && ['&&=', '||=', '??='].includes(node.operator)) n++;
-    else if ((is(node, 'MemberExpression') || is(node, 'CallExpression')) && node.optional) n++;
+    if (isDecision(node)) n++;
     for (const child of children(node)) visit(child);
   };
   visit(fn);
   return n;
 }
+
+/**
+ * Node types that are a decision point only in some forms: a case with a test (not `default`), a
+ * logical assignment, and an optional member access or call.
+ * @type {{ [T in `${Node['type']}`]?: (node: NodeOfType<T>) => boolean }}
+ */
+const DECIDES_WHEN = {
+  SwitchCase: (node) => node.test !== null,
+  AssignmentExpression: (node) => ['&&=', '||=', '??='].includes(node.operator),
+  MemberExpression: (node) => node.optional,
+  CallExpression: (node) => node.optional,
+};
+
+/** A decision point: always for the DECISION types, and for the others in DECIDES_WHEN's forms. @param {Node} node */
+const isDecision = (node) => {
+  const when = /** @type {((node: Node) => boolean) | undefined} */ (DECIDES_WHEN[`${node.type}`]);
+  return DECISION.has(node.type) || when?.(node) === true;
+};
 
 /** @param {Fn} fn @param {Unit['owner']} owner @param {Node[]} parents @param {string} source */
 function nameOf(fn, owner, parents, source) {
