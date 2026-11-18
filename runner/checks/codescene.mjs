@@ -11,8 +11,11 @@
 // - `cs delta --output-format json --include-metadata [<base> | --staged]` lists files with
 //   findings or a score change: `{ metadata, results: [{ name, old-score?, new-score?, findings }] }`.
 //   Other changed files, and a listed file without a `new-score` key, are scored with
-//   `cs review --output-format json <file>`, which prints `{ score, review }`. An explicit null
-//   score, from either, means cs returned no score; output of any other shape cannot be read.
+//   `cs review --output-format json <file>`, which prints `{ score, review }`. cs review reads
+//   the working-tree file in every mode. At commit that is the staged content only as far as
+//   `git status` sees: every file scored here is inside a stack path, and commit mode refuses
+//   unstaged changes there (push mode refuses uncommitted ones). An explicit null score, from
+//   either, means cs returned no score; output of any other shape cannot be read.
 //   Both are ERROR naming the file, and every other file is still scored. A file with no score is
 //   waived instead when `codescene.unscored` lists it for its current git blob id: a note, not an error.
 //   Every file waived is SKIP, since nothing was measured; a listed file that now scores gets a note.

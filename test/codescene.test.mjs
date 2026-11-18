@@ -474,6 +474,19 @@ describe('codescene', () => {
     expect(repo.calls('cs')).toContainEqual(['delta', '--output-format', 'json', '--include-metadata', '--staged']);
   });
 
+  // cs review reads the working tree, so at commit it would score content that is not committed.
+  // The scope refuses that state first: neither cs delta nor cs review runs.
+  test('at commit, a source file with a staged change and a different unstaged one is refused before cs runs', async () => {
+    const repo = gateRepo({ tools: { cs: result(noIssues) } });
+    repo.write('app/src/Demo.Core/Money.cs', 'class Money { int Staged() => 8; }\n');
+    repo.git('add', '-A');
+    repo.write('app/src/Demo.Core/Money.cs', 'class Money { }\n');
+    const { code, output } = await repo.gate(['--mode', 'commit', '--only', 'codescene']);
+    expect(code).toBe(1);
+    expect(output).toMatch(/ERROR scope: .*unstaged changes: app\/src\/Demo\.Core\/Money\.cs/);
+    expect(repo.calls('cs')).toEqual([]);
+  });
+
   test('output it cannot read is ERROR', async () => {
     const repo = csRepo({ cs: cs({ delta: 'not json' }) });
     expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/cs delta output cannot be read/) });
