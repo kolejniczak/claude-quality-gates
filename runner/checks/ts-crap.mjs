@@ -81,16 +81,8 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
   out.synthetic.push(...mapped.synthetic);
   if (mapped.error) return mappingError(mapped.error);
 
-  for (const [id, st] of Object.entries(coverage.statementMap)) {
-    // A statement that spans a whole function (`const f = () => …`) runs in the enclosing scope.
-    const owners = units.filter((u) => within(st.start, u.start, u.end) && !spans(st, u));
-    const unit = innermost(owners, (u) => [u.start, u.end]);
-    const crossed = units.find((u) => !owners.includes(u) && !spans(st, u) && before(st.start, u.start) && endsInside(st.end, u));
-    if ((unit && !endsWithin(st.end, unit.end)) || crossed) {
-      return mappingError(`statement at ${st.start.line}:${st.start.column}-${st.end.line}:${st.end.column} straddles a function boundary`);
-    }
-    unit?.statements.push(id);
-  }
+  const straddle = assignStatements(coverage.statementMap, units);
+  if (straddle) return mappingError(straddle);
 
   for (const unit of units) {
     const where = `${unit.name} (line ${unit.start.line})`;
@@ -226,6 +218,34 @@ function mapFunctions(fnMap, units, classes) {
 function isSyntheticConstructor(classes, at) {
   const cls = classes.find((c) => same(c.loc.start, at));
   return cls !== undefined && !cls.body.body.some((m) => is(m, 'MethodDefinition') && m.kind === 'constructor');
+}
+
+/**
+ * Phase 4: each Istanbul statement goes to the innermost unit that contains its start.
+ * @param {FileCoverage['statementMap']} statementMap @param {Unit[]} units
+ * @returns {string | undefined} the mapping error for a statement that straddles a function boundary
+ */
+function assignStatements(statementMap, units) {
+  for (const [id, st] of Object.entries(statementMap)) {
+    // A statement that spans a whole function (`const f = () => …`) runs in the enclosing scope.
+    const owners = units.filter((u) => within(st.start, u.start, u.end) && !spans(st, u));
+    const unit = innermost(owners, (u) => [u.start, u.end]);
+    if (straddles(st, unit, owners, units)) {
+      return `statement at ${st.start.line}:${st.start.column}-${st.end.line}:${st.end.column} straddles a function boundary`;
+    }
+    unit?.statements.push(id);
+  }
+  return undefined;
+}
+
+/**
+ * The statement ends after the last line of the unit it starts in, or starts before a unit it
+ * neither belongs to nor spans and ends inside it.
+ * @param {Loc} st @param {Unit | undefined} unit @param {Unit[]} owners @param {Unit[]} units
+ */
+function straddles(st, unit, owners, units) {
+  const leaves = unit !== undefined && !endsWithin(st.end, unit.end);
+  return leaves || units.some((u) => !owners.includes(u) && !spans(st, u) && before(st.start, u.start) && endsInside(st.end, u));
 }
 
 /**
