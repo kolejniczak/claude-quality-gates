@@ -72,20 +72,9 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
   const out = { status: 'PASS', functions: [], findings: [], synthetic: [] };
   /** @param {string} message @returns {TsCrapResult} */
   const mappingError = (message) => ({ ...out, status: 'ERROR', error: `${file}: ${message}` });
-  if (!rawCoverage) return mappingError('no Istanbul coverage for this file; was it excluded from coverage, or not under test?');
-  const coverage = readCoverage(rawCoverage);
-  if (typeof coverage === 'string') return mappingError(`malformed Istanbul coverage: ${coverage}`);
-
-  let ast;
-  try {
-    ast = parse(source, { loc: true, range: true, jsx: /\.[cm]?[jt]sx$/.test(file) });
-  } catch (e) {
-    return mappingError(`cannot be parsed: ${errorMessage(e)}`);
-  }
-  if (!isNode(ast)) return mappingError('the parser returned no syntax tree');
-  // Everything below reads each node's loc and range; check them once for the whole tree.
-  const unlocated = findUnlocated(ast);
-  if (unlocated) return mappingError(`the parser returned a ${unlocated.type} node without loc or range`);
+  const input = checkedInput(file, source, rawCoverage, parse);
+  if (typeof input === 'string') return mappingError(input);
+  const { coverage, ast } = input;
 
   /** @type {Unit[]} */
   const units = [];
@@ -163,6 +152,37 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
     }
   }
   return { ...out, status: out.findings.length ? 'FAIL' : 'PASS' };
+}
+
+/**
+ * Phase 1: the file's coverage, checked, and its syntax tree, with every node located.
+ * @param {string} file @param {string} source @param {unknown} rawCoverage
+ * @param {(code: string, options: object) => unknown} parse
+ * @returns {{ coverage: FileCoverage, ast: Node } | string} the input, or the mapping error
+ */
+function checkedInput(file, source, rawCoverage, parse) {
+  if (!rawCoverage) return 'no Istanbul coverage for this file; was it excluded from coverage, or not under test?';
+  const coverage = readCoverage(rawCoverage);
+  if (typeof coverage === 'string') return `malformed Istanbul coverage: ${coverage}`;
+  const ast = locatedTree(file, source, parse);
+  return typeof ast === 'string' ? ast : { coverage, ast };
+}
+
+/**
+ * The parsed source, checked once for the whole tree: everything after reads each node's loc and range.
+ * @param {string} file @param {string} source @param {(code: string, options: object) => unknown} parse
+ * @returns {Node | string} the tree, or the mapping error
+ */
+function locatedTree(file, source, parse) {
+  let ast;
+  try {
+    ast = parse(source, { loc: true, range: true, jsx: /\.[cm]?[jt]sx$/.test(file) });
+  } catch (e) {
+    return `cannot be parsed: ${errorMessage(e)}`;
+  }
+  if (!isNode(ast)) return 'the parser returned no syntax tree';
+  const unlocated = findUnlocated(ast);
+  return unlocated ? `the parser returned a ${unlocated.type} node without loc or range` : ast;
 }
 
 /**
