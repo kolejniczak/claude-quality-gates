@@ -58,6 +58,8 @@ const DECISION = new Set([
   'WhileStatement', 'DoWhileStatement', 'CatchClause', 'LogicalExpression', 'AssignmentPattern',
 ]);
 const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
+/** Keys that hold a node's position or its parent, not its children. */
+const NOT_CHILDREN = new Set(['parent', 'loc', 'range']);
 
 /**
  * Scores one file in five phases: check the input, collect the units, map Istanbul's functions
@@ -382,7 +384,7 @@ function children(node) {
   /** @type {Node[]} */
   const out = [];
   for (const [key, value] of Object.entries(node)) {
-    if (key === 'parent' || key === 'loc' || key === 'range') continue;
+    if (NOT_CHILDREN.has(key)) continue;
     if (Array.isArray(value)) out.push(.../** @type {unknown[]} */ (value).filter(isNode));
     else if (isNode(value)) out.push(value);
   }
