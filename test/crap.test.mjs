@@ -129,10 +129,85 @@ describe('evaluateCrap: verdict', () => {
     expect(result.status).toBe('SKIP');
   });
 
+  // Characterisation tests: what is in scope, and the reasons and errors that report it.
+  test.each([
+    ['a file of an excluded assembly', { 'tests/Demo.Core.Tests/CalcTests.cs': 'all' }, 'no changed production C# file in scope'],
+    ['a non-C# file and a generated file', { 'README.md': 'all', 'src/Demo.Core/obj/Regex.g.cs': 'all' }, 'no changed production C# file in scope'],
+    ['a changed file with no changed method', { [CALC]: [30] }, 'no changed method in 1 changed C# file(s)'],
+  ])('the SKIP reason for %s', (_, changes, skipReason) => {
+    expect(run({ changes: /** @type {Record<string, import('../runner/checks/crap.mjs').FileChange>} */ (changes) })).toMatchObject({
+      status: 'SKIP',
+      skipReason,
+    });
+  });
+
+  test('lists every scope problem in file order and reads no source', () => {
+    /** @type {string[]} */
+    const read = [];
+    const readSource = (/** @type {string} */ file) => (read.push(file), source({}));
+    const result = run({ changes: { 'z/B.cs': [1], 'a/A.cs': [1] }, readSource });
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      error: 'a/A.cs belongs to no project (no .csproj above it); z/B.cs belongs to no project (no .csproj above it)',
+    });
+    expect(read).toEqual([]);
+  });
+
+  test('leaves out the methods of an excluded assembly in a scored file', () => {
+    const file = `${ROOT}\\src\\Demo.Core\\Calc.cs`;
+    /** @param {string} pkg @param {string} name @param {number} line */
+    const pkgXml = (pkg, name, line) =>
+      `<package name="${pkg}"><classes><class name="Demo.Core.Calc" filename="${file}"><methods>` +
+      `<method name="${name}" signature="()" complexity="1"><lines><line number="${line}" hits="1" /></lines></method>` +
+      `</methods></class></classes></package>`;
+    const text = `<coverage><packages>${pkgXml('Demo.Core', 'Half', 10)}${pkgXml('Demo.Core.Tests', 'Shim', 30)}</packages></coverage>`;
+    const result = run({ reports: [{ path: 'r.cobertura.xml', text }] });
+    expect(result.methods.map((m) => m.method)).toEqual(['Half']);
+  });
+
   test('is ERROR when a changed project is missing from coverage', () => {
     const result = run({ changes: { [CALC]: [11], 'src/Demo.Http/Endpoint.cs': [3] } });
     expect(result.status).toBe('ERROR');
     expect(result.error).toMatch(/Demo\.Http.*missing from coverage/);
+  });
+
+  // Characterisation test: an ERROR from scoping still carries what the in-scope files scored.
+  test('a scope ERROR keeps the methods, findings and markers of the files in scope', () => {
+    /** @type {string[]} */
+    const read = [];
+    const readSource = (/** @type {string} */ file) => {
+      read.push(file);
+      return source({ 19: '    // crap-allow: 31' });
+    };
+    const result = run({ changes: { [CALC]: 'all', 'src/Demo.Http/Endpoint.cs': [3] }, readSource });
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      error: 'project Demo.Http (src/Demo.Http) is changed but missing from coverage',
+    });
+    expect(read).toEqual([CALC]);
+    expect(result.methods.map((m) => [m.method, m.startLine])).toEqual([
+      ['ctor', 5],
+      ['Half', 10],
+      ['Half (lambda 2_0)', 15],
+      ['Untested', 20],
+      ['RunAsync', 40],
+      ['Recorded', 70],
+    ]);
+    expect(result.markers).toEqual([
+      {
+        file: CALC,
+        line: 19,
+        ceiling: 31,
+        reason: '',
+        method: 'Untested',
+        problem: 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>',
+      },
+    ]);
+    expect(result.findings.map((f) => [f.line, f.method, f.message])).toEqual([
+      [19, 'Untested', 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>'],
+      [20, 'Untested', 'CRAP 30.00 reaches the limit 10 (complexity 5, coverage 0%)'],
+      [40, 'RunAsync', 'CRAP 12.01 reaches the limit 10 (complexity 12, coverage 96.15%)'],
+    ]);
   });
 
   test('is ERROR when a changed C# file belongs to no project', () => {
@@ -181,6 +256,35 @@ describe('evaluateCrap: crap-allow markers', () => {
     const result = run({ changes: { [CALC]: [21] }, readSource });
     expect(result.status).toBe('FAIL');
     expect(result.findings[0].message).toMatch(/reason/);
+  });
+
+  // Characterisation tests: each marker problem, and how a marker's ceiling shows in a breach.
+  test('a marker without a score fails the gate, keeping its text as the reason', () => {
+    const readSource = () => source({ 19: '    // crap-allow: because ' });
+    const result = run({ changes: { [CALC]: [21] }, readSource });
+    const problem = 'crap-allow marker has no score: use // crap-allow: <score> — <reason>';
+    expect(result.status).toBe('FAIL');
+    expect(result.markers).toEqual([{ file: CALC, line: 19, ceiling: null, reason: 'because', method: 'Untested', problem }]);
+    expect(result.findings[0]).toEqual({ file: CALC, line: 19, method: 'Untested', message: problem });
+  });
+
+  test('a marker after the last scored method fails the gate, naming no method', () => {
+    const readSource = () => source({ 79: '// crap-allow: 50 — nothing follows' });
+    const result = run({ changes: { [CALC]: [11] }, readSource });
+    const problem = 'crap-allow marker is not followed by any scored method';
+    expect(result.status).toBe('FAIL');
+    expect(result.markers).toEqual([{ file: CALC, line: 79, ceiling: 50, reason: 'nothing follows', method: null, problem }]);
+    expect(result.findings).toEqual([{ file: CALC, line: 79, method: '?', message: problem }]);
+  });
+
+  test('a method over its crap-allow ceiling is reported against the ceiling, not the limit', () => {
+    const readSource = () => source({ 38: '    // crap-allow: 12 — compiler-generated branches  ' });
+    const result = run({ changes: { [CALC]: [45] }, readSource });
+    expect(result.markers[0].reason).toBe('compiler-generated branches');
+    expect(scored(result, 'RunAsync')).toMatchObject({ ceiling: 12, allowed: true });
+    expect(result.findings.map((f) => f.message)).toEqual([
+      'CRAP 12.01 exceeds its crap-allow ceiling 12 (complexity 12, coverage 96.15%)',
+    ]);
   });
 
   test('lists markers of changed files even when their method is out of scope', () => {
@@ -294,6 +398,14 @@ describe('evaluateCrap: merging reports', () => {
     expect(result).toMatchObject({ status: 'SKIP', skipReason: 'no changed method in 1 changed C# file(s)', methods: [] });
   });
 
+  test('a covered file that belongs to no project does not stop the scoring', () => {
+    const report = cobertura('r.cobertura.xml', [
+      { filename: `${ROOT}\\loose\\Thing.cs`, methods: [{ name: 'Loose', complexity: 1, lines: [[1, 1]] }] },
+      { methods: [{ name: 'Half', complexity: 1, lines: [[10, 1]] }] },
+    ]);
+    expect(run({ reports: [report] })).toMatchObject({ status: 'PASS', methods: [expect.objectContaining({ method: 'Half' })] });
+  });
+
   test('scores overloads, same name with different signatures, as separate methods', () => {
     const report = cobertura('r.cobertura.xml', onCalc([
       { name: 'Half', signature: '(int)', complexity: 1, lines: [[10, 1]] },
@@ -327,5 +439,9 @@ describe('displayNames', () => {
     ['Ns.Calc.<Items>d__3', 'MoveNext', 'Ns.Calc', 'Items'],
   ])('%s::%s is %s.%s', (rawClass, rawMethod, className, method) => {
     expect(displayNames(rawClass, rawMethod)).toEqual({ className, method });
+  });
+
+  test('does not split a class name on a dot inside generic arguments', () => {
+    expect(displayNames('Ns.Box<Ns.Item>.<Run>d__2', 'MoveNext')).toEqual({ className: 'Ns.Box<Ns.Item>', method: 'Run' });
   });
 });

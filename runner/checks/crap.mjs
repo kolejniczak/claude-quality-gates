@@ -67,80 +67,139 @@ export function evaluateCrap(input) {
   } catch (e) {
     return fail(errorMessage(e));
   }
+  const coveredMethods = all.filter((m) => !isExcludedAssembly(m.assembly));
 
-  const production = Object.keys(changes)
-    .filter((f) => f.endsWith('.cs') && !isGenerated(f))
-    .sort();
-  /** @type {string[]} */
-  const problems = [];
-  /** @type {string[]} */
-  const scoredFiles = [];
-  const coveredFiles = new Set(all.filter((m) => !isExcludedAssembly(m.assembly)).map((m) => m.file));
-  const coveredProjects = new Set();
-  for (const file of coveredFiles) {
-    const project = projectOf(file);
-    if (project) coveredProjects.add(project.dir);
-  }
-  for (const file of production) {
-    const project = projectOf(file);
-    if (!project) {
-      problems.push(`${file} belongs to no project (no .csproj above it)`);
-      continue;
-    }
-    if (isExcludedAssembly(project.name)) continue;
-    if (!coveredProjects.has(project.dir)) {
-      problems.push(`project ${project.name} (${project.dir}) is changed but missing from coverage`);
-      continue;
-    }
-    scoredFiles.push(file);
-  }
+  const { scoredFiles, problems } = scopeFiles(Object.keys(changes), coveredMethods, { projectOf, isExcludedAssembly });
 
   for (const file of scoredFiles) {
-    const inFile = all
-      .filter((m) => m.file === file && !isExcludedAssembly(m.assembly))
-      .map((m) => score(m, limit))
-      .sort((a, b) => a.startLine - b.startLine);
-    const markers = readMarkers(file, readSource(file), inFile);
-    out.markers.push(...markers);
-    for (const marker of markers) {
-      if (marker.problem) {
-        out.findings.push({ file, line: marker.line, method: marker.method ?? '?', message: marker.problem });
-      }
-    }
-    const change = changes[file];
-    for (const method of inFile) {
-      if (!overlaps(method, change)) continue;
-      out.methods.push(method);
-      if (breaches(method)) {
-        out.findings.push({
-          file,
-          line: method.startLine,
-          method: method.method,
-          crap: method.crap,
-          ceiling: method.ceiling,
-          message:
-            !method.allowed
-              ? `CRAP ${displayScore(method.crap)} reaches the limit ${limit} (complexity ${method.complexity}, coverage ${percent(method.coverage)})`
-              : `CRAP ${displayScore(method.crap)} exceeds its crap-allow ceiling ${method.ceiling} (complexity ${method.complexity}, coverage ${percent(method.coverage)})`,
-        });
-      }
-    }
+    const scored = scoreFile(file, coveredMethods, { change: changes[file], readSource, limit });
+    out.markers.push(...scored.markers);
+    out.findings.push(...scored.findings);
+    out.methods.push(...scored.methods);
   }
 
   if (problems.length > 0) return fail(problems.join('; '));
-  if (out.findings.length > 0) return { ...out, status: 'FAIL' };
-  if (out.methods.length === 0) {
-    return {
-      ...out,
-      status: 'SKIP',
-      skipReason:
-        scoredFiles.length === 0
-          ? 'no changed production C# file in scope'
-          : `no changed method in ${scoredFiles.length} changed C# file(s)`,
-    };
-  }
-  return out;
+  return verdict(out, scoredFiles.length);
 }
+
+/**
+ * FAIL on any finding, SKIP when no changed method was scored, PASS otherwise.
+ * @param {CrapEvaluation} out
+ * @param {number} scoredFileCount how many changed files were in scope
+ * @returns {CrapEvaluation}
+ */
+function verdict(out, scoredFileCount) {
+  if (out.findings.length > 0) return { ...out, status: 'FAIL' };
+  if (out.methods.length > 0) return out;
+  const skipReason =
+    scoredFileCount === 0
+      ? 'no changed production C# file in scope'
+      : `no changed method in ${scoredFileCount} changed C# file(s)`;
+  return { ...out, status: 'SKIP', skipReason };
+}
+
+/**
+ * @typedef {{ projectOf: (file: string) => Project | null, isExcludedAssembly: (name: string) => boolean }} Projects
+ *   which project a file belongs to, and whether an assembly is left out
+ * @typedef {{ scored: boolean, problem?: string }} FileScope
+ *   whether a changed file is scored, and the problem that makes the result ERROR, if any
+ * @typedef {{ change: FileChange | undefined, readSource: (file: string) => string, limit: number }} FileScoring
+ *   a file's change, how to read its source, and the CRAP limit
+ * @typedef {{ markers: Marker[], findings: CrapFinding[], methods: ScoredMethod[] }} ScoredFile
+ */
+
+/**
+ * Which changed files are scored, and the problems that make the result ERROR. A changed production
+ * C# file is scored when its project is covered; a file of an excluded assembly is neither scored
+ * nor a problem.
+ * @param {string[]} changed
+ * @param {RawMethod[]} coveredMethods methods of the assemblies that are not excluded
+ * @param {Projects} projects
+ * @returns {{ scoredFiles: string[], problems: string[] }}
+ */
+function scopeFiles(changed, coveredMethods, projects) {
+  const coveredProjects = new Set(
+    [...new Set(coveredMethods.map((m) => m.file))].flatMap((file) => projects.projectOf(file)?.dir ?? []),
+  );
+  const scopes = changed
+    .filter(isProductionSource)
+    .sort()
+    .map((file) => ({ file, ...fileScope(file, coveredProjects, projects) }));
+  return {
+    scoredFiles: scopes.filter((s) => s.scored).map((s) => s.file),
+    problems: scopes.flatMap((s) => s.problem ?? []),
+  };
+}
+
+/**
+ * @param {string} file
+ * @param {Set<string>} coveredProjects directories of the projects with coverage
+ * @param {Projects} projects
+ * @returns {FileScope}
+ */
+function fileScope(file, coveredProjects, { projectOf, isExcludedAssembly }) {
+  const project = projectOf(file);
+  if (!project) return { scored: false, problem: `${file} belongs to no project (no .csproj above it)` };
+  if (isExcludedAssembly(project.name)) return { scored: false };
+  if (!coveredProjects.has(project.dir)) {
+    return { scored: false, problem: `project ${project.name} (${project.dir}) is changed but missing from coverage` };
+  }
+  return { scored: true };
+}
+
+/**
+ * Scores one file: its markers, the methods that overlap its change, and its findings, marker
+ * problems first, then breaches in start-line order.
+ * @param {string} file
+ * @param {RawMethod[]} coveredMethods
+ * @param {FileScoring} scoring
+ * @returns {ScoredFile}
+ */
+function scoreFile(file, coveredMethods, { change, readSource, limit }) {
+  const inFile = coveredMethods
+    .filter((m) => m.file === file)
+    .map((m) => score(m, limit))
+    .sort((a, b) => a.startLine - b.startLine);
+  const markers = readMarkers(file, readSource(file), inFile);
+  const methods = inFile.filter((method) => overlaps(method, change));
+  const findings = [
+    ...markers.flatMap((marker) => markerFinding(file, marker)),
+    ...methods.filter(breaches).map((method) => breachFinding(file, method, limit)),
+  ];
+  return { markers, findings, methods };
+}
+
+/**
+ * @param {string} file
+ * @param {Marker} marker
+ * @returns {CrapFinding[]} one finding for a marker with a problem, none otherwise
+ */
+function markerFinding(file, { line, method, problem }) {
+  return problem ? [{ file, line, method: method ?? '?', message: problem }] : [];
+}
+
+/**
+ * @param {string} file
+ * @param {ScoredMethod} method
+ * @param {number} limit
+ * @returns {CrapFinding}
+ */
+function breachFinding(file, method, limit) {
+  const measured = `complexity ${method.complexity}, coverage ${percent(method.coverage)}`;
+  return {
+    file,
+    line: method.startLine,
+    method: method.method,
+    crap: method.crap,
+    ceiling: method.ceiling,
+    message: method.allowed
+      ? `CRAP ${displayScore(method.crap)} exceeds its crap-allow ceiling ${method.ceiling} (${measured})`
+      : `CRAP ${displayScore(method.crap)} reaches the limit ${limit} (${measured})`,
+  };
+}
+
+/** @param {string} file */
+const isProductionSource = (file) => file.endsWith('.cs') && !isGenerated(file);
 
 /**
  * The limit is the first failing score; a crap-allow ceiling is the highest allowed score.
@@ -367,7 +426,7 @@ function splitTypeName(name) {
   for (const ch of name) {
     if (ch === '<') depth++;
     if (ch === '>') depth--;
-    if (ch === '.' && depth === 0 && current !== '') {
+    if (endsSegment(ch, depth, current)) {
       parts.push(current);
       current = '';
     } else {
@@ -377,6 +436,15 @@ function splitTypeName(name) {
   if (current) parts.push(current);
   return parts;
 }
+
+/**
+ * A dot outside angle brackets ends the segment before it, when there is one; any other dot is
+ * part of the name.
+ * @param {string} ch
+ * @param {number} depth how many angle brackets are open
+ * @param {string} current the segment so far
+ */
+const endsSegment = (ch, depth, current) => ch === '.' && depth === 0 && current !== '';
 
 const MARKER = /\/\/\s*crap-allow:(.*)$/;
 const MARKER_BODY = /^\s*(\d+(?:\.\d+)?)(?:\s*(?:—|–|--|-|:)\s*|\s+)?(.*)$/;
@@ -389,28 +457,63 @@ const MARKER_BODY = /^\s*(\d+(?:\.\d+)?)(?:\s*(?:—|–|--|-|:)\s*|\s+)?(.*)$/;
  * @returns {Marker[]}
  */
 function readMarkers(file, text, methods) {
-  /** @type {Marker[]} */
-  const markers = [];
-  text.split(/\r?\n/).forEach((content, index) => {
+  return text.split(/\r?\n/).flatMap((content, index) => {
     const m = MARKER.exec(content);
-    if (!m) return;
-    const line = index + 1;
-    const target = methods.find((x) => x.startLine > line) ?? null;
-    const body = MARKER_BODY.exec(m[1]);
-    const ceiling = body ? Number(body[1]) : null;
-    const reason = body ? body[2].trim() : m[1].trim();
-    /** @type {Marker} */
-    const marker = { file, line, ceiling, reason, method: target?.method ?? null };
-    if (ceiling === null) marker.problem = 'crap-allow marker has no score: use // crap-allow: <score> — <reason>';
-    else if (!reason) marker.problem = 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>';
-    else if (!target) marker.problem = 'crap-allow marker is not followed by any scored method';
-    if (!marker.problem && target && ceiling !== null) {
-      target.ceiling = ceiling;
-      target.allowed = true;
-    }
-    markers.push(marker);
+    return m ? [bindMarker(file, index + 1, m[1], methods)] : [];
   });
-  return markers;
+}
+
+/**
+ * A marker on a line, bound to the first scored method that starts after it. A valid marker sets
+ * that method's ceiling; an invalid one carries its problem.
+ * @param {string} file
+ * @param {number} line
+ * @param {string} text what follows `crap-allow:`
+ * @param {ScoredMethod[]} methods sorted by start line
+ * @returns {Marker}
+ */
+function bindMarker(file, line, text, methods) {
+  const target = methods.find((x) => x.startLine > line) ?? null;
+  const { ceiling, reason } = parseMarker(text);
+  /** @type {Marker} */
+  const marker = { file, line, ceiling, reason, method: target?.method ?? null };
+  const checked = checkMarker(ceiling, reason, target);
+  if ('problem' in checked) marker.problem = checked.problem;
+  else allowUpTo(checked.target, checked.ceiling);
+  return marker;
+}
+
+/**
+ * @param {string} text what follows `crap-allow:`
+ * @returns {{ ceiling: number | null, reason: string }}
+ */
+function parseMarker(text) {
+  const body = MARKER_BODY.exec(text);
+  if (!body) return { ceiling: null, reason: text.trim() };
+  return { ceiling: Number(body[1]), reason: body[2].trim() };
+}
+
+/**
+ * The marker's first problem, or the method and ceiling it allows.
+ * @param {number | null} ceiling
+ * @param {string} reason
+ * @param {ScoredMethod | null} target
+ * @returns {{ problem: string } | { target: ScoredMethod, ceiling: number }}
+ */
+function checkMarker(ceiling, reason, target) {
+  if (ceiling === null) return { problem: 'crap-allow marker has no score: use // crap-allow: <score> — <reason>' };
+  if (!reason) return { problem: 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>' };
+  if (!target) return { problem: 'crap-allow marker is not followed by any scored method' };
+  return { target, ceiling };
+}
+
+/**
+ * @param {ScoredMethod} method
+ * @param {number} ceiling
+ */
+function allowUpTo(method, ceiling) {
+  method.ceiling = ceiling;
+  method.allowed = true;
 }
 
 /**
