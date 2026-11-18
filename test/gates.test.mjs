@@ -506,6 +506,8 @@ describe('dotnet-tests and crap', () => {
     const call = repo.calls('dotnet').at(-1) ?? [];
     expect(call).toEqual(arrayContaining(['test', '--collect', 'Code Coverage;Format=cobertura']));
     expect(result('dotnet-tests')).toMatchObject({ status: 'PASS', toolVersion: 'dotnet 10.0.400' });
+    // The coverage folder reaches CRAP through the run, not through the public (machine-path-free) result.
+    expect(result('dotnet-tests')).not.toHaveProperty('details.coverageDir');
     expect(result('crap')).toMatchObject({
       status: 'FAIL',
       findings: [objectContaining({ method: 'Untested', file: 'app/src/Demo.Core/Calc.cs', line: 20, crap: 30 })],
@@ -533,6 +535,7 @@ describe('dotnet-tests and crap', () => {
     changeCalcLine(repo, 21);
     const { result } = await repo.gate(only('dotnet-tests,crap'));
     expect(result('dotnet-tests')).toMatchObject({ status: 'FAIL', findings: [{ message: 'Failed CalcTests.Halves [12 ms]' }] });
+    expect(result('dotnet-tests')).not.toHaveProperty('details.coverageDir');
     expect(result('crap')).toMatchObject({ status: 'ERROR', error: matching(/not trusted/) });
   });
 

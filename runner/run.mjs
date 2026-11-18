@@ -27,11 +27,13 @@ import { globMatch } from './glob.mjs';
 import { trackedFiles } from './mutation/common.mjs';
 
 /**
+ * An Outcome's `coverage` is the run-local handoff to a CRAP check: kept only on PASS, never in the result.
  * @typedef {'PASS' | 'FAIL' | 'ERROR' | 'SKIP'} Status
  * @typedef {{ file?: string, line?: number, message: string, [key: string]: unknown }} Finding
  * @typedef {{
  *   status: Status, findings?: Finding[], skipReason?: string, error?: string,
  *   reportPath?: string, details?: Record<string, unknown>, toolVersion?: string,
+ *   coverage?: import('./checks/coverage.mjs').Coverage,
  * }} Outcome
  * @typedef {{
  *   check: string, status: Status, required: boolean, kind: 'whole-area' | 'change-scoped',
@@ -43,6 +45,7 @@ import { trackedFiles } from './mutation/common.mjs';
  *   repoRoot: string, config: import('./config.mjs').Config, configHash: string,
  *   scope: import('./scope.mjs').Scope, outDir: string, policy: import('./config.mjs').Policy,
  *   results: Map<string, CheckResult>,
+ *   handoffs: Map<string, import('./checks/coverage.mjs').Coverage>,
  *   tool: (name: keyof typeof PINNED, fallback?: string[]) => Promise<{ command: string[], version: string }>,
  *   exec: (command: string[], args: string[], options?: { cwd?: string, env?: NodeJS.ProcessEnv }) => Promise<import('./exec.mjs').ToolRun>,
  *   rel: (path: string) => string,
@@ -155,6 +158,8 @@ export async function runGates(input) {
   mkdirSync(runDir, { recursive: true });
   /** @type {Map<string, CheckResult>} */
   const results = new Map();
+  /** @type {CheckContext['handoffs']} */
+  const handoffs = new Map();
   for (const check of CHECKS) {
     if (!check.applies(config)) continue;
     const policy = config.checks[check.name];
@@ -171,6 +176,7 @@ export async function runGates(input) {
       outDir,
       policy,
       results,
+      handoffs,
       now: input.now ?? (() => new Date()),
       rel: (p) => relative(input.repoRoot, p).replaceAll('\\', '/'),
       mutateTarget,
@@ -220,6 +226,8 @@ async function runCheck(check, ctx) {
   if (outcome.status === 'SKIP' && !outcome.skipReason) {
     outcome = { status: 'ERROR', error: 'check skipped without giving a reason' };
   }
+  // Only a passing run's coverage is handed on; the handoff stays out of the result.
+  if (outcome.status === 'PASS' && outcome.coverage) ctx.handoffs.set(check.name, outcome.coverage);
   return {
     check: check.name,
     status: outcome.status,

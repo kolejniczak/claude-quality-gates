@@ -64,6 +64,7 @@ export async function forChangedPackages(ctx, resolve, perPackage, version) {
 
 /**
  * One outcome from several packages: ERROR beats FAIL beats PASS; SKIP only when all skip.
+ * The packages' coverage handoffs are joined.
  * @param {import('../run.mjs').Outcome[]} outcomes
  * @returns {import('../run.mjs').Outcome}
  */
@@ -73,6 +74,8 @@ export function combine(outcomes) {
   const status = outcomes.reduce((s, o) => (rank[o.status] > rank[s] ? o.status : s), /** @type {import('../run.mjs').Status} */ ('SKIP'));
   const errors = outcomes.filter((o) => o.error).map((o) => o.error);
   const skips = outcomes.filter((o) => o.skipReason).map((o) => o.skipReason);
+  // Each package hands off its own coverage; the check hands off all of them.
+  const coverage = outcomes.flatMap((o) => (Array.isArray(o.coverage) ? o.coverage : []));
   return {
     status,
     findings: outcomes.flatMap((o) => o.findings ?? []),
@@ -80,6 +83,7 @@ export function combine(outcomes) {
     ...(status === 'SKIP' ? { skipReason: skips.join('; ') } : {}),
     reportPath: outcomes.find((o) => o.reportPath)?.reportPath,
     details: { packages: outcomes.map((o) => ({ status: o.status, ...o.details })) },
+    ...(coverage.length ? { coverage } : {}),
   };
 }
 

@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { upstreamCoverage } from './coverage.mjs';
 import { displayScore, evaluateCrap } from './crap.mjs';
 import { findProject } from './dotnet-projects.mjs';
 import { dotnetChanges } from './dotnet-tests.mjs';
@@ -19,14 +20,9 @@ export const crapCheck = {
  */
 function crapOutcome(ctx) {
     const dotnet = /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet);
-    const tests = ctx.results.get('dotnet-tests');
-    if (!tests) return { status: 'ERROR', error: 'the dotnet-tests check did not run in this run, so there is no coverage' };
-    if (tests.status === 'SKIP') return { status: 'SKIP', skipReason: `dotnet-tests skipped: ${tests.skipReason}` };
-    if (tests.status !== 'PASS') {
-      return { status: 'ERROR', error: `dotnet-tests is ${tests.status}; coverage from this run is not trusted` };
-    }
-    const coverageDir = tests.details?.coverageDir;
-    if (typeof coverageDir !== 'string' || !coverageDir) return { status: 'ERROR', error: 'dotnet-tests recorded no coverage folder' };
+    const upstream = upstreamCoverage(ctx, 'dotnet-tests');
+    if ('outcome' in upstream) return upstream.outcome;
+    const coverageDir = upstream.coverage.dir;
     const reports = readdirSync(coverageDir, { recursive: true })
       .map(String)
       .filter((f) => f.endsWith('.cobertura.xml'))

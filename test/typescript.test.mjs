@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { isObject, parseJson } from '../runner/json.mjs';
+import { runGates } from '../runner/run.mjs';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
 import { arrayContaining, containing, matching } from './support/match.mjs';
 
@@ -288,6 +289,17 @@ describe('vitest', () => {
     );
   });
 
+  test('hands its coverage to TS CRAP inside the run only: neither the result nor result.json carries it', async () => {
+    const repo = tsRepo({ vitest: vitestTool({ total: 3 }) });
+    const report = await runGates({ repoRoot: repo.root, mode: 'manual', only: ['vitest'] });
+    const result = report.results.find((r) => r.check === 'vitest');
+    expect(result).toMatchObject({ status: 'PASS' });
+    expect(result).not.toHaveProperty('coverage');
+    const written = parseJson(readFileSync(join(repo.root, /** @type {string} */ (report.reportPath)), 'utf8'));
+    expect(written).toMatchObject({ results: [{ check: 'vitest', status: 'PASS' }] });
+    expect(isObject(written) && Array.isArray(written.results) ? written.results[0] : null).not.toHaveProperty('coverage');
+  });
+
   test('a failing test FAILs naming it', async () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 3, failed: ['app > adds'], code: 1 }) });
     const { result } = await repo.gate(only('vitest'));
@@ -349,19 +361,25 @@ fs.mkdirSync(val('--coverage.reportsDirectory'), { recursive: true });
 fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), JSON.stringify({ [file]: { ...cov, path: file } }));`,
   );
 
-  /** @param {{ linkParser?: boolean, change?: (repo: import('./support/gate-repo.mjs').GateRepo) => void, vitest?: string }} [o] */
+  /**
+   * Packages (default `web`) whose fixture.tsx the feature branch changes.
+   * @param {{ linkParser?: boolean, change?: (repo: import('./support/gate-repo.mjs').GateRepo) => void, vitest?: string, packages?: string[] }} [o]
+   */
   function crapRepo(o = {}) {
+    const packages = o.packages ?? ['web'];
     const locked = { ...LOCKED, '@typescript-eslint/typescript-estree': estree };
-    const repo = gateRepo({ tools: { vitest: o.vitest ?? coveringVitest }, config: TS });
-    tsPackage(repo, 'web', locked, LOCKED);
-    if (o.linkParser !== false) {
-      mkdirSync(join(repo.root, 'web/node_modules/@typescript-eslint'), { recursive: true });
-      symlinkSync(fileURLToPath(new URL('../node_modules/@typescript-eslint/typescript-estree', import.meta.url)), join(repo.root, 'web/node_modules/@typescript-eslint/typescript-estree'), 'junction');
+    const repo = gateRepo({ tools: { vitest: o.vitest ?? coveringVitest }, config: { stacks: { typescript: { paths: packages } } } });
+    for (const pkg of packages) {
+      tsPackage(repo, pkg, locked, LOCKED);
+      if (o.linkParser !== false) {
+        mkdirSync(join(repo.root, `${pkg}/node_modules/@typescript-eslint`), { recursive: true });
+        symlinkSync(fileURLToPath(new URL('../node_modules/@typescript-eslint/typescript-estree', import.meta.url)), join(repo.root, `${pkg}/node_modules/@typescript-eslint/typescript-estree`), 'junction');
+      }
+      repo.write(`${pkg}/src/fixture.tsx`, fixtureSource.replace('export function unused', 'export function unusedOld'));
     }
-    repo.write('web/src/fixture.tsx', fixtureSource.replace('export function unused', 'export function unusedOld'));
-    repo.commitAll('web package');
+    repo.commitAll('packages');
     repo.git('checkout', '-q', '-b', 'feature');
-    (o.change ?? ((r) => r.write('web/src/fixture.tsx', fixtureSource)))(repo);
+    (o.change ?? ((r) => { for (const pkg of packages) r.write(`${pkg}/src/fixture.tsx`, fixtureSource); }))(repo);
     repo.commitAll('change fixture');
     return repo;
   }
@@ -378,6 +396,19 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
     });
     expect(output).toMatch(/^FAIL {2}ts-crap \[/m);
     expect(code).toBe(1);
+  });
+
+  test('scores the changed functions of every package, each from its own package\'s coverage', async () => {
+    const repo = crapRepo({ packages: ['web', 'api'] });
+    const { result } = await repo.gate(only('vitest,ts-crap'));
+    expect(result('ts-crap')).toMatchObject({
+      status: 'FAIL',
+      findings: [
+        { file: 'web/src/fixture.tsx', line: 32, message: 'unused: CRAP 12.00 >= 10 (complexity 3, coverage 0%)' },
+        { file: 'api/src/fixture.tsx', line: 32, message: 'unused: CRAP 12.00 >= 10 (complexity 3, coverage 0%)' },
+      ],
+      details: { functionsScored: 2 },
+    });
   });
 
   test('a changed source file missing from the coverage is ERROR; a changed test file is not scored', async () => {

@@ -37,8 +37,8 @@ export const dotnetTests = {
       '--results-directory',
       coverageDir,
     ]);
-    const base = { toolVersion: `dotnet ${version}`, reportPath: ctx.rel(coverageDir), details: { coverageDir } };
-    if (run.exitCode === 0) return { ...base, status: 'PASS' };
+    const base = { toolVersion: `dotnet ${version}`, reportPath: ctx.rel(coverageDir) };
+    if (run.exitCode === 0) return { ...base, status: 'PASS', coverage: { dir: coverageDir } };
     const failures = `${run.stdout}\n${run.stderr}`
       .split(/\r?\n/)
       .filter((l) => /\berror\b|^\s*Failed\s|Failed!/.test(l))
