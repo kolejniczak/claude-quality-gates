@@ -72,35 +72,10 @@ export function evaluateCrap(input) {
   const { scoredFiles, problems } = scopeFiles(Object.keys(changes), covered, projectOf, isExcludedAssembly);
 
   for (const file of scoredFiles) {
-    const inFile = covered
-      .filter((m) => m.file === file)
-      .map((m) => score(m, limit))
-      .sort((a, b) => a.startLine - b.startLine);
-    const markers = readMarkers(file, readSource(file), inFile);
-    out.markers.push(...markers);
-    for (const marker of markers) {
-      if (marker.problem) {
-        out.findings.push({ file, line: marker.line, method: marker.method ?? '?', message: marker.problem });
-      }
-    }
-    const change = changes[file];
-    for (const method of inFile) {
-      if (!overlaps(method, change)) continue;
-      out.methods.push(method);
-      if (breaches(method)) {
-        out.findings.push({
-          file,
-          line: method.startLine,
-          method: method.method,
-          crap: method.crap,
-          ceiling: method.ceiling,
-          message:
-            !method.allowed
-              ? `CRAP ${displayScore(method.crap)} reaches the limit ${limit} (complexity ${method.complexity}, coverage ${percent(method.coverage)})`
-              : `CRAP ${displayScore(method.crap)} exceeds its crap-allow ceiling ${method.ceiling} (complexity ${method.complexity}, coverage ${percent(method.coverage)})`,
-        });
-      }
-    }
+    const scored = scoreFile(file, covered, changes[file], readSource, limit);
+    out.markers.push(...scored.markers);
+    out.findings.push(...scored.findings);
+    out.methods.push(...scored.methods);
   }
 
   if (problems.length > 0) return fail(problems.join('; '));
@@ -158,8 +133,61 @@ function fileScope(file, project, coveredProjects, isExcludedAssembly) {
   return { scored: true };
 }
 
+/**
+ * Scores one file: its markers, the methods that overlap its change, and its findings, marker
+ * problems first, then breaches in start-line order.
+ * @param {string} file
+ * @param {RawMethod[]} covered
+ * @param {FileChange | undefined} change
+ * @param {(file: string) => string} readSource
+ * @param {number} limit
+ * @returns {{ markers: Marker[], findings: CrapFinding[], methods: ScoredMethod[] }}
+ */
+function scoreFile(file, covered, change, readSource, limit) {
+  const inFile = covered
+    .filter((m) => m.file === file)
+    .map((m) => score(m, limit))
+    .sort((a, b) => a.startLine - b.startLine);
+  const markers = readMarkers(file, readSource(file), inFile);
+  const methods = inFile.filter((method) => overlaps(method, change));
+  const findings = [
+    ...markers.flatMap((marker) => markerFinding(file, marker)),
+    ...methods.filter(breaches).map((method) => breachFinding(file, method, limit)),
+  ];
+  return { markers, findings, methods };
+}
+
+/**
+ * @param {string} file
+ * @param {Marker} marker
+ * @returns {CrapFinding[]} one finding for a marker with a problem, none otherwise
+ */
+function markerFinding(file, { line, method, problem }) {
+  return problem ? [{ file, line, method: method ?? '?', message: problem }] : [];
+}
+
+/**
+ * @param {string} file
+ * @param {ScoredMethod} method
+ * @param {number} limit
+ * @returns {CrapFinding}
+ */
+function breachFinding(file, method, limit) {
+  const measured = `complexity ${method.complexity}, coverage ${percent(method.coverage)}`;
+  return {
+    file,
+    line: method.startLine,
+    method: method.method,
+    crap: method.crap,
+    ceiling: method.ceiling,
+    message: method.allowed
+      ? `CRAP ${displayScore(method.crap)} exceeds its crap-allow ceiling ${method.ceiling} (${measured})`
+      : `CRAP ${displayScore(method.crap)} reaches the limit ${limit} (${measured})`,
+  };
+}
+
 /** @param {string} file */
-const isProductionSource = (file) => file.endsWith('.cs') && !isGenerated(file);
+const isProductionSource =(file) => file.endsWith('.cs') && !isGenerated(file);
 
 /**
  * The limit is the first failing score; a crap-allow ceiling is the highest allowed score.
