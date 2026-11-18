@@ -296,22 +296,46 @@ function findingFor(file, fn, limit) {
  * @returns {FileCoverage | string}
  */
 export function readCoverage(value) {
-  if (!isObject(value) || !isObject(value.statementMap) || !isObject(value.s) || !isObject(value.fnMap) || !isObject(value.f)) {
-    return 'no statementMap, s, fnMap or f';
+  if (!isFileCoverage(value)) return 'no statementMap, s, fnMap or f';
+  return statementError(value) ?? functionError(value) ?? countError(value) ?? /** @type {FileCoverage} */ (value);
+}
+
+/**
+ * Istanbul's four maps, not yet checked inside.
+ * @typedef {Record<'statementMap' | 's' | 'fnMap' | 'f', Record<string, unknown>>} RawCoverage
+ */
+
+/** Is file coverage: an object with the four maps. @param {unknown} v @returns {v is RawCoverage} */
+const isFileCoverage = (v) => isObject(v) && [v.statementMap, v.s, v.fnMap, v.f].every(isObject);
+
+/** Is a function entry: a name and a location, and a declaration location if any. @param {unknown} v */
+const isFunctionEntry = (v) => isObject(v) && typeof v.name === 'string' && isLoc(v.loc) && optional(isLoc)(v.decl);
+
+/**
+ * The id of the first entry `check` rejects, in the map's order.
+ * @param {Record<string, unknown>} map @param {(v: unknown) => boolean} check
+ */
+const firstFailing = (map, check) => Object.keys(map).find((id) => !check(map[id]));
+
+/** @param {RawCoverage} cov @returns {string | undefined} */
+function statementError(cov) {
+  const id = firstFailing(cov.statementMap, isLoc);
+  return id === undefined ? undefined : `statement ${id} has no start and end line`;
+}
+
+/** @param {RawCoverage} cov @returns {string | undefined} */
+function functionError(cov) {
+  const id = firstFailing(cov.fnMap, isFunctionEntry);
+  return id === undefined ? undefined : `function ${id} has no name or location`;
+}
+
+/** The statement hit counts, then the function call counts. @param {RawCoverage} cov @returns {string | undefined} */
+function countError(cov) {
+  for (const key of /** @type {const} */ (['s', 'f'])) {
+    const id = firstFailing(cov[key], isNumber);
+    if (id !== undefined) return `${key}["${id}"] is not a count`;
   }
-  for (const [id, st] of Object.entries(value.statementMap)) {
-    if (!isLoc(st)) return `statement ${id} has no start and end line`;
-  }
-  for (const [id, fn] of Object.entries(value.fnMap)) {
-    if (!isObject(fn) || typeof fn.name !== 'string' || !isLoc(fn.loc) || (fn.decl !== undefined && !isLoc(fn.decl))) {
-      return `function ${id} has no name or location`;
-    }
-  }
-  for (const [key, counts] of Object.entries({ s: value.s, f: value.f })) {
-    const bad = Object.entries(counts).find(([, n]) => typeof n !== 'number');
-    if (bad) return `${key}["${bad[0]}"] is not a count`;
-  }
-  return /** @type {FileCoverage} */ (value);
+  return undefined;
 }
 
 /** @param {unknown} v @returns {v is Pos} */
