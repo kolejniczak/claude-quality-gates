@@ -77,20 +77,9 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
   const { coverage, ast } = input;
   const { units, classes } = collectUnits(ast, source);
 
-  for (const [id, fn] of Object.entries(coverage.fnMap)) {
-    const at = fn.decl?.start ?? fn.loc.start;
-    const unit = innermost(units.filter((u) => within(at, u.ownerStart, u.ownerEnd)), (u) => [u.ownerStart, u.ownerEnd]);
-    if (unit) {
-      unit.fns.push(id);
-      continue;
-    }
-    const cls = classes.find((c) => same(c.loc.start, at));
-    if (cls && !cls.body.body.some((m) => is(m, 'MethodDefinition') && m.kind === 'constructor')) {
-      out.synthetic.push({ line: at.line, reason: 'class field initializers (no constructor in the source)' });
-      continue;
-    }
-    return mappingError(`Istanbul function "${fn.name}" at ${at.line}:${at.column} matches no function in the source; is the coverage stale?`);
-  }
+  const mapped = mapFunctions(coverage.fnMap, units, classes);
+  out.synthetic.push(...mapped.synthetic);
+  if (mapped.error) return mappingError(mapped.error);
 
   for (const [id, st] of Object.entries(coverage.statementMap)) {
     // A statement that spans a whole function (`const f = () => …`) runs in the enclosing scope.
@@ -208,6 +197,35 @@ function ownerOf(fn, parent) {
   if (!parent) return fn;
   if (isMember(parent)) return parent.value === fn ? parent : fn;
   return is(parent, 'VariableDeclarator') && parent.init === fn ? parent : fn;
+}
+
+/**
+ * Phase 3: each Istanbul function goes to the innermost unit whose owner contains its
+ * declaration. A synthetic constructor is listed instead; anything else unmatched is an error.
+ * @param {FileCoverage['fnMap']} fnMap @param {Unit[]} units @param {Class[]} classes
+ * @returns {{ synthetic: TsCrapResult['synthetic'], error?: string }} the synthetic constructors listed, up to any error
+ */
+function mapFunctions(fnMap, units, classes) {
+  /** @type {TsCrapResult['synthetic']} */
+  const synthetic = [];
+  for (const [id, fn] of Object.entries(fnMap)) {
+    const at = fn.decl?.start ?? fn.loc.start;
+    const unit = innermost(units.filter((u) => within(at, u.ownerStart, u.ownerEnd)), (u) => [u.ownerStart, u.ownerEnd]);
+    if (unit) unit.fns.push(id);
+    else if (isSyntheticConstructor(classes, at)) synthetic.push({ line: at.line, reason: 'class field initializers (no constructor in the source)' });
+    else return { synthetic, error: `Istanbul function "${fn.name}" at ${at.line}:${at.column} matches no function in the source; is the coverage stale?` };
+  }
+  return { synthetic };
+}
+
+/**
+ * Istanbul's function at `at` is the constructor a transform writes for class field
+ * initializers: a class starts there and has no constructor in the source.
+ * @param {Class[]} classes @param {Pos} at
+ */
+function isSyntheticConstructor(classes, at) {
+  const cls = classes.find((c) => same(c.loc.start, at));
+  return cls !== undefined && !cls.body.body.some((m) => is(m, 'MethodDefinition') && m.kind === 'constructor');
 }
 
 /**
