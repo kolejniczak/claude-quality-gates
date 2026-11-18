@@ -291,6 +291,88 @@ describe('codescene', () => {
       });
     });
 
+    describe('every file in scope waived', () => {
+      const calc = 'app/src/Demo.Core/Calc.cs';
+      // git's blob id of "class Calc { }\n", the content csRepo commits.
+      const calcBlob = '5bcaf49b93142a1d9fe9265bee89935d9124412b';
+      const both = { checks: { codescene: { unscored: [{ path: money, blob: moneyBlob, reason }, { path: calc, blob: calcBlob, reason }] } } };
+
+      test('is SKIP saying CodeScene returned no scores, with the notes and details.unscored kept', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: null, [calc]: null }) }, both);
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({
+          status: 'SKIP',
+          skipReason: 'CodeScene returned no scores (2 files, all listed in codescene.unscored)',
+          findings: [],
+          notes: [matching(/^CodeScene returned no score for app\/src\/Demo\.Core\/Calc\.cs; waived/), matching(/^CodeScene returned no score for app\/src\/Demo\.Core\/Money\.cs; waived/)],
+          details: { unscored: [calc, money], scores: {} },
+        });
+      });
+
+      test('the SKIP does not block, though codescene is required', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: null, [calc]: null }) }, both);
+        const { result: r, code } = await repo.gate(only);
+        expect(r('codescene')).toMatchObject({ status: 'SKIP', required: true });
+        expect(code).toBe(0);
+      });
+
+      test('one file waived and one file whose blob changed is ERROR, not SKIP', async () => {
+        const changed = { checks: { codescene: { unscored: [{ path: money, blob: moneyBlob, reason }, { path: calc, blob: 'a'.repeat(40), reason }] } } };
+        const repo = csRepo({ cs: result(noIssues, { [money]: null, [calc]: null }) }, changed);
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/listed in codescene\.unscored for blob a{40}, now 5bcaf49b/) });
+      });
+    });
+
+    test('one file waived and one file at 10.0 is PASS with the note, not SKIP', async () => {
+      const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({
+        status: 'PASS',
+        notes: [matching(/; waived by codescene\.unscored/)],
+        details: { unscored: [money], scores: { 'app/src/Demo.Core/Calc.cs': 10 } },
+      });
+    });
+
+    test('the only changed file waived is SKIP naming 1 file', async () => {
+      const repo = gateRepo({ tools: { cs: result(noIssues, { [money]: null }) }, config: waiving() });
+      repo.git('checkout', '-q', '-b', 'feature');
+      repo.write(money, 'class Money { }\n');
+      repo.commitAll('money only');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'SKIP', skipReason: 'CodeScene returned no scores (1 file, all listed in codescene.unscored)' });
+    });
+
+    describe('a listed file that now gets a score', () => {
+      const noLongerNeeded = (/** @type {number} */ score) => `codescene.unscored entry ${money} is no longer needed: CodeScene now scores it ${score}`;
+
+      test('at 10.0 is PASS with a note that the entry is no longer needed', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: 10 }) }, waiving());
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({
+          status: 'PASS',
+          notes: [noLongerNeeded(10)],
+          details: { unscored: [], scores: { [money]: 10 } },
+        });
+      });
+
+      test('below target is FAIL with the finding and the note', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: 8.5 }) }, waiving());
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({
+          status: 'FAIL',
+          findings: [{ file: money, message: 'Code Health 8.5 < 10' }],
+          notes: [noLongerNeeded(8.5)],
+        });
+      });
+    });
+
+    test('a listed file outside the change scope gets no note and no error', async () => {
+      const outside = 'app/src/Demo.Core/Rates.cs';
+      const config = { checks: { codescene: { unscored: [{ path: outside, blob: 'a'.repeat(40), reason }] } } };
+      const repo = gateRepo({ tools: { cs: result(noIssues, { [outside]: null }) }, config });
+      repo.write(outside, 'class Rates { }\n');
+      repo.commitAll('rates, before the branch');
+      repo.git('checkout', '-q', '-b', 'feature');
+      repo.write('app/src/Demo.Core/Calc.cs', 'class Calc { }\n');
+      repo.commitAll('change');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', notes: [], details: { unscored: [], scores: { 'app/src/Demo.Core/Calc.cs': 10 } } });
+    });
+
     // The test repo has core.autocrlf=false and no .gitattributes: the check normalizes regardless.
     test('the same content checked out with CRLF and with LF has the same blob id, so the waiver matches both', async () => {
       const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());

@@ -15,6 +15,7 @@
 //   score, from either, means cs returned no score; output of any other shape cannot be read.
 //   Both are ERROR naming the file, and every other file is still scored. A file with no score is
 //   waived instead when `codescene.unscored` lists it for its current git blob id: a note, not an error.
+//   Every file waived is SKIP, since nothing was measured; a listed file that now scores gets a note.
 //   An entry that is not a regular, gated source file is ERROR before cs runs. A `cs review` that
 //   cannot run at all (a timeout, or cs failing to start) is ERROR too, and stops further reviews.
 
@@ -161,14 +162,26 @@ export const codescene = {
       }
     }
     const waived = waive(ctx, noScore);
+    // A listed file that now gets a score is scored as any other; its entry can go. A listed file
+    // outside this run's change scope is not judged here.
+    const stale = ctx.config.checks.codescene.unscored
+      .filter(({ path }) => Object.hasOwn(scores, path))
+      .map(({ path }) => `codescene.unscored entry ${path} is no longer needed: CodeScene now scores it ${scores[path]}`);
+    const notes = [...waived.notes, ...stale];
     const details = { target, scores, unscored: waived.files };
-    // ERROR if any file is unscored and not waived, failed review or was not reviewed, then FAIL if
-    // any is below target, then PASS. The findings and notes stay in the result on ERROR.
+    // ERROR if any file is unscored and not waived, failed review or was not reviewed; then SKIP if
+    // every file was waived; then FAIL if any is below target; then PASS. The findings and notes
+    // stay in the result on ERROR.
     if (notReviewed.length) errors.push(`cs review stopped; not scored: ${notReviewed.join(', ')}`);
     errors.push(...waived.errors);
     if (waived.unlisted.length) errors.push(`cs gave no Code Health score for ${waived.unlisted.join(', ')}`);
-    if (errors.length) return { status: 'ERROR', toolVersion, error: errors.join('; '), findings, notes: waived.notes, details };
-    return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, notes: waived.notes, details };
+    if (errors.length) return { status: 'ERROR', toolVersion, error: errors.join('; '), findings, notes, details };
+    // Every file waived: nothing was measured, so a PASS would claim a measurement that never happened.
+    if (waived.files.length === files.length) {
+      const n = files.length;
+      return { status: 'SKIP', toolVersion, skipReason: `CodeScene returned no scores (${n} file${n === 1 ? '' : 's'}, all listed in codescene.unscored)`, findings, notes, details };
+    }
+    return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, notes, details };
   },
 };
 

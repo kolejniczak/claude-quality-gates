@@ -269,6 +269,12 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   not parse.
   - A listed file whose blob matches gets a note and is listed in `details.unscored`: neither a
     finding nor a score.
+  - When every changed source file in scope is waived, nothing was measured, so the check is
+    `SKIP` rather than `PASS`, e.g. "CodeScene returned no scores (2 files, all listed in
+    codescene.unscored)", with the notes and `details.unscored` kept. A SKIP never blocks.
+  - A listed file in the change scope that now gets a score is scored as any other (`PASS`, or a
+    `FAIL` finding below target), with a note that its entry is no longer needed. An entry for a
+    file outside the change scope is not judged.
   - A listed file whose blob differs is `ERROR`, naming both ids in full, so the entry can be
     updated after review. An unlisted file stays `ERROR`.
   - The blob id is git's hashing of the working-tree file in every mode, which is the checked
