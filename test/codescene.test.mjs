@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
@@ -39,6 +42,20 @@ function csRepo(tools, config) {
   repo.write('app/src/Demo.Core/Money.cs', 'class Money { }\n');
   repo.commitAll('change');
   return repo;
+}
+
+/** Whether this machine lets the tests make a file symlink: Windows needs Developer Mode or admin. */
+function canSymlinkFiles() {
+  const dir = mkdtempSync(join(tmpdir(), 'qg-link-'));
+  try {
+    writeFileSync(join(dir, 'target'), '');
+    symlinkSync('target', join(dir, 'link'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 const only = ['--mode', 'manual', '--only', 'codescene'];
@@ -232,6 +249,8 @@ describe('codescene', () => {
     const reason = 'constants only; reviewed';
     /** @param {string} [blob] */
     const waiving = (blob = moneyBlob) => ({ checks: { codescene: { unscored: [{ path: money, blob, reason }] } } });
+    /** @param {...string} paths */
+    const entries = (...paths) => ({ checks: { codescene: { unscored: paths.map((path) => ({ path, blob: moneyBlob, reason })) } } });
 
     test('a listed file with a matching blob and no score is PASS with a note, and listed in details.unscored', async () => {
       const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());
@@ -296,6 +315,64 @@ describe('codescene', () => {
       repo.write(money, 'class Money { }\r\n');
       repo.commitAll('CRLF kept');
       expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
+    });
+
+    describe('an entry that cannot be used is ERROR naming it, before any cs delta or review', () => {
+      /** @param {ReturnType<typeof csRepo>} repo @param {string} error */
+      async function refused(repo, error) {
+        expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error });
+        const subcommands = repo.calls('cs').map((c) => c[0]);
+        expect(subcommands).not.toContain('delta');
+        expect(subcommands).not.toContain('review');
+      }
+
+      test('two entries for the same path', async () => {
+        const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, entries(money, money));
+        await refused(repo, `codescene.unscored lists ${money} more than once`);
+      });
+
+      // A wrong-case spelling opens on a case-insensitive file system, but never names a changed file.
+      test.each(['app/src/Demo.Core/Mony.cs', 'app/src/demo.core/Money.cs'])('a path that does not exist: %s', async (path) => {
+        const repo = csRepo({ cs: result(noIssues) }, entries(path));
+        await refused(repo, `codescene.unscored entry ${path}: no such file in the working tree`);
+      });
+
+      test('a directory', async () => {
+        const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Demo.Core'));
+        await refused(repo, 'codescene.unscored entry app/src/Demo.Core: not a regular file (a directory)');
+      });
+
+      // git hashes a link's text, cs reads its target: the blob id would describe something else.
+      test.skipIf(!canSymlinkFiles())('a symlink to a valid source file', async () => {
+        const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Demo.Core/Alias.cs'));
+        symlinkSync('Money.cs', join(repo.root, 'app/src/Demo.Core/Alias.cs'), 'file');
+        await refused(repo, 'codescene.unscored entry app/src/Demo.Core/Alias.cs: not a regular file (a symbolic link)');
+      });
+
+      // A junction can be made without privileges on Windows; a link anywhere on the path is refused.
+      test('a path through a linked directory', async () => {
+        const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Linked/Money.cs'));
+        symlinkSync(join(repo.root, 'app/src/Demo.Core'), join(repo.root, 'app/src/Linked'), 'junction');
+        await refused(repo, 'codescene.unscored entry app/src/Linked/Money.cs: not a regular file (app/src/Linked is a symbolic link)');
+      });
+
+      test.each([
+        ['a config file inside a stack path', 'app/Directory.Build.props'],
+        ['a test file inside a stack path', 'app/tests/Demo.Tests/CalcTests.cs'],
+        ['a source-looking file outside every stack path', 'scripts/Tool.cs'],
+      ])('%s', async (_, path) => {
+        const repo = csRepo({ cs: result(noIssues) }, entries(path));
+        repo.write(path, 'class X { }\n');
+        repo.commitAll('add');
+        await refused(repo, `codescene.unscored entry ${path}: not a .NET or TypeScript source file inside the stack paths`);
+      });
+    });
+
+    test('an untracked source file inside a stack path is a usable entry', async () => {
+      const repo = csRepo({ cs: result(noIssues) }, entries('app/src/Demo.Core/New.cs'));
+      repo.write('app/src/Demo.Core/New.cs', 'class Money { }\n');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS' });
+      expect(repo.calls('cs').map((c) => c[0])).toContain('delta');
     });
   });
 

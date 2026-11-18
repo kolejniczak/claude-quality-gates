@@ -14,8 +14,12 @@
 //   `cs review --output-format json <file>`, which prints `{ score, review }`. An explicit null
 //   score, from either, means cs returned no score; output of any other shape cannot be read.
 //   Both are ERROR naming the file, and every other file is still scored. A file with no score is
-//   waived instead when `codescene.unscored` lists it for its current git blob id: a note, not an error. A `cs review` that
+//   waived instead when `codescene.unscored` lists it for its current git blob id: a note, not an error.
+//   An entry that is not a regular, gated source file is ERROR before cs runs. A `cs review` that
 //   cannot run at all (a timeout, or cs failing to start) is ERROR too, and stops further reviews.
+
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { TimeoutError, ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
@@ -24,13 +28,17 @@ import { hasArrays, isNumber, isObject, listOf, nullable, optional, optionalStri
 
 const NOT_CHECKED = 'Code Health not checked';
 const LICENCE = /License check failed: \[\d+\][^\r\n]*/;
+/** The stacks whose source files cs scores. @type {import('../file-kinds.mjs').Stack[]} */
+const SCORED_STACKS = ['dotnet', 'typescript'];
 
 /** @type {import('../run.mjs').Check} */
 export const codescene = {
   name: 'codescene',
   kind: 'change-scoped',
-  applies: (config) => Boolean(config.stacks.dotnet || config.stacks.typescript),
+  applies: (config) => SCORED_STACKS.some((s) => config.stacks[s]),
   async run(ctx) {
+    const unusable = unusableWaivers(ctx);
+    if (unusable.length) return { status: 'ERROR', error: unusable.join('; ') };
     let tool;
     try {
       tool = await ctx.tool('cs');
@@ -165,6 +173,61 @@ export const codescene = {
 };
 
 /**
+ * The `codescene.unscored` entries that cannot be used, each named, checked before cs runs. The
+ * schema can neither see the working tree nor compare entries by path alone.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @returns {string[]}
+ */
+function unusableWaivers(ctx) {
+  /** @type {string[]} */
+  const problems = [];
+  const seen = new Set();
+  for (const { path } of ctx.config.checks.codescene.unscored) {
+    if (seen.has(path)) {
+      problems.push(`codescene.unscored lists ${path} more than once`);
+      continue;
+    }
+    seen.add(path);
+    const notRegular = notARegularFile(ctx.repoRoot, path);
+    if (notRegular) {
+      problems.push(`codescene.unscored entry ${path}: ${notRegular}`);
+      continue;
+    }
+    // The same rule that picks the changed files cs scores: any other file is never waived.
+    if (!isStackSource(ctx.config, SCORED_STACKS, path)) problems.push(`codescene.unscored entry ${path}: not a .NET or TypeScript source file inside the stack paths`);
+  }
+  return problems;
+}
+
+/**
+ * Why a waiver's path is not a regular file in the working tree, or null if it is. Each segment is
+ * looked up by its exact name in its parent directory, so a wrong-case spelling that a
+ * case-insensitive file system would open is missing, and no link is followed.
+ * @param {string} root @param {string} path repo-relative, forward slashes
+ * @returns {string | null}
+ */
+function notARegularFile(root, path) {
+  const names = path.split('/');
+  let dir = root;
+  for (const [i, name] of names.entries()) {
+    /** @type {import('node:fs').Dirent | undefined} */
+    let entry;
+    try {
+      entry = readdirSync(dir, { withFileTypes: true }).find((e) => e.name === name);
+    } catch {
+      // The parent is not a directory, or cannot be read.
+    }
+    if (!entry) return 'no such file in the working tree';
+    const last = i === names.length - 1;
+    if (entry.isSymbolicLink()) return `not a regular file (${last ? 'a symbolic link' : `${names.slice(0, i + 1).join('/')} is a symbolic link`})`;
+    if (last && entry.isDirectory()) return 'not a regular file (a directory)';
+    if (last && !entry.isFile()) return 'not a regular file';
+    dir = join(dir, name);
+  }
+  return null;
+}
+
+/**
  * Sorts the files cs returned no score for by `codescene.unscored`. A listed file whose content
  * is the reviewed blob is waived, with a note; a listed file whose blob changed is an error naming
  * both ids, so the entry can be updated after review; an unlisted file stays unscored.
@@ -264,5 +327,5 @@ function noLicence(output, toolVersion) {
 
 /** Changed .NET and TypeScript source files. @param {import('../run.mjs').CheckContext} ctx */
 function changedSource(ctx) {
-  return Object.keys(ctx.scope.changes).filter((f) => isStackSource(ctx.config, ['dotnet', 'typescript'], f));
+  return Object.keys(ctx.scope.changes).filter((f) => isStackSource(ctx.config, SCORED_STACKS, f));
 }

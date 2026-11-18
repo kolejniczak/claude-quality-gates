@@ -277,6 +277,12 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
     and LF checkouts of the same content agree; a file the repo's attributes mark `-text` is hashed
     as committed. To compute an entry's blob by hand, use the same normalization:
     `git -c core.autocrlf=input hash-object <path>`.
+  - An entry that cannot be used is `ERROR` naming it, before any `cs` call: two entries for the
+    same path; a path that is not in the working tree under exactly that spelling (case included);
+    a directory, or a symbolic link (the entry itself, or any directory on its path), since git
+    hashes a link's text while cs reads its target; or a file the gate never scores: outside every
+    .NET and TypeScript stack path, or classed as config, test, dependency or any other
+    non-source file (a `*.config.mjs`, say). The file need not be tracked: a new file can be waived before its first commit.
 - A `cs review` that cannot run at all (a timeout, or `cs` failing to start) is `ERROR` naming
   the file. No further file is sent to `cs review`, since each would most likely wait out the same
   timeout; those files are named as not scored. Files scored by delta are still read.
