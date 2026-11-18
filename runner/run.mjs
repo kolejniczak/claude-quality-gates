@@ -6,7 +6,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { ConfigError, gatedPaths, loadConfig } from './config.mjs';
-import { PINNED, ToolMissingError, findOnPath, parseVersion, runTool, errorMessage } from './exec.mjs';
+import { PINNED, TimeoutError, ToolMissingError, findOnPath, parseVersion, runTool, errorMessage } from './exec.mjs';
 import { git } from './git.mjs';
 import { ScopeError, resolveScope } from './scope.mjs';
 import { crapCheck } from './checks/crap-check.mjs';
@@ -61,8 +61,6 @@ import { trackedFiles } from './mutation/common.mjs';
  *   run: (ctx: CheckContext) => Promise<Outcome>,
  * }} Check
  */
-
-export class TimeoutError extends Error {}
 
 /** In run order: each CRAP check reads the coverage its test check produced; mutation runs last. */
 export const CHECKS = /** @type {Check[]} */ ([

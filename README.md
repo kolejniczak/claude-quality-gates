@@ -260,6 +260,9 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   score, its `cs review` fails or its output cannot be read, naming every such file; then `FAIL`
   when any file is below target; then `PASS`. On `ERROR` the below-target findings are kept in the
   result.
+- A `cs review` that cannot run at all (a timeout, or `cs` failing to start) is `ERROR` naming
+  the file. No further file is sent to `cs review`, since each would most likely wait out the same
+  timeout; those files are named as not scored. Files scored by delta are still read.
 - It is SKIP with a one-line notice when:
   - `cs` is missing;
   - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset;

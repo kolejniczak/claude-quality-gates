@@ -30,6 +30,9 @@ export const PINNED = /** @type {const} */ ({
   jscpd: { version: '5.4.2', versionArgs: ['--version'], install: 'Node with npx and network access (the runner starts npx --yes jscpd@5.4.2)' },
 });
 
+/** A tool run that outlived its check's timeout; the runner's exec throws it. */
+export class TimeoutError extends Error {}
+
 export class ToolMissingError extends Error {
   /** @param {string} tool @param {string} install @param {string} [where] where it was looked for */
   constructor(tool, install, where = 'not found on PATH') {

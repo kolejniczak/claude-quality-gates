@@ -13,9 +13,10 @@
 //   Other changed files, and a listed file without a `new-score` key, are scored with
 //   `cs review --output-format json <file>`, which prints `{ score, review }`. An explicit null
 //   score, from either, means cs returned no score; output of any other shape cannot be read.
-//   Both are ERROR naming the file, and every other file is still scored.
+//   Both are ERROR naming the file, and every other file is still scored. A `cs review` that
+//   cannot run at all (a timeout, or cs failing to start) is ERROR too, and stops further reviews.
 
-import { ToolMissingError, tail, errorMessage } from '../exec.mjs';
+import { TimeoutError, ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
 import { hasArrays, isNumber, isObject, listOf, nullable, optional, optionalString, parseJson } from '../json.mjs';
 
@@ -88,6 +89,12 @@ export const codescene = {
     // A file cs review fails on is collected as an error, and the next file is still scored.
     /** @type {string[]} */
     const errors = [];
+    // A cs review that could not run (a timeout, or cs failing to start) would most likely fail the
+    // same way for every file, each at the full timeout: review stops there, and the files it would
+    // have scored are named. Files delta scored are still read.
+    let reviewStopped = false;
+    /** @type {string[]} */
+    const notReviewed = [];
     const listed = new Map(results.map((r) => [r.name.replaceAll('\\', '/'), r]));
     for (const file of files) {
       const r = listed.get(file);
@@ -102,8 +109,21 @@ export const codescene = {
         score = r['new-score'];
         old = r['old-score'];
         categories = (r.findings ?? []).flatMap((f) => (f.category ? [f.category] : []));
+      } else if (reviewStopped) {
+        notReviewed.push(file);
+        continue;
       } else {
-        const review = await cs(['review', '--output-format', 'json', file]);
+        /** @type {import('../exec.mjs').ToolRun} */
+        let review;
+        try {
+          review = await cs(['review', '--output-format', 'json', file]);
+        } catch (e) {
+          // Only a timeout or a failure to start (a Node system error, with a `code`); anything else is a bug.
+          if (!(e instanceof TimeoutError || (e instanceof Error && 'code' in e))) throw e;
+          errors.push(`cs review ${file} could not run (${errorMessage(e)})`);
+          reviewStopped = true;
+          continue;
+        }
         const reviewSkip = noLicence(review.stderr, toolVersion);
         if (reviewSkip) return reviewSkip;
         if (review.exitCode !== 0) {
@@ -131,8 +151,9 @@ export const codescene = {
       }
     }
     const details = { target, scores };
-    // ERROR if any file is unscored or failed review, then FAIL if any is below target, then PASS.
+    // ERROR if any file is unscored, failed review or was not reviewed, then FAIL if any is below target, then PASS.
     // The findings stay in the result on ERROR.
+    if (notReviewed.length) errors.push(`cs review stopped; not scored: ${notReviewed.join(', ')}`);
     if (unscored.length) errors.push(`cs gave no Code Health score for ${unscored.join(', ')}`);
     if (errors.length) return { status: 'ERROR', toolVersion, error: errors.join('; '), findings, details };
     return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, details };

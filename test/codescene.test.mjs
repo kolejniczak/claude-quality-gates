@@ -3,9 +3,9 @@ import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
 
 /**
- * A fake `cs review` per file: its score, a stderr/exit pair for a review that fails, or `{ raw }`:
- * exactly what `cs review` prints for it.
- * @typedef {Record<string, number | null | { stderr: string, exit: number } | { raw: unknown }>} ReviewFake
+ * A fake `cs review` per file: its score, a stderr/exit pair for a review that fails, `{ raw }`:
+ * exactly what `cs review` prints for it, or `{ hang: true }`: a review that never finishes.
+ * @typedef {Record<string, number | null | { stderr: string, exit: number } | { raw: unknown } | { hang: true }>} ReviewFake
  */
 
 /**
@@ -25,9 +25,11 @@ if (args[0] === 'review') {
   const scores = ${JSON.stringify(o.review ?? {})};
   const s = args.at(-1) in scores ? scores[args.at(-1)] : 10;
   if (s && s.stderr) { console.error(s.stderr); process.exit(s.exit); }
-  out(s !== null && typeof s === 'object' ? s.raw : { score: s, review: [] }); process.exit(0);
-}
-process.exit(9);`;
+  if (s && s.hang) setTimeout(() => {}, 60000);
+  else { out(s !== null && typeof s === 'object' ? s.raw : { score: s, review: [] }); process.exit(0); }
+} else {
+  process.exit(9);
+}`;
 
 /** @param {Record<string, string>} tools @param {Record<string, unknown>} [config] */
 function csRepo(tools, config) {
@@ -42,6 +44,8 @@ function csRepo(tools, config) {
 const only = ['--mode', 'manual', '--only', 'codescene'];
 const result = (/** @type {object} */ delta, /** @type {ReviewFake} */ review = {}) => cs({ delta, review });
 const noIssues = { metadata: { status: 'no-issues-found' }, results: [] };
+// A short timeout for a fake `cs review` that hangs.
+const oneSecond = { checks: { codescene: { timeoutSeconds: 1 } } };
 
 describe('codescene', () => {
   // The check reads CS_ACCESS_TOKEN; the machine running the tests may have one.
@@ -151,6 +155,36 @@ describe('codescene', () => {
       findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 8.5 < 10' }],
     });
   });
+
+  test('a cs review that times out is ERROR naming the file, and the findings and scores collected before it are kept', async () => {
+    const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': 8.5, 'app/src/Demo.Core/Money.cs': { hang: true } }) }, oneSecond);
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: matching(/^cs review app\/src\/Demo\.Core\/Money\.cs could not run \(codescene timed out after 1s/),
+      findings: [{ file: 'app/src/Demo.Core/Calc.cs', message: 'Code Health 8.5 < 10' }],
+      details: { scores: { 'app/src/Demo.Core/Calc.cs': 8.5 } },
+    });
+  }, 15000);
+
+  test('after a cs review times out, a score delta gave is still used', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': 9.1 }] };
+    const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Calc.cs': { hang: true } }) }, oneSecond);
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: matching(/^cs review app\/src\/Demo\.Core\/Calc\.cs could not run/),
+      findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 9.1 < 10' }],
+    });
+  }, 15000);
+
+  test('after a cs review that could not run, no other file is reviewed, and each is named as not scored', async () => {
+    const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': { hang: true }, 'app/src/Demo.Core/Money.cs': 8.5 }) }, oneSecond);
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error: matching(/could not run \(.*\); cs review stopped; not scored: app\/src\/Demo\.Core\/Money\.cs$/),
+      findings: [],
+    });
+    expect(repo.calls('cs')).not.toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+  }, 15000);
 
   test('a licence failure during cs review is still a whole-check SKIP', async () => {
     const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': 8.5, 'app/src/Demo.Core/Money.cs': { stderr: 'License check failed: [403] Trial expired.', exit: 1 } }) });
