@@ -75,35 +75,7 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
   const input = checkedInput(file, source, rawCoverage, parse);
   if (typeof input === 'string') return mappingError(input);
   const { coverage, ast } = input;
-
-  /** @type {Unit[]} */
-  const units = [];
-  /** @type {Class[]} */
-  const classes = [];
-  walk(ast, [], (node, parents) => {
-    if (isClass(node)) classes.push(node);
-    if (!isFunction(node) || !node.body) return;
-    const parent = parents.at(-1);
-    // Istanbul records a function's declaration at its owner: the key of a method or class
-    // property, and, for `const f = () => …` under Vite 8's oxc transform, the variable's name.
-    const owner =
-      parent && ((isMember(parent) && parent.value === node) || (is(parent, 'VariableDeclarator') && parent.init === node)) ? parent : node;
-    const enclosing = [...parents].reverse().find((p) => isFunction(p) && p.body);
-    const outerUnit = enclosing && units.find((u) => u.node === enclosing);
-    const own = nameOf(node, owner, parents, source);
-    units.push({
-      node,
-      owner,
-      name: outerUnit ? `${own} (in ${outerUnit.name.replace(/ \(in .*\)$/, '')})` : own,
-      start: node.loc.start,
-      end: node.loc.end,
-      ownerStart: owner.loc.start,
-      ownerEnd: owner.loc.end,
-      complexity: 1 + decisions(node),
-      fns: [],
-      statements: [],
-    });
-  });
+  const { units, classes } = collectUnits(ast, source);
 
   for (const [id, fn] of Object.entries(coverage.fnMap)) {
     const at = fn.decl?.start ?? fn.loc.start;
@@ -183,6 +155,59 @@ function locatedTree(file, source, parse) {
   if (!isNode(ast)) return 'the parser returned no syntax tree';
   const unlocated = findUnlocated(ast);
   return unlocated ? `the parser returned a ${unlocated.type} node without loc or range` : ast;
+}
+
+/**
+ * Phase 2: every function with a body, as a unit, in source order; and every class.
+ * @param {Node} ast @param {string} source
+ */
+function collectUnits(ast, source) {
+  /** @type {Unit[]} */
+  const units = [];
+  /** @type {Class[]} */
+  const classes = [];
+  walk(ast, [], (node, parents) => {
+    if (isClass(node)) classes.push(node);
+    if (isFunction(node) && node.body) units.push(unitOf(node, parents, units, source));
+  });
+  return { units, classes };
+}
+
+/**
+ * A function as a unit, named after its owner and, when nested, after the unit around it.
+ * @param {Fn} node @param {Node[]} parents @param {Unit[]} units the units collected so far @param {string} source
+ * @returns {Unit}
+ */
+function unitOf(node, parents, units, source) {
+  const owner = ownerOf(node, parents.at(-1));
+  const enclosing = [...parents].reverse().find((p) => isFunction(p) && p.body);
+  const outerUnit = enclosing && units.find((u) => u.node === enclosing);
+  const own = nameOf(node, owner, parents, source);
+  return {
+    node,
+    owner,
+    name: outerUnit ? `${own} (in ${outerUnit.name.replace(/ \(in .*\)$/, '')})` : own,
+    start: node.loc.start,
+    end: node.loc.end,
+    ownerStart: owner.loc.start,
+    ownerEnd: owner.loc.end,
+    complexity: 1 + decisions(node),
+    fns: [],
+    statements: [],
+  };
+}
+
+/**
+ * Where Istanbul records a function's declaration: at the key of a method or class property,
+ * and, for `const f = () => …` under Vite 8's oxc transform, at the variable's name. Elsewhere
+ * at the function itself.
+ * @param {Fn} fn @param {Node | undefined} parent
+ * @returns {Unit['owner']}
+ */
+function ownerOf(fn, parent) {
+  if (!parent) return fn;
+  if (isMember(parent)) return parent.value === fn ? parent : fn;
+  return is(parent, 'VariableDeclarator') && parent.init === fn ? parent : fn;
 }
 
 /**
