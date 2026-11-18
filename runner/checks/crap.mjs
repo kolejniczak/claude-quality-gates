@@ -169,23 +169,11 @@ const percent = (c) => `${(Math.round(c * 10000) / 100).toString()}%`;
 function mergeReports(reports, repoRoot) {
   /** @type {Map<string, RawMethod>} */
   const merged = new Map();
+  // One report at a time, so the first report's error is the one reported.
   for (const report of reports) {
-    const root = readReport(report);
-    for (const packages of childrenNamed(root, 'packages')) {
-      for (const pkg of childrenNamed(packages, 'package')) {
-        for (const classes of childrenNamed(pkg, 'classes')) {
-          for (const cls of childrenNamed(classes, 'class')) {
-            const file = relativeTo(repoRoot, cls.attrs.filename ?? '');
-            if (file === null || isGenerated(file)) continue;
-            for (const methods of childrenNamed(cls, 'methods')) {
-              for (const method of childrenNamed(methods, 'method')) {
-                const entry = mergeMethod(merged, report, { pkg, cls, file, method });
-                addLineHits(entry, method, report);
-              }
-            }
-          }
-        }
-      }
+    for (const site of reportMethods(readReport(report), repoRoot)) {
+      const entry = mergeMethod(merged, report, site);
+      addLineHits(entry, site.method, report);
     }
   }
   // A method without sequence points has nothing to score.
@@ -206,6 +194,31 @@ function readReport(report) {
   }
   if (root.name !== 'coverage') throw new Error(`Coverage report ${report.path} is not Cobertura (root <${root.name}>)`);
   return root;
+}
+
+/**
+ * A report's <method>s in document order, each with its package, class and file. A class whose
+ * file is outside the repo or generated is left out.
+ * @param {XmlElement} root
+ * @param {string} repoRoot
+ * @returns {MethodSite[]}
+ */
+function reportMethods(root, repoRoot) {
+  return childrenAlong(root, 'packages', 'package').flatMap((pkg) =>
+    childrenAlong(pkg, 'classes', 'class').flatMap((cls) => classMethods(pkg, cls, repoRoot)),
+  );
+}
+
+/**
+ * @param {XmlElement} pkg
+ * @param {XmlElement} cls
+ * @param {string} repoRoot
+ * @returns {MethodSite[]}
+ */
+function classMethods(pkg, cls, repoRoot) {
+  const file = relativeTo(repoRoot, cls.attrs.filename ?? '');
+  if (file === null || isGenerated(file)) return [];
+  return childrenAlong(cls, 'methods', 'method').map((method) => ({ pkg, cls, file, method }));
 }
 
 /**
