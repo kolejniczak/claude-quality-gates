@@ -60,6 +60,9 @@ const DECISION = new Set([
 const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
 
 /**
+ * Scores one file in five phases: check the input, collect the units, map Istanbul's functions
+ * to them, assign Istanbul's statements to them, and score each unit. The first mapping error
+ * stops it.
  * @param {{
  *   file: string, source: string, coverage: unknown,
  *   parse: (code: string, options: object) => unknown,
@@ -68,43 +71,21 @@ const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
  * @returns {TsCrapResult}
  */
 export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, changes, limit }) {
-  /** @type {TsCrapResult} */
-  const out = { status: 'PASS', functions: [], findings: [], synthetic: [] };
-  /** @param {string} message @returns {TsCrapResult} */
-  const mappingError = (message) => ({ ...out, status: 'ERROR', error: `${file}: ${message}` });
+  /**
+   * An ERROR result keeps what the phases before the error had listed.
+   * @param {string} message @param {Partial<TsCrapResult>} [listed] @returns {TsCrapResult}
+   */
+  const mappingError = (message, listed) => ({ status: 'ERROR', functions: [], findings: [], synthetic: [], ...listed, error: `${file}: ${message}` });
   const input = checkedInput(file, source, rawCoverage, parse);
   if (typeof input === 'string') return mappingError(input);
-  const { coverage, ast } = input;
-  const { units, classes } = collectUnits(ast, source);
-
-  const mapped = mapFunctions(coverage.fnMap, units, classes);
-  out.synthetic.push(...mapped.synthetic);
-  if (mapped.error) return mappingError(mapped.error);
-
-  const straddle = assignStatements(coverage.statementMap, units);
-  if (straddle) return mappingError(straddle);
-
-  for (const unit of units) {
-    const where = `${unit.name} (line ${unit.start.line})`;
-    if (unit.fns.length === 0) return mappingError(`${where}: no Istanbul function maps to it`);
-    if (unit.fns.length > 1) return mappingError(`${where}: ${unit.fns.length} Istanbul functions map to it`);
-    const covered = unit.statements.filter((id) => (coverage.s[id] ?? 0) > 0).length;
-    const total = unit.statements.length;
-    const cov = total > 0 ? covered / total : (coverage.f[unit.fns[0]] ?? 0) > 0 ? 1 : 0;
-    const crap = crapScore(unit.complexity, cov);
-    const changed = changes === 'all' || changes.some((l) => l >= unit.start.line && l <= unit.end.line);
-    out.functions.push({ name: unit.name, startLine: unit.start.line, endLine: unit.end.line, complexity: unit.complexity, statements: total, covered, coverage: cov, crap, changed });
-    if (changed && crap >= limit) {
-      out.findings.push({
-        file,
-        line: unit.start.line,
-        function: unit.name,
-        crap,
-        message: `${unit.name}: CRAP ${displayScore(crap)} >= ${limit} (complexity ${unit.complexity}, coverage ${Math.round(cov * 100)}%)`,
-      });
-    }
-  }
-  return { ...out, status: out.findings.length ? 'FAIL' : 'PASS' };
+  const { units, classes } = collectUnits(input.ast, source);
+  const { synthetic, error: unmapped } = mapFunctions(input.coverage.fnMap, units, classes);
+  if (unmapped) return mappingError(unmapped, { synthetic });
+  const straddle = assignStatements(input.coverage.statementMap, units);
+  if (straddle) return mappingError(straddle, { synthetic });
+  const { functions, findings, error: unscored } = scoreUnits(units, input.coverage, { file, changes, limit });
+  if (unscored) return mappingError(unscored, { functions, findings, synthetic });
+  return { status: findings.length ? 'FAIL' : 'PASS', functions, findings, synthetic };
 }
 
 /**
@@ -246,6 +227,63 @@ function assignStatements(statementMap, units) {
 function straddles(st, unit, owners, units) {
   const leaves = unit !== undefined && !endsWithin(st.end, unit.end);
   return leaves || units.some((u) => !owners.includes(u) && !spans(st, u) && before(st.start, u.start) && endsInside(st.end, u));
+}
+
+/**
+ * Phase 5: each unit scored in source order, with a finding when it changed and is at or over
+ * the limit.
+ * @param {Unit[]} units @param {FileCoverage} coverage
+ * @param {{ file: string, changes: 'all' | number[], limit: number }} options
+ * @returns {Pick<TsCrapResult, 'functions' | 'findings'> & { error?: string }} what was scored, up to any error
+ */
+function scoreUnits(units, coverage, { file, changes, limit }) {
+  /** @type {TsCrapResult['functions']} */
+  const functions = [];
+  /** @type {TsCrapResult['findings']} */
+  const findings = [];
+  for (const unit of units) {
+    const error = mappingProblem(unit);
+    if (error) return { functions, findings, error };
+    const scored = scoreUnit(unit, coverage, changes);
+    functions.push(scored);
+    if (scored.changed && scored.crap >= limit) findings.push(findingFor(file, scored, limit));
+  }
+  return { functions, findings };
+}
+
+/** Why the unit cannot be scored: it needs exactly one Istanbul function. @param {Unit} unit */
+function mappingProblem(unit) {
+  const where = `${unit.name} (line ${unit.start.line})`;
+  if (unit.fns.length === 0) return `${where}: no Istanbul function maps to it`;
+  if (unit.fns.length > 1) return `${where}: ${unit.fns.length} Istanbul functions map to it`;
+  return undefined;
+}
+
+/**
+ * @param {Unit} unit @param {FileCoverage} coverage @param {'all' | number[]} changes
+ * @returns {ScoredFunction}
+ */
+function scoreUnit(unit, coverage, changes) {
+  const covered = unit.statements.filter((id) => (coverage.s[id] ?? 0) > 0).length;
+  const total = unit.statements.length;
+  const cov = total > 0 ? covered / total : calledAsCoverage(coverage.f[unit.fns[0]]);
+  const crap = crapScore(unit.complexity, cov);
+  const changed = changes === 'all' || changes.some((l) => l >= unit.start.line && l <= unit.end.line);
+  return { name: unit.name, startLine: unit.start.line, endLine: unit.end.line, complexity: unit.complexity, statements: total, covered, coverage: cov, crap, changed };
+}
+
+/** A function with no statements is covered when Istanbul counted a call. @param {number | undefined} calls */
+const calledAsCoverage = (calls) => ((calls ?? 0) > 0 ? 1 : 0);
+
+/** @param {string} file @param {ScoredFunction} fn @param {number} limit */
+function findingFor(file, fn, limit) {
+  return {
+    file,
+    line: fn.startLine,
+    function: fn.name,
+    crap: fn.crap,
+    message: `${fn.name}: CRAP ${displayScore(fn.crap)} >= ${limit} (complexity ${fn.complexity}, coverage ${Math.round(fn.coverage * 100)}%)`,
+  };
 }
 
 /**
