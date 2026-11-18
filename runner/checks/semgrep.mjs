@@ -2,53 +2,45 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
-import { hasArrays, isNumber, isObject, isString, listOf, optional, optionalString, parseJson } from '../json.mjs';
+import { decodeOrThrow, listOf, number, oneOf, optional, shape, string, tupleStartingWith } from '../decode.mjs';
+import { parseJson } from '../json.mjs';
+
+/** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
+
+// Semgrep's JSON output: the part the check and the C# trial tool read.
+const semgrepResult = shape({
+  check_id: string,
+  path: string,
+  start: shape({ line: number }),
+  end: optional(shape({ line: number })),
+  extra: optional(shape({ message: optional(string), severity: optional(string) })),
+});
+const semgrepError = shape({
+  type: optional(oneOf(string, tupleStartingWith(string))),
+  level: optional(string),
+  path: optional(string),
+  rule_id: optional(string),
+  message: optional(string),
+});
+const semgrepReport = shape({
+  version: optional(string),
+  results: listOf(semgrepResult),
+  errors: listOf(semgrepError),
+  paths: optional(shape({ scanned: optional(listOf(string)) })),
+});
 
 /**
- * The part of semgrep's JSON output the check reads.
- * @typedef {{ check_id: string, path: string, start: { line: number }, end?: { line: number }, extra?: { message?: string, severity?: string } }} SemgrepResult
- * @typedef {{ level?: string, type?: string | [string, ...unknown[]], path?: string, rule_id?: string, message?: string }} SemgrepError
- * @typedef {{ version?: string, results: SemgrepResult[], errors: SemgrepError[], paths?: { scanned?: string[] } }} SemgrepReport
+ * @typedef {Infer<typeof semgrepResult>} SemgrepResult
+ * @typedef {Infer<typeof semgrepError>} SemgrepError
+ * @typedef {Infer<typeof semgrepReport>} SemgrepReport
  */
 
-/** @param {unknown} r */
-const isResult = (r) =>
-  isObject(r) &&
-  typeof r.check_id === 'string' &&
-  typeof r.path === 'string' &&
-  isObject(r.start) &&
-  typeof r.start.line === 'number' &&
-  optional((end) => isObject(end) && isNumber(end.line))(r.end) &&
-  optional((extra) => isObject(extra) && optionalString(extra.severity) && optionalString(extra.message))(r.extra);
-
-/** @param {unknown} e */
-const isError = (e) =>
-  isObject(e) &&
-  (optionalString(e.type) || (Array.isArray(e.type) && typeof e.type[0] === 'string')) &&
-  optionalString(e.level) &&
-  optionalString(e.path) &&
-  optionalString(e.rule_id) &&
-  optionalString(e.message);
-
-/** @param {unknown} paths */
-const isPaths = (paths) =>
-  optional((p) => isObject(p) && optional(listOf(isString))(p.scanned))(paths);
-
 /**
- * Semgrep's report, checked field by field for everything the check and the C# trial tool read.
+ * Semgrep's report, checked field by field; a malformed one throws, naming the first bad field.
  * @param {string} text
  * @returns {SemgrepReport}
  */
-export function readSemgrepReport(text) {
-  const raw = parseJson(text);
-  if (!hasArrays(raw, ['results', 'errors'])) throw new Error('no results or errors list');
-  const result = raw.results.find((r) => !isResult(r));
-  if (result !== undefined) throw new Error(`a result without check_id, path or start.line, or with a malformed end or extra: ${JSON.stringify(result).slice(0, 200)}`);
-  const error = raw.errors.find((e) => !isError(e));
-  if (error !== undefined) throw new Error(`an error without a readable type, level, path or message: ${JSON.stringify(error).slice(0, 200)}`);
-  if (!optionalString(raw.version) || !isPaths(raw.paths)) throw new Error('version or paths.scanned has the wrong type');
-  return /** @type {SemgrepReport} */ (raw);
-}
+export const readSemgrepReport = (text) => decodeOrThrow(semgrepReport, parseJson(text));
 
 /** A semgrep error's type; PartialParsing comes as ["PartialParsing", locations]. @param {SemgrepError} e */
 export const errorType = (e) => (Array.isArray(e.type) ? e.type[0] : (e.type ?? '?'));

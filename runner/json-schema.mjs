@@ -3,6 +3,8 @@
 // exclusiveMinimum, minLength, pattern and local $ref (#/$defs/...). Unsupported keywords throw,
 // so the schema cannot silently mean more than this validator checks.
 
+import { escapeToken, unescapeToken } from './json-pointer.mjs';
+
 const SUPPORTED = new Set([
   '$schema', '$id', '$defs', '$ref', 'title', 'description', 'default',
   'type', 'properties', 'required', 'additionalProperties', 'minProperties',
@@ -88,7 +90,7 @@ function check(value, schema, root, at, problems) {
       problem(`needs at least ${minProperties} propert${minProperties === 1 ? 'y' : 'ies'}`);
     }
     for (const [name, child] of Object.entries(value)) {
-      const pointer = `${at}/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`;
+      const pointer = `${at}/${escapeToken(name)}`;
       if (name in props) check(child, props[name], root, pointer, problems);
       else if (schema.additionalProperties === false) problem(`unknown property "${name}"`);
       else if (isObject(schema.additionalProperties)) check(child, schema.additionalProperties, root, pointer, problems);
@@ -169,7 +171,7 @@ function resolveRef(root, ref) {
   if (!ref.startsWith('#/')) throw new Error(`Only local $ref is supported, not ${ref}`);
   let node = root;
   for (const part of ref.slice(2).split('/')) {
-    const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
+    const key = unescapeToken(part);
     node = typeof node === 'object' && node !== null ? /** @type {Record<string, unknown>} */ (node)[key] : undefined;
     if (node === undefined) throw new Error(`Unresolvable $ref ${ref}`);
   }

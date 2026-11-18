@@ -18,6 +18,15 @@ describe('validate', () => {
     ]);
   });
 
+  test('escapes "~" and "/" in pointers, and resolves escaped $ref tokens', () => {
+    const schema = {
+      type: 'object',
+      additionalProperties: { $ref: '#/$defs/a~1b~0c' },
+      $defs: { 'a/b~c': { type: 'number' } },
+    };
+    expect(validate({ 'src/x~y': 'no' }, schema)).toEqual(['/src~1x~0y: must be number']);
+  });
+
   test('a failed pattern gives the string schema description, or the pattern when it has none', () => {
     const schema = {
       type: 'object',
