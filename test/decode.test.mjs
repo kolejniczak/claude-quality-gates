@@ -1,0 +1,72 @@
+import { describe, expect, test } from 'vitest';
+import { decode, decodeOrThrow, formatFailure, listOf, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown } from '../runner/decode.mjs';
+
+describe('decode', () => {
+  const point = shape({ file: string, start: shape({ line: number }) });
+
+  test('a value of the declared shape decodes to itself', () => {
+    const value = { file: 'a.mjs', start: { line: 3, col: 1 }, extra: true };
+    expect(decode(point, value)).toEqual({ ok: true, value });
+  });
+
+  test('a missing field is reported at its own pointer, with its containing object', () => {
+    expect(decode(point, { file: 'a.mjs', start: { col: 4 } })).toEqual({
+      ok: false, pointer: '/start/line', message: 'is missing', snippet: '{"col":4}',
+    });
+  });
+
+  test('a field of the wrong type is reported with its own value', () => {
+    expect(decode(point, { file: 7, start: { line: 1 } })).toEqual({
+      ok: false, pointer: '/file', message: 'must be string', snippet: '7',
+    });
+    expect(decode(point, [])).toEqual({ ok: false, pointer: '', message: 'must be object', snippet: '[]' });
+  });
+
+  test('an optional field may be absent, but must be valid when present', () => {
+    const tagged = shape({ tag: optional(string) });
+    expect(decode(tagged, {})).toEqual({ ok: true, value: {} });
+    expect(decode(tagged, { tag: 1 })).toMatchObject({ ok: false, pointer: '/tag', message: 'must be string' });
+  });
+
+  test('a list or record item is reported at its index or escaped key', () => {
+    const files = recordOf(shape({ mutants: listOf(shape({ id: string })) }));
+    expect(decode(files, { 'src/a.mjs': { mutants: [{ id: '1' }] } }).ok).toBe(true);
+    expect(decode(files, { 'src/a.mjs': { mutants: [{ id: '1' }, { id: 2 }] } })).toEqual({
+      ok: false, pointer: '/src~1a.mjs/mutants/1/id', message: 'must be string', snippet: '2',
+    });
+    expect(decode(files, { 'src/a.mjs': { mutants: {} } })).toMatchObject({ pointer: '/src~1a.mjs/mutants', message: 'must be array' });
+    expect(decode(files, [])).toMatchObject({ pointer: '', message: 'must be object' });
+  });
+
+  describe('a union', () => {
+    const type = oneOf(string, tupleStartingWith(string));
+
+    test('accepts what any branch accepts', () => {
+      expect(decode(type, 'Timeout').ok).toBe(true);
+      expect(decode(type, ['PartialParsing', [{ line: 1 }]]).ok).toBe(true);
+    });
+
+    test("reports the failure of the one branch that accepts the value's kind", () => {
+      expect(decode(type, [])).toEqual({ ok: false, pointer: '/0', message: 'is missing', snippet: '[]' });
+      expect(decode(type, [5])).toEqual({ ok: false, pointer: '/0', message: 'must be string', snippet: '5' });
+    });
+
+    test('reports every branch at its own pointer when no branch, or several, accept the kind', () => {
+      expect(decode(type, 7)).toEqual({ ok: false, pointer: '', message: 'must be string or array starting with string', snippet: '7' });
+      const either = oneOf(shape({ a: string }), shape({ b: string }));
+      expect(decode(either, {})).toMatchObject({ pointer: '', message: 'must be object or object' });
+    });
+  });
+
+  test('unknown accepts any value, but a required unknown field must be present', () => {
+    expect(decode(shape({ data: unknown }), { data: null }).ok).toBe(true);
+    expect(decode(shape({ data: unknown }), {})).toMatchObject({ pointer: '/data', message: 'is missing' });
+  });
+
+  test('decodeOrThrow returns the value, or throws the failure as "<pointer>: <message> in <snippet>"', () => {
+    expect(decodeOrThrow(point, { file: 'a', start: { line: 1 } })).toEqual({ file: 'a', start: { line: 1 } });
+    expect(() => decodeOrThrow(point, { file: 'a', start: { col: 4 } })).toThrow('/start/line: is missing in {"col":4}');
+    const failure = decode(point, []);
+    expect(failure.ok ? '' : formatFailure(failure)).toBe('(root): must be object in []');
+  });
+});
