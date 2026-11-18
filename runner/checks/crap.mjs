@@ -157,8 +157,8 @@ const percent = (c) => `${(Math.round(c * 10000) / 100).toString()}%`;
  *   assembly: string, file: string, rawClass: string, rawMethod: string, signature: string,
  *   complexity: number, lines: Map<number, number>
  * }} RawMethod
- * @typedef {{ pkg: XmlElement, cls: XmlElement, file: string, method: XmlElement }} MethodSite
- *   a <method> with its <package>, its <class> and the class's repo-relative file
+ * @typedef {{ assembly: string, rawClass: string, file: string, method: XmlElement }} MethodSite
+ *   a <method> with its package (assembly) name, its class name and the class's repo-relative file
  */
 
 /**
@@ -169,7 +169,8 @@ const percent = (c) => `${(Math.round(c * 10000) / 100).toString()}%`;
 function mergeReports(reports, repoRoot) {
   /** @type {Map<string, RawMethod>} */
   const merged = new Map();
-  // One report at a time, so the first report's error is the one reported.
+  // Kept sequential, one report read, listed and merged before the next is read: an earlier
+  // report's error must win over a later report that cannot be read.
   for (const report of reports) {
     for (const site of reportMethods(readReport(report), repoRoot)) {
       const entry = mergeMethod(merged, report, site);
@@ -218,7 +219,9 @@ function reportMethods(root, repoRoot) {
 function classMethods(pkg, cls, repoRoot) {
   const file = relativeTo(repoRoot, cls.attrs.filename ?? '');
   if (file === null || isGenerated(file)) return [];
-  return childrenAlong(cls, 'methods', 'method').map((method) => ({ pkg, cls, file, method }));
+  const assembly = pkg.attrs.name ?? '';
+  const rawClass = cls.attrs.name ?? '';
+  return childrenAlong(cls, 'methods', 'method').map((method) => ({ assembly, rawClass, file, method }));
 }
 
 /**
@@ -230,8 +233,8 @@ function classMethods(pkg, cls, repoRoot) {
  * @param {MethodSite} site
  * @returns {RawMethod}
  */
-function mergeMethod(merged, report, { pkg, cls, file, method }) {
-  const key = [file, cls.attrs.name, method.attrs.name, method.attrs.signature].join('\u0000');
+function mergeMethod(merged, report, { assembly, rawClass, file, method }) {
+  const key = [file, rawClass, method.attrs.name, method.attrs.signature].join('\u0000');
   const complexity = Number(method.attrs.complexity);
   if (!Number.isFinite(complexity)) {
     throw new Error(`Coverage report ${report.path}: method ${method.attrs.name} has no complexity`);
@@ -239,9 +242,9 @@ function mergeMethod(merged, report, { pkg, cls, file, method }) {
   let entry = merged.get(key);
   if (!entry) {
     entry = {
-      assembly: pkg.attrs.name ?? '',
+      assembly,
       file,
-      rawClass: cls.attrs.name ?? '',
+      rawClass,
       rawMethod: method.attrs.name ?? '',
       signature: method.attrs.signature ?? '',
       complexity,
@@ -262,12 +265,12 @@ function mergeMethod(merged, report, { pkg, cls, file, method }) {
  */
 function addLineHits(entry, method, report) {
   for (const line of childrenAlong(method, 'lines', 'line')) {
-    const n = Number(line.attrs.number);
+    const lineNumber = Number(line.attrs.number);
     const hits = Number(line.attrs.hits);
-    if (!Number.isInteger(n) || !Number.isFinite(hits)) {
+    if (!Number.isInteger(lineNumber) || !Number.isFinite(hits)) {
       throw new Error(`Coverage report ${report.path}: bad <line> in ${method.attrs.name}`);
     }
-    entry.lines.set(n, (entry.lines.get(n) ?? 0) + hits);
+    entry.lines.set(lineNumber, (entry.lines.get(lineNumber) ?? 0) + hits);
   }
 }
 
