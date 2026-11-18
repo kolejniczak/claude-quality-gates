@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
@@ -38,6 +38,23 @@ describe('loadConfig', () => {
     expect(config.checks.semgrep.configs).toEqual(['p/typescript', 'p/react', 'p/javascript']);
     expect(config.checks['stryker-js'].runOn).toEqual(['push', 'manual']);
     expect(config.checks.jscpd.paths).toEqual(['frontend']);
+  });
+
+  test('the schema, the runner and the defaults name the same checks with the same settings', async () => {
+    // RawConfig and Config restate the schema in JSDoc; this catches a check or setting added to
+    // one of them and not the others.
+    const { CHECKS } = await import('../runner/run.mjs');
+    const schema = JSON.parse(readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8'));
+    const inSchema = schema.properties.checks.properties;
+    const { config } = loadConfig(repoWith(minimal));
+    const names = (/** @type {string[]} */ list) => [...list].sort();
+    expect(names(Object.keys(inSchema))).toEqual(names(CHECKS.map((c) => c.name)));
+    expect(names(Object.keys(config.checks))).toEqual(names(Object.keys(inSchema)));
+    for (const [name, policy] of Object.entries(config.checks)) {
+      // Every default setting is one the schema lets a repo set (required/optional settings aside).
+      const settable = Object.keys(inSchema[name].properties);
+      expect(Object.keys(policy).filter((k) => !settable.includes(k)), name).toEqual([]);
+    }
   });
 
   test('keeps what the repo sets over the defaults', () => {

@@ -103,12 +103,12 @@ describe('the lock file a package uses', () => {
     expect(result).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/No package-lock\.json for .*web; tool versions come from the lock file/) });
   });
 
-  test('a pnpm or yarn lock file is ERROR: only npm lock files are read', async () => {
+  test.each(['pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'])('a %s is ERROR: only npm lock files are read', async (lock) => {
     const result = await tscWith((repo) => {
       rmSync(join(repo.root, 'web/package-lock.json'));
-      repo.write('web/pnpm-lock.yaml', 'lockfileVersion: 9.0\n');
+      repo.write(`web/${lock}`, 'not an npm lock\n');
     });
-    expect(result).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/pnpm-lock\.yaml: only npm lock files \(package-lock\.json\) are supported/) });
+    expect(result).toMatchObject({ status: 'ERROR', error: expect.stringContaining(`${lock}: only npm lock files (package-lock.json) are supported`) });
   });
 
   test('a lock file from npm 6 (lockfileVersion 1) is ERROR', async () => {
