@@ -422,20 +422,55 @@ const isDecision = (node) => {
   return DECISION.has(node.type) || when?.(node) === true;
 };
 
-/** @param {Fn} fn @param {Unit['owner']} owner @param {Node[]} parents @param {string} source */
+/**
+ * A function's own name, from the first rule that gives one: the class member or object property
+ * it is the value of, its own name, the variable or assignment it is bound to, else its position.
+ * @param {Fn} fn @param {Unit['owner']} owner @param {Node[]} parents @param {string} source
+ * @returns {string}
+ */
 function nameOf(fn, owner, parents, source) {
-  const key = (/** @type {Node} */ k) => (is(k, 'Identifier') ? k.name : is(k, 'PrivateIdentifier') ? `#${k.name}` : source.slice(k.range[0], k.range[1]));
+  return memberName(owner, parents, source)
+    ?? fn.id?.name
+    ?? boundName(parents.at(-1), source)
+    ?? `(anonymous ${fn.loc.start.line}:${fn.loc.start.column})`;
+}
+
+/**
+ * A class member as `Class.key` (`(class)` when the class has no name), an object property as its key.
+ * @param {Unit['owner']} owner @param {Node[]} parents @param {string} source
+ * @returns {string | undefined}
+ */
+function memberName(owner, parents, source) {
   if (is(owner, 'MethodDefinition') || is(owner, 'PropertyDefinition')) {
     const cls = [...parents].reverse().find(isClass);
-    return `${cls?.id?.name ?? '(class)'}.${key(owner.key)}`;
+    return `${cls?.id?.name ?? '(class)'}.${keyName(owner.key, source)}`;
   }
-  if (is(owner, 'Property')) return key(owner.key);
-  if (fn.id) return fn.id.name;
-  const parent = parents.at(-1);
-  if (parent && is(parent, 'VariableDeclarator') && is(parent.id, 'Identifier')) return parent.id.name;
-  if (parent && is(parent, 'AssignmentExpression')) return source.slice(parent.left.range[0], parent.left.range[1]);
-  return `(anonymous ${fn.loc.start.line}:${fn.loc.start.column})`;
+  return is(owner, 'Property') ? keyName(owner.key, source) : undefined;
 }
+
+/**
+ * The variable a function initialises, or the source of the target it is assigned to.
+ * @param {Node | undefined} parent @param {string} source
+ * @returns {string | undefined}
+ */
+function boundName(parent, source) {
+  if (!parent) return undefined;
+  if (is(parent, 'VariableDeclarator') && is(parent.id, 'Identifier')) return parent.id.name;
+  return is(parent, 'AssignmentExpression') ? sourceOf(parent.left, source) : undefined;
+}
+
+/**
+ * A member key as written: an identifier, a `#private` name, else the key's source.
+ * @param {Node} key @param {string} source
+ */
+function keyName(key, source) {
+  if (is(key, 'Identifier')) return key.name;
+  if (is(key, 'PrivateIdentifier')) return `#${key.name}`;
+  return sourceOf(key, source);
+}
+
+/** @param {Node} node @param {string} source */
+const sourceOf = (node, source) => source.slice(node.range[0], node.range[1]);
 
 /** @param {Pos} a @param {Pos} b a strictly before b */
 const before = (a, b) => a.line < b.line || (a.line === b.line && (a.column ?? Infinity) < (b.column ?? Infinity));
