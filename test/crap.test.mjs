@@ -135,6 +135,45 @@ describe('evaluateCrap: verdict', () => {
     expect(result.error).toMatch(/Demo\.Http.*missing from coverage/);
   });
 
+  // Characterisation test: an ERROR from scoping still carries what the in-scope files scored.
+  test('a scope ERROR keeps the methods, findings and markers of the files in scope', () => {
+    /** @type {string[]} */
+    const read = [];
+    const readSource = (/** @type {string} */ file) => {
+      read.push(file);
+      return source({ 19: '    // crap-allow: 31' });
+    };
+    const result = run({ changes: { [CALC]: 'all', 'src/Demo.Http/Endpoint.cs': [3] }, readSource });
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      error: 'project Demo.Http (src/Demo.Http) is changed but missing from coverage',
+    });
+    expect(read).toEqual([CALC]);
+    expect(result.methods.map((m) => [m.method, m.startLine])).toEqual([
+      ['ctor', 5],
+      ['Half', 10],
+      ['Half (lambda 2_0)', 15],
+      ['Untested', 20],
+      ['RunAsync', 40],
+      ['Recorded', 70],
+    ]);
+    expect(result.markers).toEqual([
+      {
+        file: CALC,
+        line: 19,
+        ceiling: 31,
+        reason: '',
+        method: 'Untested',
+        problem: 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>',
+      },
+    ]);
+    expect(result.findings.map((f) => [f.line, f.method, f.message])).toEqual([
+      [19, 'Untested', 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>'],
+      [20, 'Untested', 'CRAP 30.00 reaches the limit 10 (complexity 5, coverage 0%)'],
+      [40, 'RunAsync', 'CRAP 12.01 reaches the limit 10 (complexity 12, coverage 96.15%)'],
+    ]);
+  });
+
   test('is ERROR when a changed C# file belongs to no project', () => {
     const result = run({ changes: { 'loose/Thing.cs': [1] } });
     expect(result.status).toBe('ERROR');
