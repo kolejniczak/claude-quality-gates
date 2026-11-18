@@ -14,10 +14,12 @@ import { decode, formatFailure, listOf, number, optional, recordOf, shape, strin
  * @typedef {{ killed: number, survived: number, noCoverage: number, timeout: number, ignored: number, compileError: number, runtimeError: number, pending: number }} Counts
  */
 
-/** The part of a mutation-testing-elements report the gate reads. */
+// The part of a mutation-testing-elements report the gate reads.
 const position = shape({ line: number, column: number });
-// A mutant as the mutation-testing-elements schema requires it: id, status, mutator and a start
-// and end location (the parity tool keys mutants by location and replacement).
+/**
+ * A mutant as the mutation-testing-elements schema requires it: id, status, mutator and a start
+ * and end location (the parity tool keys mutants by location and replacement).
+ */
 const mutant = shape({
   id: string,
   status: string,

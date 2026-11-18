@@ -7,7 +7,7 @@ import { parseJson } from '../json.mjs';
 
 /** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
 
-/** Semgrep's JSON output: the part the check and the C# trial tool read. */
+// Semgrep's JSON output: the part the check and the C# trial tool read.
 const semgrepResult = shape({
   check_id: string,
   path: string,
@@ -16,7 +16,6 @@ const semgrepResult = shape({
   extra: optional(shape({ message: optional(string), severity: optional(string) })),
 });
 const semgrepError = shape({
-  // PartialParsing comes as ["PartialParsing", locations].
   type: optional(oneOf(string, tupleStartingWith(string))),
   level: optional(string),
   path: optional(string),

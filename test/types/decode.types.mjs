@@ -12,6 +12,15 @@ import { listOf, number, oneOf, optional, recordOf, shape, string, tupleStarting
 
 /** @template D @typedef {import('../../runner/decode.mjs').Infer<D>} Infer */
 
+/** @type {Equal<Infer<typeof string>, string>} */
+export const stringType = true;
+/** @type {Equal<Infer<typeof number>, number>} */
+export const numberType = true;
+/** @type {Equal<Infer<typeof unknown>, unknown>} */
+export const unknownType = true;
+/** @type {Equal<Infer<ReturnType<typeof tupleStartingWith<number>>>, [number, ...unknown[]]>} */
+export const tuple = true;
+
 export const point = shape({ file: string, line: optional(number), data: unknown });
 
 /** @type {Equal<Infer<typeof point>, { file: string, line?: number | undefined, data: unknown }>} */
