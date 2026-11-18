@@ -241,6 +241,12 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
     belongs to no project Stryker mutated (a project without tests).
 - **StrykerJS.** The runner writes the config itself: the Vitest runner, `thresholds {high: 100,
   low: 100, break: 100}` and a JSON reporter. So the repo cannot weaken the thresholds.
+  - `disableTypeChecks: false`. By default StrykerJS adds `// @ts-nocheck` to the sandbox
+    copies of test and source files and removes their other `// @ts-…` directives. That moves
+    lines, so a test that reads a copied file by position fails the dry run: this repo's ts-crap
+    fixture is matched to its recorded coverage by line. The sandbox is still instrumented and
+    mutated. With the directives left in place, a test or build step that checks types (Vitest's
+    `typecheck` mode, a `tsc` step) can now report a mutant's type error and fail on it.
   - StrykerJS exits 1 both when the break threshold fails and on its own errors. So exit 1
     without a survivor is `ERROR`.
   - With zero mutants, StrykerJS still starts its dry run and stops without a report. Its

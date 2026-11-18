@@ -97,6 +97,10 @@ async function runPackage(ctx, pkg, command, plan) {
       : {}),
     ...(policy.vitestConfig || repoSandbox ? { vitest: { configFile: fromCwd(`${pkg.path}/${policy.vitestConfig ?? 'vitest.config.ts'}`) } } : {}),
     mutate: plan.files.map(fromCwd),
+    // By default StrykerJS adds `// @ts-nocheck` to the sandbox copies of test and source files
+    // and removes their other `// @ts-…` directives. That moves lines, which breaks tests that
+    // read a copied file by position (a source next to its recorded coverage, say).
+    disableTypeChecks: false,
     thresholds: { high: 100, low: 100, break: 100 },
     reporters: ['json', 'html', 'clear-text'],
     jsonReporter: { fileName: reportFile },

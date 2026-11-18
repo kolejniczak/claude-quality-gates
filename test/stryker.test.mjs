@@ -254,6 +254,8 @@ describe('stryker-js', () => {
     expect(run).toBe('run');
     const config = parseJson(readFileSync(configFile, 'utf8'));
     expect(config).toMatchObject({ testRunner: 'vitest', mutate: ['src/app.ts'], thresholds: { high: 100, low: 100, break: 100 }, reporters: arrayContaining(['json']) });
+    // StrykerJS must not add // @ts-nocheck or remove // @ts-… directives in the sandbox copies.
+    expect(config).toHaveProperty('disableTypeChecks', false);
     // The package sandbox copies only the package: nothing to leave out.
     expect(config).not.toHaveProperty('ignorePatterns');
   });
