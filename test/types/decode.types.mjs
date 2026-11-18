@@ -35,3 +35,22 @@ export const misuse = (p) => {
   // @ts-expect-error an optional field may be undefined
   void p.line.toFixed();
 };
+
+// The pilot reader: semgrep's inferred types equal the typedefs it used to declare by hand.
+/** @typedef {import('../../runner/checks/semgrep.mjs').SemgrepReport} SemgrepReport */
+/** @typedef {import('../../runner/checks/semgrep.mjs').SemgrepError} SemgrepError */
+
+/** @type {Equal<SemgrepReport['results'][number], { check_id: string, path: string, start: { line: number }, end?: { line: number }, extra?: { message?: string, severity?: string } }>} */
+export const semgrepResult = true;
+/** @type {Equal<SemgrepError, { level?: string, type?: string | [string, ...unknown[]], path?: string, rule_id?: string, message?: string }>} */
+export const semgrepError = true;
+/** @type {Equal<Omit<SemgrepReport, 'results' | 'errors'>, { version?: string, paths?: { scanned?: string[] } }>} */
+export const semgrepEnvelope = true;
+
+/** @param {SemgrepReport} report */
+export const semgrepMisuse = (report) => {
+  // @ts-expect-error a misspelled field is not on the type
+  void report.results[0].checkId;
+  // @ts-expect-error paths is optional, so reading scanned needs ?.
+  void report.paths.scanned;
+};

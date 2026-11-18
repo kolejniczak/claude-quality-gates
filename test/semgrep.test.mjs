@@ -61,19 +61,19 @@ describe('semgrep', () => {
 
   test('a result without a path or line is ERROR, not a finding about "undefined"', async () => {
     const repo = semgrepRepo({ semgrep: semgrep({ results: [{ check_id: 'x', extra: { message: 'm' } }] }) });
-    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: a result without check_id, path or start\.line/) });
+    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: 'semgrep report cannot be read: /results/0/path: is missing in {"check_id":"x","extra":{"message":"m"}}' });
   });
 
   test('a result whose end line is not a number is ERROR, not a finding silently dropped', async () => {
     const repo = semgrepRepo({ semgrep: semgrep({ results: [{ ...finding(3), end: { line: 'x' } }] }) });
-    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: a result/) });
+    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: 'semgrep report cannot be read: /results/0/end/line: must be number in "x"' });
   });
 
   test('an error entry or a scanned list of the wrong shape is ERROR', async () => {
     const badError = semgrepRepo({ semgrep: semgrep({ errors: [null] }) });
-    expect((await badError.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: an error without/) });
+    expect((await badError.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: 'semgrep report cannot be read: /errors/0: must be object in null' });
     const badScanned = semgrepRepo({ semgrep: semgrep({ scanned: 'web/src/app.ts' }) });
-    expect((await badScanned.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: .*paths\.scanned/) });
+    expect((await badScanned.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: 'semgrep report cannot be read: /paths/scanned: must be array in "web/src/app.ts"' });
   });
 
   test('a requested file semgrep did not scan is ERROR', async () => {

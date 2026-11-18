@@ -64,6 +64,6 @@ describe('semgrep-trial', () => {
   test('a result without a path or line is an error, not a line about "undefined"', () => {
     const run = runTool('semgrep-trial.mjs', [{ results: [{ check_id: 'cs.rule' }], errors: [] }]);
     expect(run.code).toBe(2);
-    expect(run.stderr).toMatch(/cannot be read: a result without check_id, path or start\.line/);
+    expect(run.stderr).toMatch(/cannot be read: \/results\/0\/path: is missing in \{"check_id":"cs\.rule"\}/);
   });
 });

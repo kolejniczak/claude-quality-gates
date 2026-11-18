@@ -96,7 +96,7 @@ export const optional = (decoder) => ({
 
 /**
  * @template T
- * @typedef {{ [K in keyof T]: T[K] }} Flat
+ * @typedef {{ [K in keyof T]: T[K] } & {}} Flat
  */
 
 /**
