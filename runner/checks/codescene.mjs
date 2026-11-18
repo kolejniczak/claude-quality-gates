@@ -126,7 +126,7 @@ export const codescene = {
       if (score < target) {
         findings.push({
           file,
-          message: `Code Health ${score} < ${target}${old !== undefined ? ` (was ${old})` : ''}${categories.length ? `: ${categories.join(', ')}` : ''}`,
+          message: `Code Health ${score} < ${target}${typeof old === 'number' ? ` (was ${old})` : ''}${categories.length ? `: ${categories.join(', ')}` : ''}`,
         });
       }
     }
@@ -177,7 +177,7 @@ function readDelta(text) {
  */
 function reviewScore(text) {
   const raw = parseJson(text);
-  if (!isObject(raw) || !nullable(isNumber)(raw.score) || !Array.isArray(raw.review)) throw new Error('not { score, review }');
+  if (!hasArrays(raw, ['review']) || !nullable(isNumber)(raw.score)) throw new Error('not { score, review }');
   return /** @type {number | null} */ (raw.score);
 }
 

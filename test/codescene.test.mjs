@@ -10,7 +10,7 @@ import { matching } from './support/match.mjs';
 
 /**
  * A fake `cs`. `auth` is what `cs auth status --output-format json` prints; `delta` is the JSON
- * `cs delta` prints (or a stderr/exit pair); `review` maps a file to its `cs review` score.
+ * `cs delta` prints (or a stderr/exit pair); `review` is the per-file `cs review` fake (see ReviewFake).
  * @param {{ version?: string, auth?: object | null, delta?: unknown, review?: ReviewFake }} o
  */
 const cs = (o = {}) => `const out = (v) => console.log(typeof v === 'string' ? v : JSON.stringify(v));
@@ -105,6 +105,12 @@ describe('codescene', () => {
     });
     const base = repo.git('rev-parse', 'main');
     expect(repo.calls('cs')).toContainEqual(['delta', '--output-format', 'json', '--include-metadata', base]);
+  });
+
+  test('a file new in delta (old-score null) has no "was" in its finding', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Calc.cs', 'old-score': null, 'new-score': 9.1, findings: [] }] };
+    const repo = csRepo({ cs: result(delta) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: 'app/src/Demo.Core/Calc.cs', message: 'Code Health 9.1 < 10' }] });
   });
 
   test('a changed file delta does not list is scored with cs review', async () => {
