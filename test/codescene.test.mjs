@@ -272,13 +272,29 @@ describe('codescene', () => {
       });
     });
 
+    // The test repo has core.autocrlf=false and no .gitattributes: the check normalizes regardless.
     test('the same content checked out with CRLF and with LF has the same blob id, so the waiver matches both', async () => {
       const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());
-      repo.write('.gitattributes', '* text=auto\n');
-      repo.commitAll('normalize line endings');
       expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
-      // To git this is no change (text=auto), so there is nothing to commit: manual scope reads the working tree.
       repo.write(money, 'class Money { }\r\n');
+      repo.commitAll('CRLF');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
+    });
+
+    test('with core.safecrlf=true a CRLF file is still hashed, not an error', async () => {
+      const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving());
+      repo.git('config', 'core.safecrlf', 'true');
+      repo.write(money, 'class Money { }\r\n');
+      repo.commitAll('CRLF');
+      expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
+    });
+
+    test('a repo that marks the file -text keeps its CRLF: the blob id is the bytes as committed', async () => {
+      const crlfBlob = '4e39567a1a2ea81172c3b7651e66dc11ac5aefcd'; // git's blob id of "class Money { }\r\n"
+      const repo = csRepo({ cs: result(noIssues, { [money]: null }) }, waiving(crlfBlob));
+      repo.write('.gitattributes', '*.cs -text\n');
+      repo.write(money, 'class Money { }\r\n');
+      repo.commitAll('CRLF kept');
       expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'PASS', details: { unscored: [money] } });
     });
   });

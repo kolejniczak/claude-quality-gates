@@ -273,8 +273,10 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
     updated after review. An unlisted file stays `ERROR`.
   - The blob id is git's hashing of the working-tree file in every mode, which is the checked
     content because commit mode refuses unstaged changes on gated paths and push mode refuses
-    uncommitted ones. git normalizes line endings as the repo's attributes say, so CRLF and LF
-    checkouts of the same content agree.
+    uncommitted ones. The hash normalizes CRLF to LF whatever the repo's `core.autocrlf`, so CRLF
+    and LF checkouts of the same content agree; a file the repo's attributes mark `-text` is hashed
+    as committed. To compute an entry's blob by hand, use the same normalization:
+    `git -c core.autocrlf=input hash-object <path>`.
 - A `cs review` that cannot run at all (a timeout, or `cs` failing to start) is `ERROR` naming
   the file. No further file is sent to `cs review`, since each would most likely wait out the same
   timeout; those files are named as not scored. Files scored by delta are still read.

@@ -190,9 +190,11 @@ function waive(ctx, noScore) {
     const noScoreFor = `CodeScene returned no score for ${file}`;
     // git's own hashing of the working-tree file, in every mode. The working-tree file is the
     // content checked in every mode only because the runner refuses the rest: commit mode refuses
-    // unstaged changes on gated paths, push mode refuses uncommitted ones. git's hashing also
-    // normalizes line endings as the repo's attributes say, so CRLF and LF checkouts agree.
-    const hashed = git(ctx.repoRoot, ['hash-object', '--', file], { allowFail: true });
+    // unstaged changes on gated paths, push mode refuses uncommitted ones.
+    // core.autocrlf=input makes git normalize CRLF to LF whatever the repo's config, so CRLF and
+    // LF checkouts of the same content agree; a file the repo's attributes mark (e.g. -text) is
+    // still hashed as they say. core.safecrlf=false keeps that conversion from failing the hash.
+    const hashed = git(ctx.repoRoot, ['-c', 'core.autocrlf=input', '-c', 'core.safecrlf=false', 'hash-object', '--', file], { allowFail: true });
     if (!hashed.ok) {
       errors.push(`${noScoreFor}; its blob id cannot be computed: ${tail(hashed.stderr)}`);
       continue;
