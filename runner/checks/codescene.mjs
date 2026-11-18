@@ -148,15 +148,14 @@ function readDelta(text) {
 }
 
 /**
- * The score in `cs review` output (`[{ score, review }]`), unchecked: no number means no score.
+ * The score in `cs review` output (`{ score, review }`, as cs 1.0.58 prints it), unchecked: no
+ * number means no score.
  * @param {string} text
  * @returns {unknown}
  */
 function reviewScore(text) {
   const raw = parseJson(text);
-  /** @type {unknown} */
-  const first = Array.isArray(raw) ? raw[0] : undefined;
-  return isObject(first) ? (first.score ?? null) : null;
+  return isObject(raw) ? (raw.score ?? null) : null;
 }
 
 /**
