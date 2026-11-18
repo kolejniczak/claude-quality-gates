@@ -58,6 +58,8 @@ const DECISION = new Set([
   'WhileStatement', 'DoWhileStatement', 'CatchClause', 'LogicalExpression', 'AssignmentPattern',
 ]);
 const CLASS = new Set(['ClassDeclaration', 'ClassExpression']);
+/** Keys that hold a node's position or its parent, not its children. */
+const NOT_CHILDREN = new Set(['parent', 'loc', 'range']);
 
 /**
  * Scores one file in five phases: check the input, collect the units, map Istanbul's functions
@@ -294,22 +296,46 @@ function findingFor(file, fn, limit) {
  * @returns {FileCoverage | string}
  */
 export function readCoverage(value) {
-  if (!isObject(value) || !isObject(value.statementMap) || !isObject(value.s) || !isObject(value.fnMap) || !isObject(value.f)) {
-    return 'no statementMap, s, fnMap or f';
+  if (!isRawCoverage(value)) return 'no statementMap, s, fnMap or f';
+  return statementError(value) ?? functionError(value) ?? countError(value) ?? /** @type {FileCoverage} */ (value);
+}
+
+/**
+ * Istanbul's four maps, not yet checked inside.
+ * @typedef {Record<'statementMap' | 's' | 'fnMap' | 'f', Record<string, unknown>>} RawCoverage
+ */
+
+/** Raw file coverage: an object with the four maps. @param {unknown} v @returns {v is RawCoverage} */
+const isRawCoverage = (v) => isObject(v) && [v.statementMap, v.s, v.fnMap, v.f].every(isObject);
+
+/** A function entry: a name and a location, and a declaration location if any. @param {unknown} v */
+const isFunctionEntry = (v) => isObject(v) && typeof v.name === 'string' && isLoc(v.loc) && optional(isLoc)(v.decl);
+
+/**
+ * The id of the first entry `check` rejects, in the map's order.
+ * @param {Record<string, unknown>} map @param {(v: unknown) => boolean} check
+ */
+const firstFailing = (map, check) => Object.keys(map).find((id) => !check(map[id]));
+
+/** @param {RawCoverage} cov @returns {string | undefined} */
+function statementError(cov) {
+  const id = firstFailing(cov.statementMap, isLoc);
+  return id === undefined ? undefined : `statement ${id} has no start and end line`;
+}
+
+/** @param {RawCoverage} cov @returns {string | undefined} */
+function functionError(cov) {
+  const id = firstFailing(cov.fnMap, isFunctionEntry);
+  return id === undefined ? undefined : `function ${id} has no name or location`;
+}
+
+/** The statement hit counts, then the function call counts. @param {RawCoverage} cov @returns {string | undefined} */
+function countError(cov) {
+  for (const key of /** @type {const} */ (['s', 'f'])) {
+    const id = firstFailing(cov[key], isNumber);
+    if (id !== undefined) return `${key}["${id}"] is not a count`;
   }
-  for (const [id, st] of Object.entries(value.statementMap)) {
-    if (!isLoc(st)) return `statement ${id} has no start and end line`;
-  }
-  for (const [id, fn] of Object.entries(value.fnMap)) {
-    if (!isObject(fn) || typeof fn.name !== 'string' || !isLoc(fn.loc) || (fn.decl !== undefined && !isLoc(fn.decl))) {
-      return `function ${id} has no name or location`;
-    }
-  }
-  for (const [key, counts] of Object.entries({ s: value.s, f: value.f })) {
-    const bad = Object.entries(counts).find(([, n]) => typeof n !== 'number');
-    if (bad) return `${key}["${bad[0]}"] is not a count`;
-  }
-  return /** @type {FileCoverage} */ (value);
+  return undefined;
 }
 
 /** @param {unknown} v @returns {v is Pos} */
@@ -382,7 +408,7 @@ function children(node) {
   /** @type {Node[]} */
   const out = [];
   for (const [key, value] of Object.entries(node)) {
-    if (key === 'parent' || key === 'loc' || key === 'range') continue;
+    if (NOT_CHILDREN.has(key)) continue;
     if (Array.isArray(value)) out.push(.../** @type {unknown[]} */ (value).filter(isNode));
     else if (isNode(value)) out.push(value);
   }
@@ -395,30 +421,80 @@ function decisions(fn) {
   /** @param {Node} node */
   const visit = (node) => {
     if (node !== fn && isFunction(node)) return;
-    if (DECISION.has(node.type)) n++;
-    else if (is(node, 'SwitchCase') && node.test) n++;
-    else if (is(node, 'AssignmentExpression') && ['&&=', '||=', '??='].includes(node.operator)) n++;
-    else if ((is(node, 'MemberExpression') || is(node, 'CallExpression')) && node.optional) n++;
+    if (isDecision(node)) n++;
     for (const child of children(node)) visit(child);
   };
   visit(fn);
   return n;
 }
 
-/** @param {Fn} fn @param {Unit['owner']} owner @param {Node[]} parents @param {string} source */
+/**
+ * Node types that are a decision point only in some forms: a case with a test (not `default`), a
+ * logical assignment, and an optional member access or call.
+ * @type {{ [T in `${Node['type']}`]?: (node: NodeOfType<T>) => boolean }}
+ */
+const DECIDES_WHEN = {
+  SwitchCase: (node) => node.test !== null,
+  AssignmentExpression: (node) => ['&&=', '||=', '??='].includes(node.operator),
+  MemberExpression: (node) => node.optional,
+  CallExpression: (node) => node.optional,
+};
+
+/** A decision point: always for the DECISION types, and for the others in DECIDES_WHEN's forms. @param {Node} node */
+const isDecision = (node) => {
+  const when = /** @type {((node: Node) => boolean) | undefined} */ (DECIDES_WHEN[`${node.type}`]);
+  return DECISION.has(node.type) || when?.(node) === true;
+};
+
+/**
+ * A function's own name, from the first rule that gives one: the class member or object property
+ * it is the value of, its own name, the variable or assignment it is bound to, else its position.
+ * @param {Fn} fn @param {Unit['owner']} owner @param {Node[]} parents @param {string} source
+ * @returns {string}
+ */
 function nameOf(fn, owner, parents, source) {
-  const key = (/** @type {Node} */ k) => (is(k, 'Identifier') ? k.name : is(k, 'PrivateIdentifier') ? `#${k.name}` : source.slice(k.range[0], k.range[1]));
+  return memberName(owner, parents, source)
+    ?? fn.id?.name
+    ?? boundName(parents.at(-1), source)
+    ?? `(anonymous ${fn.loc.start.line}:${fn.loc.start.column})`;
+}
+
+/**
+ * A class member as `Class.key` (`(class)` when the class has no name), an object property as its key.
+ * @param {Unit['owner']} owner @param {Node[]} parents @param {string} source
+ * @returns {string | undefined}
+ */
+function memberName(owner, parents, source) {
   if (is(owner, 'MethodDefinition') || is(owner, 'PropertyDefinition')) {
     const cls = [...parents].reverse().find(isClass);
-    return `${cls?.id?.name ?? '(class)'}.${key(owner.key)}`;
+    return `${cls?.id?.name ?? '(class)'}.${keyName(owner.key, source)}`;
   }
-  if (is(owner, 'Property')) return key(owner.key);
-  if (fn.id) return fn.id.name;
-  const parent = parents.at(-1);
-  if (parent && is(parent, 'VariableDeclarator') && is(parent.id, 'Identifier')) return parent.id.name;
-  if (parent && is(parent, 'AssignmentExpression')) return source.slice(parent.left.range[0], parent.left.range[1]);
-  return `(anonymous ${fn.loc.start.line}:${fn.loc.start.column})`;
+  return is(owner, 'Property') ? keyName(owner.key, source) : undefined;
 }
+
+/**
+ * The variable a function initialises, or the source of the target it is assigned to.
+ * @param {Node | undefined} parent @param {string} source
+ * @returns {string | undefined}
+ */
+function boundName(parent, source) {
+  if (!parent) return undefined;
+  if (is(parent, 'VariableDeclarator') && is(parent.id, 'Identifier')) return parent.id.name;
+  return is(parent, 'AssignmentExpression') ? sourceOf(parent.left, source) : undefined;
+}
+
+/**
+ * A member key as written: an identifier, a `#private` name, else the key's source.
+ * @param {Node} key @param {string} source
+ */
+function keyName(key, source) {
+  if (is(key, 'Identifier')) return key.name;
+  if (is(key, 'PrivateIdentifier')) return `#${key.name}`;
+  return sourceOf(key, source);
+}
+
+/** @param {Node} node @param {string} source */
+const sourceOf = (node, source) => source.slice(node.range[0], node.range[1]);
 
 /** @param {Pos} a @param {Pos} b a strictly before b */
 const before = (a, b) => a.line < b.line || (a.line === b.line && (a.column ?? Infinity) < (b.column ?? Infinity));
