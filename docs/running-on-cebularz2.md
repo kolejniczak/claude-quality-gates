@@ -123,7 +123,8 @@ package into its sandbox, so the initial test run fails with "Failed to resolve 
 `sandbox: "repo"`, the runner:
 
 - starts StrykerJS from the repo root;
-- leaves the other stacks (`backend`, `backend.Tests`, `tools`) out of the copy;
+- leaves the other stacks (`backend`, `backend.Tests`, `tools`) and `outputDir` out of the copy,
+  only at their own place in the repo (a `frontend/src/tools` folder stays);
 - loads the package's Vitest runner by path;
 - points Vitest at `frontend/vitest.config.ts`.
 

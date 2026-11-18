@@ -17,9 +17,10 @@
       "minLength": 1
     },
     "outputDir": {
-      "description": "Repo-relative folder for reports; must be gitignored. Default: .metrics/quality-gates.",
+      "description": "a literal repo-relative folder: folder names joined by single / (no wildcards * or ?, no trailing /, no . or .. segment, no backslash, not absolute, not the repo root). Holds the reports; must be gitignored. Default: .metrics/quality-gates.",
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "^(?![A-Za-z]:)(?!\\.\\.?(?:/|$))[^/\\\\*?]+(?:/(?!\\.\\.?(?:/|$))[^/\\\\*?]+)*$"
     },
     "stacks": {
       "type": "object",
