@@ -205,6 +205,119 @@ function coberturaWith(m) {
   };
 }
 
+/**
+ * @typedef {[number | string, number | string]} LineSpec  A <line>'s number and hits.
+ * @typedef {{ name: string, signature?: string, complexity?: number, lines?: LineSpec[] }} MethodSpec
+ *   An omitted complexity or lines leaves the attribute or element out.
+ * @typedef {{ filename?: string, methods: MethodSpec[] }} ClassSpec  filename defaults to Calc.cs in the repo.
+ */
+
+/**
+ * A Demo.Core Cobertura report with the given classes.
+ * @param {string} path
+ * @param {ClassSpec[]} classes
+ */
+function cobertura(path, classes) {
+  /** @param {MethodSpec} m */
+  const method = (m) => {
+    const complexity = m.complexity === undefined ? '' : ` complexity="${m.complexity}"`;
+    const lines = m.lines?.map(([n, h]) => `<line number="${n}" hits="${h}" branch="False" />`).join('');
+    const body = lines === undefined ? '' : `<lines>${lines}</lines>`;
+    return `<method name="${m.name}" signature="${m.signature ?? '()'}"${complexity}>${body}</method>`;
+  };
+  const classXml = classes.map(
+    (c) =>
+      `<class name="Demo.Core.Calc" filename="${c.filename ?? `${ROOT}\\src\\Demo.Core\\Calc.cs`}"><methods>${c.methods.map(method).join('')}</methods></class>`,
+  );
+  return {
+    path,
+    text: `<coverage><packages><package name="Demo.Core"><classes>${classXml.join('')}</classes></package></packages></coverage>`,
+  };
+}
+
+// Characterisation tests: they record how reports are merged today, so a restructuring of the
+// merge cannot change a rule or reword an error unnoticed.
+describe('evaluateCrap: merging reports', () => {
+  const BAD = 'bad.cobertura.xml';
+  /** @param {MethodSpec[]} methods */
+  const onCalc = (methods) => [{ methods }];
+
+  test('is ERROR, naming the report and the root it found, when the root is not <coverage>', () => {
+    const result = run({ reports: [{ path: BAD, text: '<report><packages /></report>' }] });
+    expect(result).toMatchObject({ status: 'ERROR', error: 'Coverage report bad.cobertura.xml is not Cobertura (root <report>)' });
+  });
+
+  test('is ERROR, naming the report and the method, when a method has no complexity', () => {
+    const result = run({ reports: [cobertura(BAD, onCalc([{ name: 'Half', lines: [[10, 1]] }]))] });
+    expect(result).toMatchObject({ status: 'ERROR', error: 'Coverage report bad.cobertura.xml: method Half has no complexity' });
+  });
+
+  test.each([
+    ['number is not an integer', /** @type {LineSpec} */ (['10.5', 1])],
+    ['hits is not a number', /** @type {LineSpec} */ ([10, 'x'])],
+  ])('is ERROR, naming the report and the method, when a <line> %s', (_, line) => {
+    const result = run({ reports: [cobertura(BAD, onCalc([{ name: 'Half', complexity: 2, lines: [line] }]))] });
+    expect(result).toMatchObject({ status: 'ERROR', error: 'Coverage report bad.cobertura.xml: bad <line> in Half' });
+  });
+
+  test.each([
+    ['first', [4, 2]],
+    ['last', [2, 4]],
+  ])('takes the highest complexity of a method seen in several reports (highest %s)', (_, complexities) => {
+    const reports = complexities.map((complexity, i) =>
+      cobertura(`r${i}.cobertura.xml`, onCalc([{ name: 'Half', complexity, lines: [[10, 1]] }])),
+    );
+    expect(run({ reports }).methods).toEqual([expect.objectContaining({ method: 'Half', complexity: 4 })]);
+  });
+
+  test('drops a class outside the repo root before reading its methods', () => {
+    // The outside class's method has no complexity: it would be ERROR if the class were read.
+    const report = cobertura('r.cobertura.xml', [
+      { filename: 'D:\\elsewhere\\src\\Demo.Core\\Calc.cs', methods: [{ name: 'Outside', lines: [[10, 1]] }] },
+      { methods: [{ name: 'Inside', complexity: 1, lines: [[20, 1]] }] },
+    ]);
+    const result = run({ reports: [report] });
+    expect(result.status).toBe('PASS');
+    expect(result.methods.map((m) => m.method)).toEqual(['Inside']);
+  });
+
+  test.each([
+    ['an empty <lines>', []],
+    ['no <lines>', undefined],
+  ])('drops a method with %s: it has nothing to score', (_, lines) => {
+    // Calc.cs keeps Demo.Core covered, so the changed Empty.cs is scored and holds no method.
+    const report = cobertura('r.cobertura.xml', [
+      { methods: [{ name: 'Half', complexity: 1, lines: [[10, 1]] }] },
+      { filename: `${ROOT}\\src\\Demo.Core\\Empty.cs`, methods: [{ name: 'Nothing', complexity: 1, lines }] },
+    ]);
+    const result = run({ reports: [report], changes: { 'src/Demo.Core/Empty.cs': 'all' } });
+    expect(result).toMatchObject({ status: 'SKIP', skipReason: 'no changed method in 1 changed C# file(s)', methods: [] });
+  });
+
+  test('scores overloads, same name with different signatures, as separate methods', () => {
+    const report = cobertura('r.cobertura.xml', onCalc([
+      { name: 'Half', signature: '(int)', complexity: 1, lines: [[10, 1]] },
+      { name: 'Half', signature: '(double)', complexity: 3, lines: [[20, 1]] },
+    ]));
+    expect(run({ reports: [report] }).methods.map((m) => [m.signature, m.complexity])).toEqual([
+      ['(int)', 1],
+      ['(double)', 3],
+    ]);
+  });
+
+  test.each([
+    ['in one report', [['Beta', 'Alpha']]],
+    ['across reports, by first appearance', [['Beta'], ['Alpha']]],
+  ])('keeps methods on the same start line in merge order %s', (_, reports) => {
+    const result = run({
+      reports: reports.map((names, i) =>
+        cobertura(`r${i}.cobertura.xml`, onCalc(names.map((name) => ({ name, complexity: 1, lines: [[10, 1]] })))),
+      ),
+    });
+    expect(result.methods.map((m) => m.method)).toEqual(['Beta', 'Alpha']);
+  });
+});
+
 describe('displayNames', () => {
   test.each([
     ['Ns.Program', '<Main>$', 'Ns.Program', 'Main'],
