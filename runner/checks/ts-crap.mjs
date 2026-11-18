@@ -296,7 +296,7 @@ function findingFor(file, fn, limit) {
  * @returns {FileCoverage | string}
  */
 export function readCoverage(value) {
-  if (!isFileCoverage(value)) return 'no statementMap, s, fnMap or f';
+  if (!isRawCoverage(value)) return 'no statementMap, s, fnMap or f';
   return statementError(value) ?? functionError(value) ?? countError(value) ?? /** @type {FileCoverage} */ (value);
 }
 
@@ -305,10 +305,10 @@ export function readCoverage(value) {
  * @typedef {Record<'statementMap' | 's' | 'fnMap' | 'f', Record<string, unknown>>} RawCoverage
  */
 
-/** Is file coverage: an object with the four maps. @param {unknown} v @returns {v is RawCoverage} */
-const isFileCoverage = (v) => isObject(v) && [v.statementMap, v.s, v.fnMap, v.f].every(isObject);
+/** Raw file coverage: an object with the four maps. @param {unknown} v @returns {v is RawCoverage} */
+const isRawCoverage = (v) => isObject(v) && [v.statementMap, v.s, v.fnMap, v.f].every(isObject);
 
-/** Is a function entry: a name and a location, and a declaration location if any. @param {unknown} v */
+/** A function entry: a name and a location, and a declaration location if any. @param {unknown} v */
 const isFunctionEntry = (v) => isObject(v) && typeof v.name === 'string' && isLoc(v.loc) && optional(isLoc)(v.decl);
 
 /**
