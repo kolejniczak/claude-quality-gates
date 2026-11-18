@@ -252,6 +252,9 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
 10.0 for every changed .NET or TypeScript source file.
 
 - Changed files that delta does not list are scored with `cs review`.
+- Every changed file is scored before the status is decided. It is `ERROR` when any file has no
+  score or its `cs review` fails, naming every such file; then `FAIL` when any file is below
+  target; then `PASS`. On `ERROR` the below-target findings are kept in the result.
 - It is SKIP with a one-line notice when:
   - `cs` is missing;
   - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset;

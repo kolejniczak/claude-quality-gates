@@ -80,6 +80,11 @@ export const codescene = {
     const scores = {};
     /** @type {import('../run.mjs').Finding[]} */
     const findings = [];
+    /** @type {string[]} */
+    const unscored = [];
+    // A file cs review fails on is collected as an error, and the next file is still scored.
+    /** @type {string[]} */
+    const errors = [];
     const listed = new Map(results.map((r) => [r.name.replaceAll('\\', '/'), r]));
     for (const file of files) {
       const r = listed.get(file);
@@ -97,15 +102,22 @@ export const codescene = {
         const review = await cs(['review', '--output-format', 'json', file]);
         const reviewSkip = noLicence(review.stderr, toolVersion);
         if (reviewSkip) return reviewSkip;
-        if (review.exitCode !== 0) return { status: 'ERROR', toolVersion, error: `cs review ${file} exited ${review.exitCode}: ${tail(review.stderr || review.stdout)}` };
+        if (review.exitCode !== 0) {
+          errors.push(`cs review ${file} exited ${review.exitCode}: ${tail(review.stderr || review.stdout)}`);
+          continue;
+        }
         try {
           score = reviewScore(review.stdout);
         } catch {
-          return { status: 'ERROR', toolVersion, error: `cs review ${file} output cannot be read: ${tail(review.stdout)}` };
+          errors.push(`cs review ${file} output cannot be read: ${tail(review.stdout)}`);
+          continue;
         }
       }
       // A changed source file without a score was not checked: that is no pass.
-      if (typeof score !== 'number') return { status: 'ERROR', toolVersion, error: `cs gave no Code Health score for ${file}` };
+      if (typeof score !== 'number') {
+        unscored.push(file);
+        continue;
+      }
       scores[file] = score;
       if (score < target) {
         findings.push({
@@ -114,7 +126,12 @@ export const codescene = {
         });
       }
     }
-    return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, details: { target, scores } };
+    const details = { target, scores };
+    // ERROR if any file is unscored or failed review, then FAIL if any is below target, then PASS.
+    // The findings stay in the result on ERROR.
+    if (unscored.length) errors.push(`cs gave no Code Health score for ${unscored.join(', ')}`);
+    if (errors.length) return { status: 'ERROR', toolVersion, error: errors.join('; '), findings, details };
+    return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, details };
   },
 };
 
