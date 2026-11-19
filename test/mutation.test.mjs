@@ -54,6 +54,21 @@ describe('auditSuppressions: StrykerJS', () => {
   test('fails a blanket all and a missing reason', () => {
     expect(audit('// Stryker disable next-line all: x\n// Stryker disable next-line ConditionalExpression').problems.map((p) => p.line)).toEqual([1, 2]);
   });
+
+  test('each problem has its exact text; an unknown-mutator problem lists only the unknown names', () => {
+    const text = [
+      '// Stryker disable next-line all: x',
+      '// Stryker disable next-line ConditionalExpression',
+      '// Stryker disable next-line : nothing named',
+      '// Stryker disable next-line Arithmatic, BooleanLiteral Foo: typos',
+    ].join('\n');
+    expect(audit(text).problems).toEqual([
+      { file: 'web/src/a.ts', line: 1, message: 'Stryker suppression disables all mutators; name the ones that cannot be killed' },
+      { file: 'web/src/a.ts', line: 2, message: 'Stryker suppression gives no reason (// Stryker disable next-line <Mutator>: <reason>)' },
+      { file: 'web/src/a.ts', line: 3, message: 'Stryker suppression names no mutator' },
+      { file: 'web/src/a.ts', line: 4, message: 'Stryker suppression names an unknown mutator: Arithmatic, Foo' },
+    ]);
+  });
 });
 
 describe('planMutation', () => {
