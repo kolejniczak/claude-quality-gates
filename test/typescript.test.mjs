@@ -356,7 +356,9 @@ process.exit(1);`,
   const json = (/** @type {unknown} */ v) => JSON.stringify(v);
   test.each([
     { name: 'results that are not an object', text: json([]), code: 1, expected: noCounts },
+    { name: 'results that are null', text: json(null), code: 1, expected: noCounts },
     { name: 'results without numTotalTests', text: json({ numFailedTests: 0 }), code: 0, expected: noCounts },
+    { name: 'results without numFailedTests', text: json({ numTotalTests: 3 }), code: 1, expected: noCounts },
     { name: 'a fractional numFailedTests', text: json({ numTotalTests: 3, numFailedTests: 1.5 }), code: 1, expected: noCounts },
     { name: 'a numTotalTests given as a string', text: json({ numTotalTests: '3', numFailedTests: 0 }), code: 0, expected: noCounts },
     {
@@ -381,13 +383,13 @@ process.exit(1);`,
       name: 'failed tests in a file without assertionResults',
       text: json({ numTotalTests: 2, numFailedTests: 1, testResults: [{ name: 'src/app.test.ts' }] }),
       code: 1,
-      expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 1 failed test(s): ' }] },
+      expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 1 failed test(s): ' }], details: { package: 'web', tests: 2, failed: 1 } },
     },
     {
       name: 'a failed assertion without failureMessages',
       text: json({ numTotalTests: 2, numFailedTests: 1, testResults: [{ name: 'src/app.test.ts', assertionResults: [{ fullName: 'adds', status: 'failed' }] }] }),
       code: 1,
-      expected: { status: 'FAIL', findings: [{ file: 'src/app.test.ts', message: 'adds: ' }] },
+      expected: { status: 'FAIL', findings: [{ file: 'src/app.test.ts', message: 'adds: ' }], details: { package: 'web', tests: 2, failed: 1 } },
     },
     {
       name: 'a non-zero exit with every test passing',

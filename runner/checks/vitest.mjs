@@ -23,11 +23,7 @@ const isAssertion = (a) =>
 /** @param {unknown} f @returns {f is VitestFile} */
 const isTestFile = (f) => isObject(f) && typeof f.name === 'string' && optional(listOf(isAssertion))(f.assertionResults);
 
-/**
- * Whether `r` has integer total and failed test counts.
- * @param {unknown} r
- * @returns {r is Record<string, unknown> & { numTotalTests: number, numFailedTests: number }}
- */
+/** @param {unknown} r @returns {r is Record<string, unknown> & Pick<VitestResults, 'numTotalTests' | 'numFailedTests'>} */
 const hasTestCounts = (r) => isObject(r) && Number.isInteger(r.numTotalTests) && Number.isInteger(r.numFailedTests);
 
 /**
