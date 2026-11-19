@@ -93,20 +93,8 @@ export const semgrep = {
     if (missed.length > 0) return { ...base, status: 'ERROR', error: `semgrep did not scan ${missed.join(', ')} (ignored or too large?)` };
 
     // Findings on changed lines fail; the rest of a touched file is counted, not judged.
-    const onChanged = (/** @type {SemgrepResult} */ r) => {
-      const change = ctx.scope.changes[r.path.replaceAll('\\', '/')];
-      if (change === 'all') return true;
-      const from = r.start.line;
-      const to = r.end?.line ?? from;
-      return Array.isArray(change) && change.some((l) => l >= from && l <= to);
-    };
-    const failing = report.results.filter(onChanged);
-    const findings = failing.map((r) => ({
-      file: r.path.replaceAll('\\', '/'),
-      line: r.start.line,
-      rule: r.check_id,
-      message: `${r.extra?.severity ?? '?'} ${r.check_id}: ${(r.extra?.message ?? '').split('\n')[0]}`,
-    }));
+    const failing = report.results.filter((r) => touchesChange(ctx.scope.changes, r));
+    const findings = failing.map(toFinding);
     return {
       ...base,
       status: findings.length ? 'FAIL' : 'PASS',
@@ -115,3 +103,28 @@ export const semgrep = {
     };
   },
 };
+
+/**
+ * Whether a result touches a changed line: a whole-file change touches every result, and a result with no end covers its start line only.
+ * @param {Record<string, import('../scope.mjs').FileChange>} changes
+ * @param {SemgrepResult} r
+ */
+const touchesChange = (changes, r) => {
+  const change = changes[r.path.replaceAll('\\', '/')];
+  if (change === 'all') return true;
+  const from = r.start.line;
+  const to = r.end?.line ?? from;
+  return Array.isArray(change) && change.some((l) => l >= from && l <= to);
+};
+
+/**
+ * A result as a finding: a missing severity shows as "?", and only the message's first line is kept.
+ * @param {SemgrepResult} r
+ * @returns {import('../run.mjs').Finding}
+ */
+const toFinding = (r) => ({
+  file: r.path.replaceAll('\\', '/'),
+  line: r.start.line,
+  rule: r.check_id,
+  message: `${r.extra?.severity ?? '?'} ${r.check_id}: ${(r.extra?.message ?? '').split('\n')[0]}`,
+});
