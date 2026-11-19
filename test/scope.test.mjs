@@ -296,7 +296,7 @@ describe('manual scope', () => {
   });
 });
 
-// Characterisation (ticket 07): how the patch walk treats a `+++` line whose name is not in the
+// Characterisation: how the patch walk treats a `+++` line whose name is not in the
 // name list. git ends a name with a space with a tab, so it does not match and the file stays
 // wholly changed; a non-ASCII name matches, since git runs with core.quotePath=false. An added
 // line starting `++ ` reads as a `+++` header: naming another file it is ignored; naming its own
@@ -318,21 +318,24 @@ describe('changed lines when a +++ line does not name a listed file', () => {
 });
 
 describe('manual scope with no base: the whole history against the empty tree', () => {
-  test('lists every line of every file and the uncommitted edit', () => {
+  // The uncommitted change is an untracked file, not an edit. The dirty hash covers the text of
+  // `git diff HEAD`, which global settings such as diff.noprefix change; an untracked file adds no
+  // diff text, so the pinned hash is the same on every machine.
+  test('lists every line of every file and the untracked file', () => {
     const repo = baseRepo();
     repo.git('branch', '-m', 'main', 'trunk');
     const head = repo.git('rev-parse', 'HEAD');
-    repo.write('docs/readme.md', 'edited\n');
+    repo.write('docs/new.md', 'new\n');
     const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
     expect(scope).toEqual({
       mode: 'manual',
       via: 'root',
-      description: `manual: whole history (no upstream and no base branch found), root..${head.slice(0, 12)}, 1 commit, 2 files; plus 1 uncommitted file (working tree checked)`,
-      stateId: `commit:${head}+dirty:9807cf1511ce`,
+      description: `manual: whole history (no upstream and no base branch found), root..${head.slice(0, 12)}, 1 commit, 3 files; plus 1 uncommitted file (working tree checked)`,
+      stateId: `commit:${head}+dirty:9d4f7427fcae`,
       commits: { base: null, head, count: 1 },
-      changes: { 'app/a.cs': [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'docs/readme.md': [1] },
+      changes: { 'app/a.cs': [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'docs/new.md': 'all', 'docs/readme.md': [1] },
       deleted: [],
-      dirty: ['docs/readme.md'],
+      dirty: ['docs/new.md'],
     });
   });
 });
