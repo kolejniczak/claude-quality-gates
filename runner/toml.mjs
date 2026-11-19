@@ -124,20 +124,31 @@ function assign(table, line, lineNo) {
  * @param {number} lineNo
  */
 function splitComment(raw, lineNo) {
-  let quote = '';
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"') i++;
-      else if (ch === quote) quote = '';
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
+    if (ch === '"' || ch === "'") {
+      i = stringEnd(raw, i);
+      if (i < 0) throw new Error(`line ${lineNo}: unterminated string`);
     } else if (ch === '#') {
       return { code: raw.slice(0, i), comment: raw.slice(i + 1).trim() };
     }
   }
-  if (quote) throw new Error(`line ${lineNo}: unterminated string`);
   return { code: raw, comment: null };
+}
+
+/**
+ * The index of the quote that closes the string opened at start, or -1 if the line ends first.
+ * A backslash escapes the next character in a basic ("…") string only.
+ * @param {string} raw
+ * @param {number} start
+ */
+function stringEnd(raw, start) {
+  const quote = raw[start];
+  for (let i = start + 1; i < raw.length; i++) {
+    if (raw[i] === '\\' && quote === '"') i++;
+    else if (raw[i] === quote) return i;
+  }
+  return -1;
 }
 
 /** @param {string} line */
