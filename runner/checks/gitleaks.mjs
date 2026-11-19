@@ -16,8 +16,9 @@ const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 const LOGGED_ERROR = /^\S+\s+(?:ERR|FTL)\s+(.*)$/m;
 
 /**
- * @typedef {{ name: string, args: string[] }} Scan
- *   name: names the scan's report file; args: what gitleaks scans (subcommand and target)
+ * @typedef {{ name: string, args: string[], target: string }} Scan
+ *   name: names the scan's report file; args: the subcommand and how it scans; target: the repo or
+ *   file it scans, passed last after `--` so a file named `-…` is a path, not a flag
  */
 
 /**
@@ -51,10 +52,11 @@ export const gitleaks = {
     const leaks = new Map();
     for (const scan of scans) {
       const scanReport = join(scanDir, `${scan.name}.json`);
-      const run = await ctx.exec(tool.command, [...scan.args, ...common, '--report-path', scanReport], { env: { ...process.env, ...GIT_ENV } });
+      const run = await ctx.exec(tool.command, [...scan.args, ...common, '--report-path', scanReport, '--', scan.target], { env: { ...process.env, ...GIT_ENV } });
       const found = readScan(run, scanReport);
       if (typeof found === 'string') return { ...base, status: 'ERROR', error: `${scan.name} scan: ${found}` };
-      for (const l of found) leaks.set(l.Fingerprint ?? `${l.Commit}:${l.File}:${l.RuleID}:${l.StartLine}`, l);
+      // `||`, not `??`: a report can hold Fingerprint "", and every such leak would share that key.
+      for (const l of found) leaks.set(l.Fingerprint || `${l.Commit}:${l.File}:${l.RuleID}:${l.StartLine}`, l);
     }
     writeFileSync(reportFile, `${JSON.stringify([...leaks.values()], null, 2)}\n`);
     const findings = [...leaks.values()].map(toFinding);
@@ -70,23 +72,23 @@ export const gitleaks = {
  */
 function plan(ctx) {
   const { scope, repoRoot } = ctx;
-  if (scope.mode === 'commit') return [{ name: 'staged', args: ['git', '--pre-commit', '--staged', repoRoot] }];
+  if (scope.mode === 'commit') return [{ name: 'staged', args: ['git', '--pre-commit', '--staged'], target: repoRoot }];
   const commits = /** @type {NonNullable<typeof scope.commits>} */ (scope.commits);
   /** @type {Scan[]} */
   const scans = [];
   if (commits.count > 0) {
-    scans.push({ name: 'commits', args: ['git', '--log-opts', commits.base ? `${commits.base}..${commits.head}` : commits.head, repoRoot] });
+    scans.push({ name: 'commits', args: ['git', '--log-opts', commits.base ? `${commits.base}..${commits.head}` : commits.head], target: repoRoot });
   }
   if (scope.mode !== 'manual' || scope.dirty.length === 0) return scans;
   const untracked = new Set(
     git(repoRoot, ['ls-files', '--others', '--exclude-standard', '-z']).stdout.split('\0').filter(Boolean),
   );
   if (scope.dirty.some((f) => !untracked.has(f))) {
-    scans.push({ name: 'staged', args: ['git', '--pre-commit', '--staged', repoRoot] });
-    scans.push({ name: 'unstaged', args: ['git', '--pre-commit', repoRoot] });
+    scans.push({ name: 'staged', args: ['git', '--pre-commit', '--staged'], target: repoRoot });
+    scans.push({ name: 'unstaged', args: ['git', '--pre-commit'], target: repoRoot });
   }
   // Relative to the repo root (the cwd), so findings and .gitleaksignore fingerprints use repo paths.
-  scope.dirty.filter((f) => untracked.has(f)).forEach((f, i) => scans.push({ name: `untracked-${i + 1}`, args: ['dir', f] }));
+  scope.dirty.filter((f) => untracked.has(f)).forEach((f, i) => scans.push({ name: `untracked-${i + 1}`, args: ['dir'], target: f }));
   return scans;
 }
 
@@ -111,7 +113,7 @@ const toFinding = (l) => ({
   line: l.StartLine || undefined,
   rule: l.RuleID,
   commit: l.Commit || undefined,
-  message: `${l.RuleID}: ${l.Description ?? 'secret'}${l.Commit ? ` (commit ${l.Commit.slice(0, 12)})` : ' (uncommitted)'}`,
+  message: `${l.RuleID}: ${l.Description || 'secret'}${l.Commit ? ` (commit ${l.Commit.slice(0, 12)})` : ' (uncommitted)'}`,
 });
 
 /**

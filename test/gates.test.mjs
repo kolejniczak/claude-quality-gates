@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { findOnPath } from '../runner/exec.mjs';
+import { parseJson } from '../runner/json.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { anyOf, arrayContaining, matching, objectContaining } from './support/match.mjs';
 
@@ -15,7 +17,7 @@ fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-tok
 process.exit(2);`,
   leakInDir: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
 if (args[0] !== 'dir') { fs.writeFileSync(arg('--report-path'), '[]'); process.exit(0); }
-fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', File: args[1], StartLine: 1, Commit: '', Fingerprint: args[1] + ':aws-access-token:1' }]));
+fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', File: args.at(-1), StartLine: 1, Commit: '', Fingerprint: args.at(-1) + ':aws-access-token:1' }]));
 process.exit(2);`,
   swallowedError: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
 console.error('\\x1b[90m7:01PM\\x1b[0m \\x1b[31mERR\\x1b[0m [git] warning: LF will be replaced by CRLF error="stderr is not empty"');
@@ -38,8 +40,12 @@ console.error('fatal: bad revision'); process.exit(1);`,
 const gitleaksWrites = (report, code, stdout = '') => `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
 fs.writeFileSync(arg('--report-path'), ${JSON.stringify(report)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
 
-/** A leak as gitleaks reports it, with the fields a test changes. @param {Record<string, unknown>} fields */
-const leakReport = (fields) => JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', File: 'app/src/Demo.Core/Keys.cs', StartLine: 3, Commit: '', ...fields }]);
+/** A gitleaks report with one leak per field set, each with the fields a test changes. @param {Record<string, unknown>[]} fieldSets */
+const leakReport = (...fieldSets) =>
+  JSON.stringify(fieldSets.map((fields) => ({ RuleID: 'aws-access-token', Description: 'AWS key', File: 'app/src/Demo.Core/Keys.cs', StartLine: 3, Commit: '', ...fields })));
+
+// Built at run time so this repository never contains the fake key itself.
+const FAKE_AWS_KEY = ['AKIA', 'LALEMEL3', '3243OLIB'].join('');
 
 /** @param {object} report @param {number} [code] */
 const osvTool = (report, code = 0) => `if (args[0] === '--version') { console.log('osv-scanner version: 2.7.1'); process.exit(0); }
@@ -262,11 +268,12 @@ describe('gitleaks', () => {
     const { result } = await repo.gate(only('gitleaks'));
     expect(result('gitleaks')).toMatchObject({ status: 'PASS', details: { scans: ['commits', 'staged', 'unstaged', 'untracked-1'] } });
     const scans = repo.calls('gitleaks').filter((c) => c[0] !== 'version');
-    expect(scans.map((c) => c.slice(0, c[0] === 'dir' ? 2 : 3))).toEqual([
-      ['git', '--log-opts', matching(/^[0-9a-f]{40}\.\.[0-9a-f]{40}$/)],
-      ['git', '--pre-commit', '--staged'],
-      ['git', '--pre-commit', repo.root],
-      ['dir', 'app/src/Demo.Core/New.cs'],
+    // Each scan's target comes last, after `--`.
+    expect(scans.map((c) => [...c.slice(0, c.indexOf('--no-banner')), ...c.slice(-2)])).toEqual([
+      ['git', '--log-opts', matching(/^[0-9a-f]{40}\.\.[0-9a-f]{40}$/), '--', repo.root],
+      ['git', '--pre-commit', '--staged', '--', repo.root],
+      ['git', '--pre-commit', '--', repo.root],
+      ['dir', '--', 'app/src/Demo.Core/New.cs'],
     ]);
   });
 
@@ -311,12 +318,32 @@ describe('gitleaks', () => {
     ['a leak at line 0 has no line', { StartLine: 0 }, { message: 'aws-access-token: AWS key (uncommitted)' }],
     ['a leak in a commit names the commit', { Commit: commit }, { line: 3, commit, message: 'aws-access-token: AWS key (commit 0123456789ab)' }],
     ['a leak with no description is a secret', { Description: undefined }, { line: 3, message: 'aws-access-token: secret (uncommitted)' }],
+    ['a leak with an empty description is a secret', { Description: '' }, { line: 3, message: 'aws-access-token: secret (uncommitted)' }],
   ])('%s', async (_, fields, finding) => {
     const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(leakReport(fields), 2) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
     expect(result('gitleaks')).toMatchObject({ status: 'FAIL' });
     expect(result('gitleaks').findings).toEqual([{ file: 'app/src/Demo.Core/Keys.cs', rule: 'aws-access-token', ...finding }]);
+  });
+
+  test('leaks with an empty fingerprint are all reported, not merged into one', async () => {
+    const files = ['app/src/Demo.Core/Keys.cs', 'docs/readme.md'];
+    const report = leakReport(...files.map((File) => ({ File, Fingerprint: '' })));
+    const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(report, 2) } });
+    changeCalcLine(repo, 5);
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks').findings.map((f) => f.file)).toEqual(files);
+    const written = parseJson(readFileSync(join(repo.root, result('gitleaks').reportPath ?? ''), 'utf8'));
+    expect(written).toEqual(files.map((File) => objectContaining({ File })));
+  });
+
+  test('an untracked file named -… goes to gitleaks as a path, not a flag', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    repo.write('-secrets.env', 'hello\n');
+    await repo.gate(only('gitleaks'));
+    const call = repo.lastCall('gitleaks');
+    expect([call[0], ...call.slice(-2)]).toEqual(['dir', '--', '-secrets.env']);
   });
 
   test('passes the repo .gitleaks.toml with --config', async () => {
@@ -340,19 +367,26 @@ describe('gitleaks', () => {
 
   test.skipIf(!findOnPath('gitleaks'))('the real gitleaks finds uncommitted secrets in a manual run', async () => {
     const repo = gateRepo();
-    const fakeKey = ['AKIA', 'LALEMEL3', '3243OLIB'].join('');
-    repo.write('app/src/Demo.Core/Keys.cs', `class Keys { const string Id = "${fakeKey}"; }\n`);
-    repo.write('docs/readme.md', `hello\nkey = "${fakeKey}"\n`);
+    repo.write('app/src/Demo.Core/Keys.cs', `class Keys { const string Id = "${FAKE_AWS_KEY}"; }\n`);
+    repo.write('docs/readme.md', `hello\nkey = "${FAKE_AWS_KEY}"\n`);
     const { result } = await repo.gate(only('gitleaks'));
     expect(result('gitleaks').status).toBe('FAIL');
     expect(result('gitleaks').findings.map((f) => f.file).sort()).toEqual(['app/src/Demo.Core/Keys.cs', 'docs/readme.md']);
   });
 
+  test.skipIf(!findOnPath('gitleaks'))('the real gitleaks scans an untracked file named -… and reports its repo path', async () => {
+    const repo = gateRepo();
+    repo.write('-secrets.env', `key = "${FAKE_AWS_KEY}"\n`);
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks')).toMatchObject({ status: 'FAIL', findings: [objectContaining({ file: '-secrets.env' })] });
+    // The fingerprint, which .gitleaksignore matches, holds the repo path too.
+    const written = parseJson(readFileSync(join(repo.root, result('gitleaks').reportPath ?? ''), 'utf8'));
+    expect(written).toEqual([objectContaining({ Fingerprint: '-secrets.env:aws-access-token:1' })]);
+  });
+
   test.skipIf(!findOnPath('gitleaks'))('the real gitleaks fails a commit with a planted fake secret', async () => {
     const repo = gateRepo();
-    // Built at run time so this repository never contains the fake key itself.
-    const fakeKey = ['AKIA', 'LALEMEL3', '3243OLIB'].join('');
-    repo.write('app/src/Demo.Core/Keys.cs', `class Keys { const string Id = "${fakeKey}"; }\n`);
+    repo.write('app/src/Demo.Core/Keys.cs', `class Keys { const string Id = "${FAKE_AWS_KEY}"; }\n`);
     repo.git('add', '-A');
     const { result } = await repo.gate(['--mode', 'commit', '--only', 'gitleaks']);
     expect(result('gitleaks')).toMatchObject({ status: 'FAIL', findings: [objectContaining({ rule: 'aws-access-token' })] });
