@@ -275,6 +275,15 @@ if (${r.coverage !== false}) {
 process.exit(${r.code ?? 0});`,
   );
 
+/** A fake vitest that writes `text` verbatim as its JSON results (no file when undefined) and exits `code`. */
+const vitestWrites = (/** @type {string | undefined} */ text, /** @type {number} */ code) =>
+  fake(
+    'vitest/2.1.8 win32-x64 node-v24.18.0',
+    `const text = ${JSON.stringify(text ?? null)};
+if (text !== null) fs.writeFileSync(args.find((a) => a.startsWith('--outputFile.json='))?.slice('--outputFile.json='.length), text);
+process.exit(${code});`,
+  );
+
 describe('vitest', () => {
   test('passes and keeps the Istanbul coverage for TS CRAP', async () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 3 }) });
@@ -341,6 +350,57 @@ process.exit(1);`,
     const repo = tsRepo({ vitest: vitestTool({ total: 3, coverage: false }) });
     const { result } = await repo.gate(only('vitest'));
     expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/no Istanbul coverage/) });
+  });
+
+  const noCounts = { status: 'ERROR', error: 'web: vitest results have no numTotalTests/numFailedTests' };
+  const json = (/** @type {unknown} */ v) => JSON.stringify(v);
+  test.each([
+    { name: 'results that are not an object', text: json([]), code: 1, expected: noCounts },
+    { name: 'results that are null', text: json(null), code: 1, expected: noCounts },
+    { name: 'results without numTotalTests', text: json({ numFailedTests: 0 }), code: 0, expected: noCounts },
+    { name: 'results without numFailedTests', text: json({ numTotalTests: 3 }), code: 1, expected: noCounts },
+    { name: 'a fractional numFailedTests', text: json({ numTotalTests: 3, numFailedTests: 1.5 }), code: 1, expected: noCounts },
+    { name: 'a numTotalTests given as a string', text: json({ numTotalTests: '3', numFailedTests: 0 }), code: 0, expected: noCounts },
+    {
+      name: 'results that are not JSON',
+      text: 'not json',
+      code: 1,
+      expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: [^\n]+\. $/) },
+    },
+    {
+      name: 'no results file',
+      text: undefined,
+      code: 1,
+      expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: ENOENT[^\n]+vitest\.json'\. $/) },
+    },
+    {
+      name: 'failed tests without testResults',
+      text: json({ numTotalTests: 2, numFailedTests: 1 }),
+      code: 1,
+      expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 1 failed test(s): ' }], details: { package: 'web', tests: 2, failed: 1 } },
+    },
+    {
+      name: 'failed tests in a file without assertionResults',
+      text: json({ numTotalTests: 2, numFailedTests: 1, testResults: [{ name: 'src/app.test.ts' }] }),
+      code: 1,
+      expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 1 failed test(s): ' }], details: { package: 'web', tests: 2, failed: 1 } },
+    },
+    {
+      name: 'a failed assertion without failureMessages',
+      text: json({ numTotalTests: 2, numFailedTests: 1, testResults: [{ name: 'src/app.test.ts', assertionResults: [{ fullName: 'adds', status: 'failed' }] }] }),
+      code: 1,
+      expected: { status: 'FAIL', findings: [{ file: 'src/app.test.ts', message: 'adds: ' }], details: { package: 'web', tests: 2, failed: 1 } },
+    },
+    {
+      name: 'a non-zero exit with every test passing',
+      text: json({ numTotalTests: 2, numFailedTests: 0, testResults: [] }),
+      code: 1,
+      expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 0 failed test(s): ' }], details: { package: 'web', tests: 2, failed: 0 } },
+    },
+  ])('$name', async ({ text, code, expected }) => {
+    const repo = tsRepo({ vitest: vitestWrites(text, code) });
+    const { result } = await repo.gate(only('vitest'));
+    expect(result('vitest')).toMatchObject(expected);
   });
 });
 

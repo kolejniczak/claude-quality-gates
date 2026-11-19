@@ -23,13 +23,16 @@ const isAssertion = (a) =>
 /** @param {unknown} f @returns {f is VitestFile} */
 const isTestFile = (f) => isObject(f) && typeof f.name === 'string' && optional(listOf(isAssertion))(f.assertionResults);
 
+/** @param {unknown} r @returns {r is Record<string, unknown> & Pick<VitestResults, 'numTotalTests' | 'numFailedTests'>} */
+const hasTestCounts = (r) => isObject(r) && Number.isInteger(r.numTotalTests) && Number.isInteger(r.numFailedTests);
+
 /**
  * Vitest's results, checked: the test counts, and each test file's name and assertions.
  * @param {unknown} raw
  * @returns {VitestResults}
  */
 function checkResults(raw) {
-  if (!isObject(raw) || !Number.isInteger(raw.numTotalTests) || !Number.isInteger(raw.numFailedTests)) throw new Error('have no numTotalTests/numFailedTests');
+  if (!hasTestCounts(raw)) throw new Error('have no numTotalTests/numFailedTests');
   if (!optional(listOf(isTestFile))(raw.testResults)) {
     throw new Error('have a test file without a name, or an assertion without fullName and status');
   }
