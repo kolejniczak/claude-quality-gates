@@ -56,16 +56,7 @@ function check(value, schema, root, at, problems) {
     descend: (child, childSchema, token) => check(child, childSchema, root, `${at}/${token}`, problems),
   };
   checkEnum(value, node);
-  if (typeof value === 'string') {
-    const minLength = keyword.number('minLength');
-    const pattern = keyword.string('pattern');
-    if (minLength !== undefined && value.length < minLength) problem(`must not be empty`);
-    if (pattern !== undefined && !new RegExp(pattern, 'u').test(value)) {
-      // The schema's description says what the pattern means; the regex is the fallback.
-      const description = keyword.string('description');
-      problem(description ? `"${value}" is not allowed: ${description}` : `"${value}" is not allowed (pattern ${pattern})`);
-    }
-  }
+  if (typeof value === 'string') checkString(value, node);
   if (typeof value === 'number') {
     const minimum = keyword.number('minimum');
     const exclusiveMinimum = keyword.number('exclusiveMinimum');
@@ -113,6 +104,18 @@ function check(value, schema, root, at, problems) {
 function checkEnum(value, { keyword, problem }) {
   const allowed = keyword.array('enum');
   if (allowed && !allowed.some((e) => e === value)) problem(`must be one of ${allowed.join(', ')}`);
+}
+
+/** @param {string} value @param {SchemaNode} node */
+function checkString(value, { keyword, problem }) {
+  const minLength = keyword.number('minLength');
+  const pattern = keyword.string('pattern');
+  if (minLength !== undefined && value.length < minLength) problem(`must not be empty`);
+  if (pattern !== undefined && !new RegExp(pattern, 'u').test(value)) {
+    // The schema's description says what the pattern means; the regex is the fallback.
+    const description = keyword.string('description');
+    problem(description ? `"${value}" is not allowed: ${description}` : `"${value}" is not allowed (pattern ${pattern})`);
+  }
 }
 
 /**
