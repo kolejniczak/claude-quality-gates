@@ -58,13 +58,7 @@ function check(value, schema, root, at, problems) {
   checkEnum(value, node);
   if (typeof value === 'string') checkString(value, node);
   if (typeof value === 'number') checkNumber(value, node);
-  if (Array.isArray(value)) {
-    const minItems = keyword.number('minItems');
-    if (minItems !== undefined && value.length < minItems) {
-      problem(`needs at least ${minItems} item${minItems === 1 ? '' : 's'}`);
-    }
-    if (schema.items) value.forEach((item, i) => check(item, schema.items, root, `${at}/${i}`, problems));
-  }
+  if (Array.isArray(value)) checkArray(value, node);
   if (isObject(value)) {
     const props = keyword.object('properties') ?? {};
     for (const name of keyword.strings('required') ?? []) {
@@ -117,6 +111,13 @@ function checkNumber(value, { keyword, problem }) {
   const exclusiveMinimum = keyword.number('exclusiveMinimum');
   if (minimum !== undefined && value < minimum) problem(`must be at least ${minimum}`);
   if (exclusiveMinimum !== undefined && value <= exclusiveMinimum) problem(`must be greater than ${exclusiveMinimum}`);
+}
+
+/** @param {unknown[]} value @param {SchemaNode} node */
+function checkArray(value, { schema, keyword, problem, descend }) {
+  const minItems = keyword.number('minItems');
+  if (minItems !== undefined && value.length < minItems) problem(`needs at least ${minItems} item${minItems === 1 ? '' : 's'}`);
+  if (schema.items) value.forEach((item, i) => descend(item, schema.items, i));
 }
 
 /**
