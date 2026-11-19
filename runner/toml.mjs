@@ -25,16 +25,19 @@ export class TomlDateTime {
 }
 
 /**
+ * The parsed document: its root table, and the comments read inside each table.
+ * @typedef {{ data: TomlTable, commentsOf: WeakMap<object, string[]> }} TomlDoc
+ */
+
+/**
  * @param {string} text
- * @returns {{ data: TomlTable, commentsOf: WeakMap<object, string[]> }}
+ * @returns {TomlDoc}
  */
 export function parseToml(text) {
-  /** @type {TomlTable} */
-  const data = {};
-  /** @type {WeakMap<object, string[]>} */
-  const commentsOf = new WeakMap();
+  /** @type {TomlDoc} */
+  const doc = { data: {}, commentsOf: new WeakMap() };
+  const { data, commentsOf } = doc;
   commentsOf.set(data, []);
-  const doc = { data, commentsOf };
   /** @type {TomlTable} */
   let table = data;
   text.split(/\r?\n/).forEach((raw, index) => {
@@ -45,12 +48,8 @@ export function parseToml(text) {
     const line = code.trim();
     if (line) table = readLine(doc, table, line, lineNo);
   });
-  return { data, commentsOf };
+  return doc;
 }
-
-/**
- * @typedef {{ data: TomlTable, commentsOf: WeakMap<object, string[]> }} TomlDoc
- */
 
 /**
  * Reads one non-blank line without its comment.
