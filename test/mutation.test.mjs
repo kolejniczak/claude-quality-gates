@@ -98,6 +98,30 @@ describe('planMutation', () => {
     expect(above('tools/Directory.Build.props')).toBeNull();
   });
 
+  /** @type {{ rule: string, input: Partial<Parameters<typeof planMutation>[0]>, widened: string | null }[]} */
+  const widening = [
+    {
+      rule: 'a change inside the stack names the widening before one above it, whatever the order',
+      input: { stackPaths: ['connector/src', 'connector/tests'], changed: ['Directory.Build.props', 'connector/tests/App.Core.Tests/CalcTests.cs'] },
+      widened: 'test file changed: connector/tests/App.Core.Tests/CalcTests.cs',
+    },
+    {
+      rule: 'among changes inside the stack, the first one names the widening',
+      input: { changed: ['connector/src/App.Core/App.Core.csproj', 'connector/tests/App.Core.Tests/CalcTests.cs'] },
+      widened: 'dependency file changed: connector/src/App.Core/App.Core.csproj',
+    },
+    { rule: 'a test file above the stack does not widen', input: { stackPaths: ['tests/Child'], changed: ['tests/Shared.cs'] }, widened: null },
+    { rule: 'TypeScript: a test file above the stack does not widen', input: { stack: 'typescript', stackPaths: ['web/app'], changed: ['web/a.test.ts'] }, widened: null },
+    {
+      rule: 'TypeScript: a dependency file beside it, above the stack, does widen',
+      input: { stack: 'typescript', stackPaths: ['web/app'], changed: ['web/package.json'] },
+      widened: 'dependency file changed: web/package.json',
+    },
+  ];
+  test.each(widening)('$rule', ({ input, widened }) => {
+    expect(plan(input).widened).toBe(widened);
+  });
+
   test('a docs change mutates nothing', () => {
     expect(plan({ changed: ['connector/README.md'] })).toEqual({ files: [], widened: null });
   });
