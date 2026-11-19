@@ -73,73 +73,116 @@ function commitScope({ repoRoot, gatedPaths }) {
 }
 
 /**
+ * @typedef {{ base: string | null, via: Scope['via'], label: string }} From
+ * @typedef {{ base: string | null, head: string, count: number }} Commits
+ * @typedef {Pick<Scope, 'changes' | 'deleted' | 'dirty' | 'stateId'>} Checked
+ *   what a push or manual run checks, and the id of that state
+ */
+
+/**
  * @param {{ repoRoot: string, mode: import('./config.mjs').Mode, gatedPaths: string[], baseBranch?: string, base?: string }} input
  * @returns {Scope}
  */
-function pushScope({ repoRoot, mode, gatedPaths, baseBranch, base }) {
+function pushScope(input) {
+  const { repoRoot, mode } = input;
   const head = revParse(repoRoot, 'HEAD');
   if (!head) throw new ScopeError('HEAD names no commit yet; there is nothing to push and no scope to compute.');
-
-  /** @type {{ base: string | null, via: Scope['via'], label: string }} */
-  let from;
-  if (base !== undefined) {
-    const ref = revParse(repoRoot, base);
-    if (!ref) throw new ScopeError(`--base ${base} names no commit.`);
-    from = { base: mergeBase(repoRoot, ref, head), via: 'base-override', label: `merge-base with --base ${base}` };
-  } else {
-    from = upstreamBase(repoRoot, head) ?? branchBase(repoRoot, head, baseBranch) ?? {
-      base: null,
-      via: 'root',
-      label: 'whole history (no upstream and no base branch found)',
-    };
-  }
-
-  const count = Number(
-    git(repoRoot, ['rev-list', '--count', from.base ? `${from.base}..${head}` : head]).stdout.trim(),
-  );
-  /** @type {Record<string, FileChange>} */
-  let changes;
-  /** @type {string[]} */
-  let deleted;
-  /** @type {string[]} */
-  let dirty = [];
-  let stateId = `commit:${head}`;
-  if (mode === 'push') {
-    // A push checks exactly the commits: the checks read the working tree, so it must match HEAD.
-    refuseUnchecked(
-      unstagedIn(repoRoot, gatedPaths, { includeStaged: true }),
-      'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first.',
-    );
-    const diffArgs = [from.base ?? EMPTY_TREE, head];
-    changes = diffChanges(repoRoot, diffArgs);
-    deleted = removedFiles(repoRoot, diffArgs);
-  } else {
-    // A manual run checks the working tree: committed and uncommitted changes, anywhere.
-    const diffArgs = [from.base ?? EMPTY_TREE];
-    changes = diffChanges(repoRoot, diffArgs);
-    deleted = removedFiles(repoRoot, diffArgs);
-    const notCommitted = unstagedIn(repoRoot, ['.'], { includeStaged: true });
-    for (const file of notCommitted.untracked) changes[file] = 'all';
-    // A file removed from the index but still on disk (untracked) is a change, not a deletion.
-    deleted = deleted.filter((f) => !(f in changes));
-    dirty = [...new Set([...notCommitted.modified, ...notCommitted.untracked])].sort();
-    if (dirty.length > 0) stateId += `+dirty:${dirtyHash(repoRoot, notCommitted.untracked)}`;
-  }
-  const files = Object.keys(changes).length + deleted.length;
-  const range = from.base ? `${from.base.slice(0, 12)}..${head.slice(0, 12)}` : `root..${head.slice(0, 12)}`;
-  const description =
-    `${mode}: ${from.label}, ${range}, ${plural(count, 'commit')}, ${plural(files, 'file')}` +
-    (dirty.length ? `; plus ${plural(dirty.length, 'uncommitted file')} (working tree checked)` : '');
+  const from = chooseFrom(repoRoot, head, input);
+  const commits = { base: from.base, head, count: countCommits(repoRoot, from.base, head) };
+  const checked = mode === 'push' ? pushedCommits(input, commits) : workingTree(repoRoot, commits);
   return {
     mode,
     via: from.via,
-    description,
-    stateId,
-    commits: { base: from.base, head, count },
-    changes: sortKeys(changes),
-    deleted,
-    dirty,
+    description: describePush(mode, from, commits, checked),
+    stateId: checked.stateId,
+    commits,
+    changes: sortKeys(checked.changes),
+    deleted: checked.deleted,
+    dirty: checked.dirty,
   };
+}
+
+/**
+ * The commit the run starts from: --base, else the upstream, else the base branch, else the root.
+ * @param {string} repoRoot
+ * @param {string} head
+ * @param {{ baseBranch?: string, base?: string }} input
+ * @returns {From}
+ */
+function chooseFrom(repoRoot, head, { baseBranch, base }) {
+  if (base !== undefined) return baseOverride(repoRoot, head, base);
+  return upstreamBase(repoRoot, head) ?? branchBase(repoRoot, head, baseBranch) ?? {
+    base: null,
+    via: 'root',
+    label: 'whole history (no upstream and no base branch found)',
+  };
+}
+
+/**
+ * @param {string} repoRoot
+ * @param {string} head
+ * @param {string} base
+ * @returns {From}
+ */
+function baseOverride(repoRoot, head, base) {
+  const ref = revParse(repoRoot, base);
+  if (!ref) throw new ScopeError(`--base ${base} names no commit.`);
+  return { base: mergeBase(repoRoot, ref, head), via: 'base-override', label: `merge-base with --base ${base}` };
+}
+
+/** @param {string} repoRoot @param {string | null} base @param {string} head */
+function countCommits(repoRoot, base, head) {
+  return Number(git(repoRoot, ['rev-list', '--count', base ? `${base}..${head}` : head]).stdout.trim());
+}
+
+/**
+ * A push checks exactly the commits: the checks read the working tree, so it must match HEAD.
+ * @param {{ repoRoot: string, gatedPaths: string[] }} input
+ * @param {Commits} commits
+ * @returns {Checked}
+ */
+function pushedCommits({ repoRoot, gatedPaths }, { base, head }) {
+  refuseUnchecked(
+    unstagedIn(repoRoot, gatedPaths, { includeStaged: true }),
+    'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first.',
+  );
+  const diffArgs = [base ?? EMPTY_TREE, head];
+  return { changes: diffChanges(repoRoot, diffArgs), deleted: removedFiles(repoRoot, diffArgs), dirty: [], stateId: `commit:${head}` };
+}
+
+/**
+ * A manual run checks the working tree: committed and uncommitted changes, anywhere.
+ * @param {string} repoRoot
+ * @param {Commits} commits
+ * @returns {Checked}
+ */
+function workingTree(repoRoot, { base, head }) {
+  const diffArgs = [base ?? EMPTY_TREE];
+  const changes = diffChanges(repoRoot, diffArgs);
+  const removed = removedFiles(repoRoot, diffArgs);
+  const notCommitted = unstagedIn(repoRoot, ['.'], { includeStaged: true });
+  for (const file of notCommitted.untracked) changes[file] = 'all';
+  const dirty = [...new Set([...notCommitted.modified, ...notCommitted.untracked])].sort();
+  return {
+    changes,
+    // A file removed from the index but still on disk (untracked) is a change, not a deletion.
+    deleted: removed.filter((f) => !(f in changes)),
+    dirty,
+    stateId: dirty.length > 0 ? `commit:${head}+dirty:${dirtyHash(repoRoot, notCommitted.untracked)}` : `commit:${head}`,
+  };
+}
+
+/**
+ * @param {import('./config.mjs').Mode} mode
+ * @param {From} from
+ * @param {Commits} commits
+ * @param {Checked} checked
+ */
+function describePush(mode, from, { base, head, count }, { changes, deleted, dirty }) {
+  const files = Object.keys(changes).length + deleted.length;
+  const range = `${base ? base.slice(0, 12) : 'root'}..${head.slice(0, 12)}`;
+  const uncommitted = dirty.length ? `; plus ${plural(dirty.length, 'uncommitted file')} (working tree checked)` : '';
+  return `${mode}: ${from.label}, ${range}, ${plural(count, 'commit')}, ${plural(files, 'file')}${uncommitted}`;
 }
 
 /**
