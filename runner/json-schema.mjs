@@ -48,10 +48,14 @@ function check(value, schema, root, at, problems) {
     problem(`must be ${[type].flat().join(' or ')}`);
     return;
   }
-  const allowed = keyword.array('enum');
-  if (allowed && !allowed.some((e) => e === value)) {
-    problem(`must be one of ${allowed.join(', ')}`);
-  }
+  /** @type {SchemaNode} */
+  const node = {
+    schema,
+    keyword,
+    problem,
+    descend: (child, childSchema, token) => check(child, childSchema, root, `${at}/${token}`, problems),
+  };
+  checkEnum(value, node);
   if (typeof value === 'string') {
     const minLength = keyword.number('minLength');
     const pattern = keyword.string('pattern');
@@ -93,6 +97,22 @@ function check(value, schema, root, at, problems) {
       else if (isObject(schema.additionalProperties)) check(child, schema.additionalProperties, root, pointer, problems);
     }
   }
+}
+
+/**
+ * One schema being checked against one value: what the checkers below read and report through.
+ * @typedef {object} SchemaNode
+ * @property {Record<string, unknown>} schema
+ * @property {ReturnType<typeof keywordsOf>} keyword typed reads of the schema's keywords
+ * @property {(message: string) => void} problem reports a problem at this value's pointer
+ * @property {(child: unknown, childSchema: unknown, token: string | number) => void} descend
+ *   checks a child value against its schema, one pointer token further down
+ */
+
+/** @param {unknown} value @param {SchemaNode} node */
+function checkEnum(value, { keyword, problem }) {
+  const allowed = keyword.array('enum');
+  if (allowed && !allowed.some((e) => e === value)) problem(`must be one of ${allowed.join(', ')}`);
 }
 
 /**
