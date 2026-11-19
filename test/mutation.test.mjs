@@ -184,3 +184,83 @@ describe('evaluateMutation: a malformed report', () => {
     expect(evaluate({ thresholds: { high: '100' }, files: {} })).toEqual({ status: 'ERROR', error: `StrykerJS's report is malformed: /thresholds/high: must be number in "100"` });
   });
 });
+
+describe('evaluateMutation: the outcome of a well-formed report', () => {
+  const zero = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
+  const thresholds = { high: 100, low: 100 };
+  /** @param {string} id @param {string} status @param {number} line */
+  const mutant = (id, status, line) =>
+    ({ id, status, mutatorName: 'Equality', location: { start: { line, column: 7 }, end: { line, column: 9 } } });
+  /** @param {unknown} report @param {string[]} requested @param {number} exitCode */
+  const evaluate = (report, requested, exitCode) =>
+    evaluateMutation({ tool: 'StrykerJS', report, requested, toRepo: (k) => k, exitCode, breakExit: 1, audit: { suppressions: [], problems: [] } });
+
+  test.each([
+    {
+      name: 'a report without thresholds is ERROR, as the configuration was not applied',
+      report: { files: { 'src/a.ts': { mutants: [] } } },
+      requested: ['src/a.ts'],
+      exitCode: 0,
+      expected: { status: 'ERROR', error: `StrykerJS's report has thresholds high undefined, low undefined, not 100/100: the gate's configuration was not applied` },
+    },
+    {
+      name: 'a file entry without mutants counts as no mutants, so one file is SKIP',
+      report: { thresholds, files: { 'src/a.ts': {} } },
+      requested: ['src/a.ts'],
+      exitCode: 0,
+      expected: {
+        status: 'SKIP',
+        skipReason: '1 file in scope, but StrykerJS produced no mutant to test (0 evaluated)',
+        details: { files: ['src/a.ts'], counts: zero, newSuppressions: [], suppressions: 0 },
+      },
+    },
+    {
+      name: 'two files with no mutant are SKIP, counted as "files"',
+      report: { thresholds, files: { 'src/a.ts': { mutants: [] }, 'src/b.ts': { mutants: [] } } },
+      requested: ['src/a.ts', 'src/b.ts'],
+      exitCode: 0,
+      expected: {
+        status: 'SKIP',
+        skipReason: '2 files in scope, but StrykerJS produced no mutant to test (0 evaluated)',
+        details: { files: ['src/a.ts', 'src/b.ts'], counts: zero, newSuppressions: [], suppressions: 0 },
+      },
+    },
+    {
+      name: 'a mutant with a status the schema does not know is ERROR',
+      report: { thresholds, files: { 'src/a.ts': { mutants: [mutant('1', 'Killed', 1), mutant('2', 'Exploded', 2)] } } },
+      requested: ['src/a.ts'],
+      exitCode: 0,
+      expected: { status: 'ERROR', error: 'mutant 2 has unknown status Exploded' },
+    },
+    {
+      name: 'a pending mutant is ERROR, as the run did not finish',
+      report: { thresholds, files: { 'src/a.ts': { mutants: [mutant('1', 'Survived', 1), mutant('2', 'Pending', 2)] } } },
+      requested: ['src/a.ts'],
+      exitCode: 1,
+      expected: { status: 'ERROR', error: 'StrykerJS left 1 mutant(s) pending: the run did not finish' },
+    },
+    {
+      name: 'findings in two files are FAIL, sorted by file and then by line',
+      report: {
+        thresholds,
+        files: {
+          'src/b.ts': { mutants: [mutant('1', 'Survived', 2)] },
+          'src/a.ts': { mutants: [mutant('2', 'NoCoverage', 9), mutant('3', 'Killed', 1), mutant('4', 'Survived', 3)] },
+        },
+      },
+      requested: ['src/b.ts', 'src/a.ts'],
+      exitCode: 1,
+      expected: {
+        status: 'FAIL',
+        findings: [
+          { file: 'src/a.ts', line: 3, mutator: 'Equality', message: 'Survived: Equality mutant at 3:7' },
+          { file: 'src/a.ts', line: 9, mutator: 'Equality', message: 'NoCoverage: Equality mutant at 9:7' },
+          { file: 'src/b.ts', line: 2, mutator: 'Equality', message: 'Survived: Equality mutant at 2:7' },
+        ],
+        details: { files: ['src/b.ts', 'src/a.ts'], counts: { ...zero, killed: 1, survived: 2, noCoverage: 1 }, newSuppressions: [], suppressions: 0 },
+      },
+    },
+  ])('$name', ({ report, requested, exitCode, expected }) => {
+    expect(evaluate(report, requested, exitCode)).toEqual(expected);
+  });
+});
