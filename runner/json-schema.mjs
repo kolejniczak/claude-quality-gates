@@ -213,21 +213,31 @@ function keywordsOf(schema, where) {
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
+ * What each supported type name accepts. A Map, so a name inherited from Object.prototype (such as
+ * "constructor") is not a type.
+ * @type {Map<string, (v: unknown) => boolean>}
+ */
+const TYPES = new Map(/** @type {[string, (v: unknown) => boolean][]} */ ([
+  ['object', isObject],
+  ['array', Array.isArray],
+  ['string', (v) => typeof v === 'string'],
+  ['boolean', (v) => typeof v === 'boolean'],
+  ['number', Number.isFinite],
+  ['integer', Number.isInteger],
+  ['null', (v) => v === null],
+]));
+
+/**
+ * True when the value has any of the types. Types are looked up as they are tried, so an
+ * unsupported type after a matching one does not throw.
  * @param {unknown} value
  * @param {string | string[]} type
  */
 function hasType(value, type) {
   return [type].flat().some((t) => {
-    switch (t) {
-      case 'object': return isObject(value);
-      case 'array': return Array.isArray(value);
-      case 'string': return typeof value === 'string';
-      case 'boolean': return typeof value === 'boolean';
-      case 'number': return typeof value === 'number' && Number.isFinite(value);
-      case 'integer': return Number.isInteger(value);
-      case 'null': return value === null;
-      default: throw new Error(`Schema type "${t}" is not supported`);
-    }
+    const is = TYPES.get(t);
+    if (!is) throw new Error(`Schema type "${t}" is not supported`);
+    return is(value);
   });
 }
 
