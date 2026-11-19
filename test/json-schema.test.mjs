@@ -47,6 +47,37 @@ describe('validate', () => {
     expect(() => validate({ a: 1 }, { properties: { a: null } })).toThrow('Schema at /a must be an object or true');
   });
 
+  // Characterisation: pins each rule's exact text, so splitting the validator cannot change it.
+  test.each([
+    ['the schema true accepts anything', { a: [1] }, true, []],
+    ['a string shorter than minLength', '', { type: 'string', minLength: 1 }, ['(root): must not be empty']],
+    ['a number below minimum', 1, { type: 'number', minimum: 2 }, ['(root): must be at least 2']],
+    ['minItems above 1 says "items"', [1], { minItems: 2 }, ['(root): needs at least 2 items']],
+    ['minProperties of 1 says "property"', {}, { minProperties: 1 }, ['(root): needs at least 1 property']],
+    ['minProperties above 1 says "properties"', { a: 1 }, { minProperties: 2 }, ['(root): needs at least 2 properties']],
+    ['an unknown property is allowed without additionalProperties', { x: 1 }, { properties: {} }, []],
+    ['an unknown property is allowed by additionalProperties true', { x: 1 }, { additionalProperties: true }, []],
+    ['a type array accepts any of its types', null, { type: ['string', 'null'] }, []],
+    ['a type array names every type', 1, { type: ['string', 'null'] }, ['(root): must be string or null']],
+    ['integer accepts a whole number', 2, { type: 'integer' }, []],
+    ['integer refuses a fraction', 1.5, { type: 'integer' }, ['(root): must be integer']],
+    ['null refuses zero', 0, { type: 'null' }, ['(root): must be null']],
+    ['a null value meets no string, number, array or object rule', null, { minLength: 5, minimum: 5, minItems: 5, minProperties: 5, required: ['a'] }, []],
+    ['a boolean value meets no string, number, array or object rule', true, { minLength: 5, minimum: 5, minItems: 5, minProperties: 5, required: ['a'] }, []],
+  ])('%s', (_, value, schema, expected) => {
+    expect(validate(value, schema)).toEqual(expected);
+  });
+
+  test.each([
+    ['an unsupported keyword', { oneOf: [] }, 'Schema keyword "oneOf" is not supported (at (root))'],
+    ['an unsupported type', { type: 'date' }, 'Schema type "date" is not supported'],
+    ['a non-local $ref', { $ref: 'other.json#/a' }, 'Only local $ref is supported, not other.json#/a'],
+    ['a $ref through a non-object', { $ref: '#/$defs/a/b', $defs: { a: 5 } }, 'Unresolvable $ref #/$defs/a/b'],
+    ['a $ref to nothing', { $ref: '#/$defs/missing', $defs: {} }, 'Unresolvable $ref #/$defs/missing'],
+  ])('%s throws', (_, schema, message) => {
+    expect(() => validate(1, schema)).toThrow(new Error(message));
+  });
+
   test('a keyword of the wrong kind throws', () => {
     expect(() => validate('x', { minLength: '1' })).toThrow('Schema keyword "minLength" must be a number (at (root))');
     expect(() => validate({}, { required: 'a' })).toThrow('Schema keyword "required" must be an array of strings (at (root))');
