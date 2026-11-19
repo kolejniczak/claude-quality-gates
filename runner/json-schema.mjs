@@ -59,22 +59,7 @@ function check(value, schema, root, at, problems) {
   if (typeof value === 'string') checkString(value, node);
   if (typeof value === 'number') checkNumber(value, node);
   if (Array.isArray(value)) checkArray(value, node);
-  if (isObject(value)) {
-    const props = keyword.object('properties') ?? {};
-    for (const name of keyword.strings('required') ?? []) {
-      if (!(name in value)) problem(`missing required property "${name}"`);
-    }
-    const minProperties = keyword.number('minProperties');
-    if (minProperties !== undefined && Object.keys(value).length < minProperties) {
-      problem(`needs at least ${minProperties} propert${minProperties === 1 ? 'y' : 'ies'}`);
-    }
-    for (const [name, child] of Object.entries(value)) {
-      const pointer = `${at}/${escapeToken(name)}`;
-      if (name in props) check(child, props[name], root, pointer, problems);
-      else if (schema.additionalProperties === false) problem(`unknown property "${name}"`);
-      else if (isObject(schema.additionalProperties)) check(child, schema.additionalProperties, root, pointer, problems);
-    }
-  }
+  if (isObject(value)) checkObject(value, node);
 }
 
 /**
@@ -118,6 +103,39 @@ function checkArray(value, { schema, keyword, problem, descend }) {
   const minItems = keyword.number('minItems');
   if (minItems !== undefined && value.length < minItems) problem(`needs at least ${minItems} item${minItems === 1 ? '' : 's'}`);
   if (schema.items) value.forEach((item, i) => descend(item, schema.items, i));
+}
+
+/**
+ * Required properties and minProperties first, then each property against its schema.
+ * @param {Record<string, unknown>} value
+ * @param {SchemaNode} node
+ */
+function checkObject(value, node) {
+  const { keyword, problem } = node;
+  // Read before required and minProperties, so a malformed properties keyword is reported first.
+  const props = keyword.object('properties') ?? {};
+  for (const name of keyword.strings('required') ?? []) {
+    if (!(name in value)) problem(`missing required property "${name}"`);
+  }
+  const minProperties = keyword.number('minProperties');
+  if (minProperties !== undefined && Object.keys(value).length < minProperties) {
+    problem(`needs at least ${minProperties} propert${minProperties === 1 ? 'y' : 'ies'}`);
+  }
+  for (const [name, child] of Object.entries(value)) checkProperty(name, child, props, node);
+}
+
+/**
+ * A property named in properties meets its own schema; any other meets additionalProperties.
+ * @param {string} name
+ * @param {unknown} child
+ * @param {Record<string, unknown>} props
+ * @param {SchemaNode} node
+ */
+function checkProperty(name, child, props, { schema, problem, descend }) {
+  const token = escapeToken(name);
+  if (name in props) descend(child, props[name], token);
+  else if (schema.additionalProperties === false) problem(`unknown property "${name}"`);
+  else if (isObject(schema.additionalProperties)) descend(child, schema.additionalProperties, token);
 }
 
 /**
