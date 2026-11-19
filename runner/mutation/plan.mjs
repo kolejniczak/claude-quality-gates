@@ -3,6 +3,14 @@ import { globMatch, underPath } from '../glob.mjs';
 
 /**
  * @typedef {{ kind: 'scope' } | { kind: 'all' } | { kind: 'path', path: string }} MutateTarget
+ * @typedef {{
+ *   stack: import('../file-kinds.mjs').Stack,
+ *   stackPaths: string[],
+ *   criticalPaths: string[],
+ *   tracked: string[],
+ *   changed: string[],
+ *   target: MutateTarget,
+ * }} PlanInput
  */
 
 /**
@@ -11,36 +19,71 @@ import { globMatch, underPath } from '../glob.mjs';
  *   file widens to every critical source file, because it can change any mutant's outcome.
  * - all: every source file under the critical paths.
  * - path: every source file under that path.
- * @param {{
- *   stack: import('../file-kinds.mjs').Stack,
- *   stackPaths: string[],
- *   criticalPaths: string[],
- *   tracked: string[],
- *   changed: string[],
- *   target: MutateTarget,
- * }} input
+ * @param {PlanInput} input
  * @returns {{ files: string[], widened: string | null }}
  */
-export function planMutation({ stack, stackPaths, criticalPaths, tracked, changed, target }) {
-  const inStack = (/** @type {string} */ f) => stackPaths.some((p) => underPath(p, f));
-  const critical = (/** @type {string} */ f) => criticalPaths.some((g) => globMatch(g, f));
-  const source = (/** @type {string} */ f) => inStack(f) && fileKind(stack, f) === 'source';
-  const allCritical = () => tracked.filter((f) => source(f) && critical(f)).sort();
+export function planMutation(input) {
+  const { target, tracked } = input;
+  if (target.kind === 'all') return { files: criticalSources(input, tracked), widened: null };
+  if (target.kind === 'path') return { files: tracked.filter((f) => isSource(input, f) && globMatch(target.path, f)).sort(), widened: null };
+  const widened = widenReason(input);
+  return { files: criticalSources(input, widened === null ? input.changed : tracked), widened };
+}
 
-  if (target.kind === 'all') return { files: allCritical(), widened: null };
-  if (target.kind === 'path') return { files: tracked.filter((f) => source(f) && globMatch(target.path, f)).sort(), widened: null };
+/**
+ * Why a scoped run widens to every critical source file: the first changed file that widens,
+ * looking at the stack's own changes before those in folders above it. Null when none does.
+ * @param {PlanInput} input
+ */
+function widenReason({ stack, stackPaths, changed }) {
+  const inside = changed.filter((f) => inStack(stackPaths, f));
+  const above = changed.filter((f) => !inStack(stackPaths, f) && isAboveStack(stackPaths, f));
+  const first = [...inside, ...above].find((f) => widens(stack, stackPaths, f));
+  return first === undefined ? null : `${fileKind(stack, first)} file changed: ${first}`;
+}
 
-  // A dependency or config file in a folder above the stack (a root solution, tool manifest or
-  // Directory.Build.props) applies to it as much as one inside it.
-  const above = (/** @type {string} */ f) => {
-    const dir = f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '';
-    return stackPaths.some((p) => dir === '' || p === dir || p.startsWith(`${dir}/`));
-  };
-  const stackChanges = changed.filter(inStack);
-  for (const f of [...stackChanges, ...changed.filter((f) => !inStack(f) && above(f))]) {
-    const kind = fileKind(stack, f);
-    const widens = kind === 'dependency' || kind === 'config' || (kind === 'test' && inStack(f));
-    if (widens) return { files: allCritical(), widened: `${kind} file changed: ${f}` };
-  }
-  return { files: stackChanges.filter((f) => source(f) && critical(f)).sort(), widened: null };
+/**
+ * A dependency or config file widens wherever it sits; a test file only inside the stack.
+ * @param {import('../file-kinds.mjs').Stack} stack
+ * @param {string[]} stackPaths
+ * @param {string} f
+ */
+function widens(stack, stackPaths, f) {
+  const kind = fileKind(stack, f);
+  return kind === 'dependency' || kind === 'config' || (kind === 'test' && inStack(stackPaths, f));
+}
+
+/**
+ * A file in a folder above the stack (a root solution, tool manifest or Directory.Build.props)
+ * applies to it as much as one inside it.
+ * @param {string[]} stackPaths
+ * @param {string} f
+ */
+function isAboveStack(stackPaths, f) {
+  const dir = f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '';
+  return stackPaths.some((p) => dir === '' || p === dir || p.startsWith(`${dir}/`));
+}
+
+/**
+ * @param {PlanInput} input
+ * @param {string[]} files
+ */
+function criticalSources(input, files) {
+  return files.filter((f) => isSource(input, f) && input.criticalPaths.some((g) => globMatch(g, f))).sort();
+}
+
+/**
+ * @param {PlanInput} input
+ * @param {string} f
+ */
+function isSource({ stack, stackPaths }, f) {
+  return inStack(stackPaths, f) && fileKind(stack, f) === 'source';
+}
+
+/**
+ * @param {string[]} stackPaths
+ * @param {string} f
+ */
+function inStack(stackPaths, f) {
+  return stackPaths.some((p) => underPath(p, f));
 }
