@@ -17,31 +17,38 @@ const SUPPORTED = new Set([
  * @returns {string[]} problems, each "<json pointer>: <message>"; empty when valid
  */
 export function validate(value, schema) {
-  /** @type {string[]} */
-  const problems = [];
-  check(value, schema, schema, '', problems);
-  return problems;
+  /** @type {Validation} */
+  const validation = { root: schema, problems: [] };
+  check(value, schema, '', validation);
+  return validation.problems;
 }
+
+/**
+ * What stays the same through the whole walk: the root schema, which local $refs resolve
+ * against, and the problems found so far.
+ * @typedef {object} Validation
+ * @property {unknown} root
+ * @property {string[]} problems
+ */
 
 /**
  * @param {unknown} value
  * @param {unknown} schema
- * @param {unknown} root
  * @param {string} at
- * @param {string[]} problems
+ * @param {Validation} validation
  */
-function check(value, schema, root, at, problems) {
+function check(value, schema, at, validation) {
   if (schema === true) return;
   const where = at || '(root)';
   assertSupportedSchema(schema, where);
   const keyword = keywordsOf(schema, where);
   /** @param {string} message */
-  const problem = (message) => problems.push(`${where}: ${message}`);
+  const problem = (message) => validation.problems.push(`${where}: ${message}`);
 
   const ref = keyword.string('$ref');
   if (ref) {
-    const target = resolveRef(root, ref);
-    check(value, target, root, at, problems);
+    const target = resolveRef(validation.root, ref);
+    check(value, target, at, validation);
   }
   const type = keyword.type();
   if (type && !hasType(value, type)) {
@@ -53,7 +60,7 @@ function check(value, schema, root, at, problems) {
     schema,
     keyword,
     problem,
-    descend: (child, childSchema, token) => check(child, childSchema, root, `${at}/${token}`, problems),
+    descend: (child, childSchema, token) => check(child, childSchema, `${at}/${token}`, validation),
   };
   checkEnum(value, node);
   checkByType(value, node);
@@ -111,7 +118,7 @@ function checkNumber(value, { keyword, problem }) {
 /** @param {unknown[]} value @param {SchemaNode} node */
 function checkArray(value, { schema, keyword, problem, descend }) {
   const minItems = keyword.number('minItems');
-  if (minItems !== undefined && value.length < minItems) problem(`needs at least ${minItems} item${minItems === 1 ? '' : 's'}`);
+  if (minItems !== undefined && value.length < minItems) problem(`needs at least ${minItems} ${plural(minItems, 'item', 'items')}`);
   if (schema.items) value.forEach((item, i) => descend(item, schema.items, i));
 }
 
@@ -129,7 +136,7 @@ function checkObject(value, node) {
   }
   const minProperties = keyword.number('minProperties');
   if (minProperties !== undefined && Object.keys(value).length < minProperties) {
-    problem(`needs at least ${minProperties} propert${minProperties === 1 ? 'y' : 'ies'}`);
+    problem(`needs at least ${minProperties} ${plural(minProperties, 'property', 'properties')}`);
   }
   for (const [name, child] of Object.entries(value)) checkProperty(name, child, props, node);
 }
@@ -183,44 +190,63 @@ function keywordsOf(schema, where) {
     if (v === undefined) return undefined;
     return is(v) ? v : malformed(key, kind);
   };
-  /** @param {unknown} v @returns {v is string} */
-  const isString = (v) => typeof v === 'string';
-  /** @param {unknown} v @returns {v is string[]} */
-  const isStrings = (v) => Array.isArray(v) && v.every(isString);
   return {
     /** @param {string} key */
     string: (key) => read(key, 'a string', isString),
     /** @param {string} key */
-    number: (key) => read(key, 'a number', /** @returns {v is number} */ (v) => typeof v === 'number'),
+    number: (key) => read(key, 'a number', isNumber),
     /** @param {string} key */
-    array: (key) => read(key, 'an array', /** @returns {v is unknown[]} */ (v) => Array.isArray(v)),
+    array: (key) => read(key, 'an array', isArray),
     /** @param {string} key */
     strings: (key) => read(key, 'an array of strings', isStrings),
     /** @param {string} key */
     object: (key) => read(key, 'an object', isObject),
-    type: () => read('type', 'a string or an array of strings', /** @returns {v is string | string[]} */ (v) => isString(v) || isStrings(v)),
+    type: () => read('type', 'a string or an array of strings', isStringOrStrings),
   };
 }
 
+/** @param {number} n @param {string} one @param {string} many */
+const plural = (n, one, many) => (n === 1 ? one : many);
+
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** @param {unknown} v @returns {v is unknown[]} */
+const isArray = (v) => Array.isArray(v);
+/** @param {unknown} v @returns {v is string} */
+const isString = (v) => typeof v === 'string';
+/** Any number, NaN and the infinities included; the "number" type is stricter. @param {unknown} v @returns {v is number} */
+const isNumber = (v) => typeof v === 'number';
+/** @param {unknown} v @returns {v is string[]} */
+const isStrings = (v) => Array.isArray(v) && v.every(isString);
+/** @param {unknown} v @returns {v is string | string[]} */
+const isStringOrStrings = (v) => isString(v) || isStrings(v);
 
 /**
+ * What each supported type name accepts. A Map, so a name inherited from Object.prototype (such as
+ * "constructor") is not a type.
+ * @type {Map<string, (v: unknown) => boolean>}
+ */
+const TYPES = new Map(/** @type {[string, (v: unknown) => boolean][]} */ ([
+  ['object', isObject],
+  ['array', isArray],
+  ['string', isString],
+  ['boolean', (v) => typeof v === 'boolean'],
+  ['number', Number.isFinite],
+  ['integer', Number.isInteger],
+  ['null', (v) => v === null],
+]));
+
+/**
+ * True when the value has any of the types. Types are looked up as they are tried, so an
+ * unsupported type after a matching one does not throw.
  * @param {unknown} value
  * @param {string | string[]} type
  */
 function hasType(value, type) {
   return [type].flat().some((t) => {
-    switch (t) {
-      case 'object': return isObject(value);
-      case 'array': return Array.isArray(value);
-      case 'string': return typeof value === 'string';
-      case 'boolean': return typeof value === 'boolean';
-      case 'number': return typeof value === 'number' && Number.isFinite(value);
-      case 'integer': return Number.isInteger(value);
-      case 'null': return value === null;
-      default: throw new Error(`Schema type "${t}" is not supported`);
-    }
+    const is = TYPES.get(t);
+    if (!is) throw new Error(`Schema type "${t}" is not supported`);
+    return is(value);
   });
 }
 
