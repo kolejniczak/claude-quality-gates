@@ -143,32 +143,95 @@ function descend(from, keys, lineNo) {
 const DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
 
 /**
+ * Each reader returns undefined for text that is not its kind of value, so the first that
+ * recognises the text reads it.
  * @param {string} text
  * @param {number} lineNo
  * @returns {TomlValue}
  */
 function parseValue(text, lineNo) {
-  if (text.startsWith('"')) {
-    if (!/^"(?:[^"\\]|\\.)*"$/.test(text)) throw new Error(`line ${lineNo}: bad string ${text}`);
-    // The pattern admits only a quoted string, so JSON reads it as one (or throws on a bad escape).
-    return /** @type {string} */ (parseJson(text));
-  }
-  if (text.startsWith("'")) {
-    if (!/^'[^']*'$/.test(text)) throw new Error(`line ${lineNo}: bad literal string ${text}`);
-    return text.slice(1, -1);
-  }
+  return (
+    readBasicString(text, lineNo) ??
+    readLiteralString(text, lineNo) ??
+    readBoolean(text) ??
+    readDate(text, lineNo) ??
+    readNumber(text) ??
+    readArray(text, lineNo) ??
+    unsupportedValue(text, lineNo)
+  );
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {string | undefined}
+ */
+function readBasicString(text, lineNo) {
+  if (!text.startsWith('"')) return undefined;
+  if (!/^"(?:[^"\\]|\\.)*"$/.test(text)) throw new Error(`line ${lineNo}: bad string ${text}`);
+  // The pattern admits only a quoted string, so JSON reads it as one (or throws on a bad escape).
+  return /** @type {string} */ (parseJson(text));
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {string | undefined}
+ */
+function readLiteralString(text, lineNo) {
+  if (!text.startsWith("'")) return undefined;
+  if (!/^'[^']*'$/.test(text)) throw new Error(`line ${lineNo}: bad literal string ${text}`);
+  return text.slice(1, -1);
+}
+
+/**
+ * @param {string} text
+ * @returns {boolean | undefined}
+ */
+function readBoolean(text) {
   if (text === 'true') return true;
   if (text === 'false') return false;
-  if (DATE.test(text)) {
-    if (Number.isNaN(new Date(text.slice(0, 10)).getTime())) throw new Error(`line ${lineNo}: bad date ${text}`);
-    return new TomlDateTime(text);
-  }
-  if (/^[+-]?\d[\d_]*(\.\d+)?$/.test(text)) return Number(text.replaceAll('_', ''));
-  if (text.startsWith('[') && text.endsWith(']')) {
-    const inner = text.slice(1, -1).trim();
-    if (!inner) return [];
-    return splitTopLevel(inner).map((v) => parseValue(v.trim(), lineNo));
-  }
+  return undefined;
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {TomlDateTime | undefined}
+ */
+function readDate(text, lineNo) {
+  if (!DATE.test(text)) return undefined;
+  if (Number.isNaN(new Date(text.slice(0, 10)).getTime())) throw new Error(`line ${lineNo}: bad date ${text}`);
+  return new TomlDateTime(text);
+}
+
+/**
+ * @param {string} text
+ * @returns {number | undefined}
+ */
+function readNumber(text) {
+  if (!/^[+-]?\d[\d_]*(\.\d+)?$/.test(text)) return undefined;
+  return Number(text.replaceAll('_', ''));
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {TomlValue[] | undefined}
+ */
+function readArray(text, lineNo) {
+  if (!text.startsWith('[') || !text.endsWith(']')) return undefined;
+  const inner = text.slice(1, -1).trim();
+  if (!inner) return [];
+  return splitTopLevel(inner).map((v) => parseValue(v.trim(), lineNo));
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {never}
+ */
+function unsupportedValue(text, lineNo) {
   throw new Error(`line ${lineNo}: unsupported value ${text}`);
 }
 
