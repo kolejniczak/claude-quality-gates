@@ -33,10 +33,7 @@ export function validate(value, schema) {
 function check(value, schema, root, at, problems) {
   if (schema === true) return;
   const where = at || '(root)';
-  if (!isObject(schema)) throw new Error(`Schema at ${where} must be an object or true`);
-  for (const key of Object.keys(schema)) {
-    if (!SUPPORTED.has(key)) throw new Error(`Schema keyword "${key}" is not supported (at ${where})`);
-  }
+  assertSupportedSchema(schema, where);
   const keyword = keywordsOf(schema, where);
   /** @param {string} message */
   const problem = (message) => problems.push(`${where}: ${message}`);
@@ -51,51 +48,116 @@ function check(value, schema, root, at, problems) {
     problem(`must be ${[type].flat().join(' or ')}`);
     return;
   }
+  /** @type {SchemaNode} */
+  const node = {
+    schema,
+    keyword,
+    problem,
+    descend: (child, childSchema, token) => check(child, childSchema, root, `${at}/${token}`, problems),
+  };
+  checkEnum(value, node);
+  checkByType(value, node);
+}
+
+/**
+ * Checks the rules for the value's own type; a boolean or null has none. The types do not
+ * overlap, so at most one checker runs.
+ * @param {unknown} value
+ * @param {SchemaNode} node
+ */
+function checkByType(value, node) {
+  if (typeof value === 'string') checkString(value, node);
+  else if (typeof value === 'number') checkNumber(value, node);
+  else if (Array.isArray(value)) checkArray(value, node);
+  else if (isObject(value)) checkObject(value, node);
+}
+
+/**
+ * One schema being checked against one value: what the checkers below read and report through.
+ * @typedef {object} SchemaNode
+ * @property {Record<string, unknown>} schema
+ * @property {ReturnType<typeof keywordsOf>} keyword typed reads of the schema's keywords
+ * @property {(message: string) => void} problem reports a problem at this value's pointer
+ * @property {(child: unknown, childSchema: unknown, token: string | number) => void} descend
+ *   checks a child value against its schema, one pointer token further down
+ */
+
+/** @param {unknown} value @param {SchemaNode} node */
+function checkEnum(value, { keyword, problem }) {
   const allowed = keyword.array('enum');
-  if (allowed && !allowed.some((e) => e === value)) {
-    problem(`must be one of ${allowed.join(', ')}`);
+  if (allowed && !allowed.some((e) => e === value)) problem(`must be one of ${allowed.join(', ')}`);
+}
+
+/** @param {string} value @param {SchemaNode} node */
+function checkString(value, { keyword, problem }) {
+  const minLength = keyword.number('minLength');
+  const pattern = keyword.string('pattern');
+  if (minLength !== undefined && value.length < minLength) problem(`must not be empty`);
+  if (pattern !== undefined && !new RegExp(pattern, 'u').test(value)) {
+    // The schema's description says what the pattern means; the regex is the fallback.
+    const description = keyword.string('description');
+    problem(description ? `"${value}" is not allowed: ${description}` : `"${value}" is not allowed (pattern ${pattern})`);
   }
-  if (typeof value === 'string') {
-    const minLength = keyword.number('minLength');
-    const pattern = keyword.string('pattern');
-    if (minLength !== undefined && value.length < minLength) problem(`must not be empty`);
-    if (pattern !== undefined && !new RegExp(pattern, 'u').test(value)) {
-      // The schema's description says what the pattern means; the regex is the fallback.
-      const description = keyword.string('description');
-      problem(description ? `"${value}" is not allowed: ${description}` : `"${value}" is not allowed (pattern ${pattern})`);
-    }
+}
+
+/** @param {number} value @param {SchemaNode} node */
+function checkNumber(value, { keyword, problem }) {
+  const minimum = keyword.number('minimum');
+  const exclusiveMinimum = keyword.number('exclusiveMinimum');
+  if (minimum !== undefined && value < minimum) problem(`must be at least ${minimum}`);
+  if (exclusiveMinimum !== undefined && value <= exclusiveMinimum) problem(`must be greater than ${exclusiveMinimum}`);
+}
+
+/** @param {unknown[]} value @param {SchemaNode} node */
+function checkArray(value, { schema, keyword, problem, descend }) {
+  const minItems = keyword.number('minItems');
+  if (minItems !== undefined && value.length < minItems) problem(`needs at least ${minItems} item${minItems === 1 ? '' : 's'}`);
+  if (schema.items) value.forEach((item, i) => descend(item, schema.items, i));
+}
+
+/**
+ * Required properties and minProperties first, then each property against its schema.
+ * @param {Record<string, unknown>} value
+ * @param {SchemaNode} node
+ */
+function checkObject(value, node) {
+  const { keyword, problem } = node;
+  // Read before required and minProperties, so a malformed properties keyword is reported first.
+  const props = keyword.object('properties') ?? {};
+  for (const name of keyword.strings('required') ?? []) {
+    if (!(name in value)) problem(`missing required property "${name}"`);
   }
-  if (typeof value === 'number') {
-    const minimum = keyword.number('minimum');
-    const exclusiveMinimum = keyword.number('exclusiveMinimum');
-    if (minimum !== undefined && value < minimum) problem(`must be at least ${minimum}`);
-    if (exclusiveMinimum !== undefined && value <= exclusiveMinimum) {
-      problem(`must be greater than ${exclusiveMinimum}`);
-    }
+  const minProperties = keyword.number('minProperties');
+  if (minProperties !== undefined && Object.keys(value).length < minProperties) {
+    problem(`needs at least ${minProperties} propert${minProperties === 1 ? 'y' : 'ies'}`);
   }
-  if (Array.isArray(value)) {
-    const minItems = keyword.number('minItems');
-    if (minItems !== undefined && value.length < minItems) {
-      problem(`needs at least ${minItems} item${minItems === 1 ? '' : 's'}`);
-    }
-    if (schema.items) value.forEach((item, i) => check(item, schema.items, root, `${at}/${i}`, problems));
-  }
-  if (isObject(value)) {
-    const props = keyword.object('properties') ?? {};
-    for (const name of keyword.strings('required') ?? []) {
-      if (!(name in value)) problem(`missing required property "${name}"`);
-    }
-    const minProperties = keyword.number('minProperties');
-    if (minProperties !== undefined && Object.keys(value).length < minProperties) {
-      problem(`needs at least ${minProperties} propert${minProperties === 1 ? 'y' : 'ies'}`);
-    }
-    for (const [name, child] of Object.entries(value)) {
-      const pointer = `${at}/${escapeToken(name)}`;
-      if (name in props) check(child, props[name], root, pointer, problems);
-      else if (schema.additionalProperties === false) problem(`unknown property "${name}"`);
-      else if (isObject(schema.additionalProperties)) check(child, schema.additionalProperties, root, pointer, problems);
-    }
-  }
+  for (const [name, child] of Object.entries(value)) checkProperty(name, child, props, node);
+}
+
+/**
+ * A property named in properties meets its own schema; any other meets additionalProperties.
+ * @param {string} name
+ * @param {unknown} child
+ * @param {Record<string, unknown>} props
+ * @param {SchemaNode} node
+ */
+function checkProperty(name, child, props, { schema, problem, descend }) {
+  const token = escapeToken(name);
+  if (name in props) descend(child, props[name], token);
+  else if (schema.additionalProperties === false) problem(`unknown property "${name}"`);
+  else if (isObject(schema.additionalProperties)) descend(child, schema.additionalProperties, token);
+}
+
+/**
+ * A schema (other than true) must be an object that uses only the keywords this validator checks.
+ * @param {unknown} schema
+ * @param {string} where
+ * @returns {asserts schema is Record<string, unknown>}
+ */
+function assertSupportedSchema(schema, where) {
+  if (!isObject(schema)) throw new Error(`Schema at ${where} must be an object or true`);
+  const unsupported = Object.keys(schema).find((key) => !SUPPORTED.has(key));
+  if (unsupported !== undefined) throw new Error(`Schema keyword "${unsupported}" is not supported (at ${where})`);
 }
 
 /**
