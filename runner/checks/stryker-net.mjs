@@ -63,11 +63,11 @@ export const strykerNet = {
     if (banner !== pinned) {
       return { ...base, status: 'ERROR', error: `Stryker.NET reports version ${banner ?? '(none)'}, but the tool manifest pins ${pinned}` };
     }
-    const read = readReport(reportFile, run.exitCode);
-    if ('error' in read) return { ...base, status: 'ERROR', error: read.error };
+    const parsed = readReport(reportFile, run.exitCode);
+    if ('error' in parsed) return { ...base, status: 'ERROR', error: parsed.error };
     const outcome = evaluateMutation({
       tool: 'Stryker.NET',
-      report: read.report,
+      report: parsed.report,
       requested: plan.files,
       toRepo: (key) => relativeTo(ctx.repoRoot, key) ?? key,
       exitCode: run.exitCode,
