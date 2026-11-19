@@ -38,19 +38,23 @@ export function planMutation(input) {
 function widenReason({ stack, stackPaths, changed }) {
   const inside = changed.filter((f) => inStack(stackPaths, f));
   const above = changed.filter((f) => !inStack(stackPaths, f) && isAboveStack(stackPaths, f));
-  const first = [...inside, ...above].find((f) => widens(stack, stackPaths, f));
-  return first === undefined ? null : `${fileKind(stack, first)} file changed: ${first}`;
+  for (const f of [...inside, ...above]) {
+    const kind = wideningKind(stack, stackPaths, f);
+    if (kind !== null) return `${kind} file changed: ${f}`;
+  }
+  return null;
 }
 
 /**
- * A dependency or config file widens wherever it sits; a test file only inside the stack.
+ * The kind of a changed file that widens, or null when it does not: a dependency or config
+ * file widens wherever it sits, a test file only inside the stack.
  * @param {import('../file-kinds.mjs').Stack} stack
  * @param {string[]} stackPaths
  * @param {string} f
  */
-function widens(stack, stackPaths, f) {
+function wideningKind(stack, stackPaths, f) {
   const kind = fileKind(stack, f);
-  return kind === 'dependency' || kind === 'config' || (kind === 'test' && inStack(stackPaths, f));
+  return kind === 'dependency' || kind === 'config' || (kind === 'test' && inStack(stackPaths, f)) ? kind : null;
 }
 
 /**
