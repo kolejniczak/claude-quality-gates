@@ -296,11 +296,11 @@ describe('manual scope', () => {
   });
 });
 
-// Characterisation: how the patch walk treats a `+++` line whose name is not in the
-// name list. git ends a name with a space with a tab, so it does not match and the file stays
-// wholly changed; a non-ASCII name matches, since git runs with core.quotePath=false. An added
-// line starting `++ ` reads as a `+++` header: naming another file it is ignored; naming its own
-// file it drops the lines collected so far.
+// Characterisation: how the patch walk treats a `+++` line whose name is not in the name list.
+// git ends a name that contains a space with a tab, so it does not match and the file stays wholly
+// changed; a non-ASCII name matches, since git runs with core.quotePath=false. An added line
+// starting `++ ` reads as a `+++` header: naming another file it is ignored; naming its own file
+// it drops the lines collected so far.
 describe('changed lines when a +++ line does not name a listed file', () => {
   test.each([
     { name: 'a non-ASCII name, which git does not quote', file: 'app/é.cs', edit: replaceLine(lines(10), 3, 'x'), expected: [3] },
