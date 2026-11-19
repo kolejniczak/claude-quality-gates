@@ -187,26 +187,59 @@ function diffChanges(repoRoot, diffArgs) {
   const names = git(repoRoot, [...common, '--name-only', '--diff-filter=d', '-z']).stdout.split('\0').filter(Boolean);
   /** @type {Record<string, FileChange>} */
   const changes = Object.fromEntries(names.map((n) => [n, /** @type {FileChange} */ ('all')]));
-  const patch = git(repoRoot, [...common, '-U0', '--diff-filter=d']).stdout;
+  collectHunkLines(git(repoRoot, [...common, '-U0', '--diff-filter=d']).stdout, changes);
+  return normaliseLines(changes);
+}
+
+/**
+ * Walks a -U0 patch: a `+++` line naming a listed file starts its line list (a name git does not
+ * list, as when it ends a name with a space with a tab, leaves the file wholly changed), and each
+ * hunk header after it adds the hunk's new-side lines.
+ * @param {string} patch
+ * @param {Record<string, FileChange>} changes updated in place
+ */
+function collectHunkLines(patch, changes) {
   /** @type {number[] | null} */
   let current = null;
   for (const line of patch.split('\n')) {
     if (line.startsWith('diff --git ')) current = null;
-    else if (line.startsWith('+++ ')) {
-      const name = line.slice(4).replace(/^b\//, '');
-      if (name in changes) {
-        current = [];
-        changes[name] = current;
-      }
-    } else if (current && line.startsWith('@@')) {
-      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (!m) continue;
-      const start = Number(m[1]);
-      const count = m[2] === undefined ? 1 : Number(m[2]);
-      if (count === 0) current.push(start, start + 1);
-      else for (let i = 0; i < count; i++) current.push(start + i);
-    }
+    else if (line.startsWith('+++ ')) current = startLineList(changes, line.slice(4).replace(/^b\//, '')) ?? current;
+    else if (current && line.startsWith('@@')) addHunkLines(current, line);
   }
+}
+
+/**
+ * @param {Record<string, FileChange>} changes
+ * @param {string} name
+ * @returns {number[] | null} the new list, or null when the name is not listed
+ */
+function startLineList(changes, name) {
+  if (!(name in changes)) return null;
+  /** @type {number[]} */
+  const lines = [];
+  changes[name] = lines;
+  return lines;
+}
+
+/**
+ * Adds a hunk's new-side lines; a pure deletion (count 0) marks the lines around it.
+ * @param {number[]} lines
+ * @param {string} header
+ */
+function addHunkLines(lines, header) {
+  const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(header);
+  if (!m) return;
+  const start = Number(m[1]);
+  const count = m[2] === undefined ? 1 : Number(m[2]);
+  if (count === 0) lines.push(start, start + 1);
+  else for (let i = 0; i < count; i++) lines.push(start + i);
+}
+
+/**
+ * Dedupes and sorts each line list, dropping line 0 (a deletion at the top of a file).
+ * @param {Record<string, FileChange>} changes
+ */
+function normaliseLines(changes) {
   for (const [name, change] of Object.entries(changes)) {
     if (Array.isArray(change)) changes[name] = [...new Set(change)].filter((n) => n > 0).sort((a, b) => a - b);
   }
