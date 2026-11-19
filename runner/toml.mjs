@@ -25,51 +25,97 @@ export class TomlDateTime {
 }
 
 /**
+ * The parsed document: its root table, and the comments read inside each table.
+ * @typedef {{ data: TomlTable, commentsOf: WeakMap<object, string[]> }} TomlDoc
+ */
+
+/**
  * @param {string} text
- * @returns {{ data: TomlTable, commentsOf: WeakMap<object, string[]> }}
+ * @returns {TomlDoc}
  */
 export function parseToml(text) {
-  /** @type {TomlTable} */
-  const data = {};
-  /** @type {WeakMap<object, string[]>} */
-  const commentsOf = new WeakMap();
+  /** @type {TomlDoc} */
+  const doc = { data: {}, commentsOf: new WeakMap() };
+  const { data, commentsOf } = doc;
+  commentsOf.set(data, []);
   /** @type {TomlTable} */
   let table = data;
-  commentsOf.set(data, []);
   text.split(/\r?\n/).forEach((raw, index) => {
     const lineNo = index + 1;
     const { code, comment } = splitComment(raw, lineNo);
+    // A comment belongs to the table open before its line, even on a header line.
     if (comment !== null) commentsOf.get(table)?.push(comment);
     const line = code.trim();
-    if (!line) return;
-    const arrayHeader = /^\[\[\s*([^\]]+?)\s*\]\]$/.exec(line);
-    const tableHeader = /^\[\s*([^\]]+?)\s*\]$/.exec(line);
-    if (arrayHeader) {
-      const keys = splitKey(arrayHeader[1], lineNo);
-      const parent = descend(data, keys.slice(0, -1), lineNo);
-      const last = /** @type {string} */ (keys.at(-1));
-      if (parent[last] === undefined) parent[last] = [];
-      const tables = parent[last];
-      if (!Array.isArray(tables)) throw new Error(`line ${lineNo}: ${last} is not an array of tables`);
-      table = {};
-      tables.push(table);
-      commentsOf.set(table, []);
-      return;
-    }
-    if (tableHeader) {
-      table = descend(data, splitKey(tableHeader[1], lineNo), lineNo);
-      if (!commentsOf.has(table)) commentsOf.set(table, []);
-      return;
-    }
-    const eq = findAssignment(line);
-    if (eq < 0) throw new Error(`line ${lineNo}: expected key = value`);
-    const keys = splitKey(line.slice(0, eq), lineNo);
-    const target = descend(table, keys.slice(0, -1), lineNo);
-    const last = /** @type {string} */ (keys.at(-1));
-    if (last in target) throw new Error(`line ${lineNo}: duplicate key ${last}`);
-    target[last] = parseValue(line.slice(eq + 1).trim(), lineNo);
+    if (line) table = readLine(doc, table, line, lineNo);
   });
-  return { data, commentsOf };
+  return doc;
+}
+
+/**
+ * Reads one non-blank line without its comment.
+ * @param {TomlDoc} doc
+ * @param {TomlTable} table the table open before the line
+ * @param {string} line
+ * @param {number} lineNo
+ * @returns {TomlTable} the table open after the line
+ */
+function readLine(doc, table, line, lineNo) {
+  const arrayHeader = /^\[\[\s*([^\]]+?)\s*\]\]$/.exec(line);
+  if (arrayHeader) return openArrayTable(doc, arrayHeader[1], lineNo);
+  const tableHeader = /^\[\s*([^\]]+?)\s*\]$/.exec(line);
+  if (tableHeader) return openTable(doc, tableHeader[1], lineNo);
+  assign(table, line, lineNo);
+  return table;
+}
+
+/**
+ * `[[key]]`: appends a new table to the array at key.
+ * @param {TomlDoc} doc
+ * @param {string} header
+ * @param {number} lineNo
+ * @returns {TomlTable}
+ */
+function openArrayTable({ data, commentsOf }, header, lineNo) {
+  const keys = splitKey(header, lineNo);
+  const parent = descend(data, keys.slice(0, -1), lineNo);
+  const last = /** @type {string} */ (keys.at(-1));
+  if (parent[last] === undefined) parent[last] = [];
+  const tables = parent[last];
+  if (!Array.isArray(tables)) throw new Error(`line ${lineNo}: ${last} is not an array of tables`);
+  /** @type {TomlTable} */
+  const table = {};
+  tables.push(table);
+  commentsOf.set(table, []);
+  return table;
+}
+
+/**
+ * `[key]`: opens the table at key, creating it if needed.
+ * @param {TomlDoc} doc
+ * @param {string} header
+ * @param {number} lineNo
+ * @returns {TomlTable}
+ */
+function openTable({ data, commentsOf }, header, lineNo) {
+  const table = descend(data, splitKey(header, lineNo), lineNo);
+  if (!commentsOf.has(table)) commentsOf.set(table, []);
+  return table;
+}
+
+/**
+ * `key = value`: sets the key in the table, or in a sub-table for a dotted key.
+ * @param {TomlTable} table
+ * @param {string} line
+ * @param {number} lineNo
+ */
+function assign(table, line, lineNo) {
+  const eq = findAssignment(line);
+  if (eq < 0) throw new Error(`line ${lineNo}: expected key = value`);
+  const keys = splitKey(line.slice(0, eq), lineNo);
+  const target = descend(table, keys.slice(0, -1), lineNo);
+  const last = /** @type {string} */ (keys.at(-1));
+  if (last in target) throw new Error(`line ${lineNo}: duplicate key ${last}`);
+  target[last] = parseValue(line.slice(eq + 1).trim(), lineNo);
 }
 
 /**
@@ -77,20 +123,31 @@ export function parseToml(text) {
  * @param {number} lineNo
  */
 function splitComment(raw, lineNo) {
-  let quote = '';
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"') i++;
-      else if (ch === quote) quote = '';
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
+    if (ch === '"' || ch === "'") {
+      i = stringEnd(raw, i);
+      if (i < 0) throw new Error(`line ${lineNo}: unterminated string`);
     } else if (ch === '#') {
       return { code: raw.slice(0, i), comment: raw.slice(i + 1).trim() };
     }
   }
-  if (quote) throw new Error(`line ${lineNo}: unterminated string`);
   return { code: raw, comment: null };
+}
+
+/**
+ * The index of the quote that closes the string opened at start, or -1 if the line ends first.
+ * A backslash escapes the next character in a basic ("…") string only.
+ * @param {string} raw
+ * @param {number} start
+ */
+function stringEnd(raw, start) {
+  const quote = raw[start];
+  for (let i = start + 1; i < raw.length; i++) {
+    if (raw[i] === '\\' && quote === '"') i++;
+    else if (raw[i] === quote) return i;
+  }
+  return -1;
 }
 
 /** @param {string} line */
@@ -132,43 +189,112 @@ function descend(from, keys, lineNo) {
     if (node[k] === undefined) node[k] = {};
     const child = node[k];
     const next = Array.isArray(child) ? child.at(-1) : child;
-    if (typeof next !== 'object' || next instanceof TomlDateTime || Array.isArray(next)) {
-      throw new Error(`line ${lineNo}: ${k} is not a table`);
-    }
+    if (!isTable(next)) throw new Error(`line ${lineNo}: ${k} is not a table`);
     node = next;
   }
   return node;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is TomlTable}
+ */
+function isTable(value) {
+  return typeof value === 'object' && !(value instanceof TomlDateTime) && !Array.isArray(value);
+}
+
 const DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
 
 /**
+ * Each reader returns undefined for text that is not its kind of value, so the first that
+ * recognises the text reads it.
  * @param {string} text
  * @param {number} lineNo
  * @returns {TomlValue}
  */
 function parseValue(text, lineNo) {
-  if (text.startsWith('"')) {
-    if (!/^"(?:[^"\\]|\\.)*"$/.test(text)) throw new Error(`line ${lineNo}: bad string ${text}`);
-    // The pattern admits only a quoted string, so JSON reads it as one (or throws on a bad escape).
-    return /** @type {string} */ (parseJson(text));
-  }
-  if (text.startsWith("'")) {
-    if (!/^'[^']*'$/.test(text)) throw new Error(`line ${lineNo}: bad literal string ${text}`);
-    return text.slice(1, -1);
-  }
+  return (
+    readBasicString(text, lineNo) ??
+    readLiteralString(text, lineNo) ??
+    readBoolean(text) ??
+    readDate(text, lineNo) ??
+    readNumber(text) ??
+    readArray(text, lineNo) ??
+    unsupportedValue(text, lineNo)
+  );
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {string | undefined}
+ */
+function readBasicString(text, lineNo) {
+  if (!text.startsWith('"')) return undefined;
+  if (!/^"(?:[^"\\]|\\.)*"$/.test(text)) throw new Error(`line ${lineNo}: bad string ${text}`);
+  // The pattern admits only a quoted string, so JSON reads it as one (or throws on a bad escape).
+  return /** @type {string} */ (parseJson(text));
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {string | undefined}
+ */
+function readLiteralString(text, lineNo) {
+  if (!text.startsWith("'")) return undefined;
+  if (!/^'[^']*'$/.test(text)) throw new Error(`line ${lineNo}: bad literal string ${text}`);
+  return text.slice(1, -1);
+}
+
+/**
+ * @param {string} text
+ * @returns {boolean | undefined}
+ */
+function readBoolean(text) {
   if (text === 'true') return true;
   if (text === 'false') return false;
-  if (DATE.test(text)) {
-    if (Number.isNaN(new Date(text.slice(0, 10)).getTime())) throw new Error(`line ${lineNo}: bad date ${text}`);
-    return new TomlDateTime(text);
-  }
-  if (/^[+-]?\d[\d_]*(\.\d+)?$/.test(text)) return Number(text.replaceAll('_', ''));
-  if (text.startsWith('[') && text.endsWith(']')) {
-    const inner = text.slice(1, -1).trim();
-    if (!inner) return [];
-    return splitTopLevel(inner).map((v) => parseValue(v.trim(), lineNo));
-  }
+  return undefined;
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {TomlDateTime | undefined}
+ */
+function readDate(text, lineNo) {
+  if (!DATE.test(text)) return undefined;
+  if (Number.isNaN(new Date(text.slice(0, 10)).getTime())) throw new Error(`line ${lineNo}: bad date ${text}`);
+  return new TomlDateTime(text);
+}
+
+/**
+ * @param {string} text
+ * @returns {number | undefined}
+ */
+function readNumber(text) {
+  if (!/^[+-]?\d[\d_]*(\.\d+)?$/.test(text)) return undefined;
+  return Number(text.replaceAll('_', ''));
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {TomlValue[] | undefined}
+ */
+function readArray(text, lineNo) {
+  if (!text.startsWith('[') || !text.endsWith(']')) return undefined;
+  const inner = text.slice(1, -1).trim();
+  if (!inner) return [];
+  return splitTopLevel(inner).map((v) => parseValue(v.trim(), lineNo));
+}
+
+/**
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {never}
+ */
+function unsupportedValue(text, lineNo) {
   throw new Error(`line ${lineNo}: unsupported value ${text}`);
 }
 
