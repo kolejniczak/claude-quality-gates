@@ -62,6 +62,14 @@ const STATUS = /** @type {const} */ ({
 });
 
 /**
+ * @typedef {import('../run.mjs').Outcome} Outcome
+ * @typedef {import('../run.mjs').Finding} Finding
+ * @typedef {{ suppressions: import('./suppressions.mjs').Suppression[], problems: import('./suppressions.mjs').SuppressionProblem[] }} Audit
+ * @typedef {{ file: string, mutants: Mutant[] }} RequestedFile a requested file and its mutants
+ */
+
+/**
+ * The result of a mutation run: the first error in the order below, else SKIP, FAIL or PASS.
  * @param {{
  *   tool: string,
  *   report: unknown,
@@ -69,68 +77,131 @@ const STATUS = /** @type {const} */ ({
  *   toRepo: (key: string) => string,
  *   exitCode: number | null,
  *   breakExit: number,
- *   audit: { suppressions: import('./suppressions.mjs').Suppression[], problems: import('./suppressions.mjs').SuppressionProblem[] },
+ *   audit: Audit,
  * }} input
- * @returns {import('../run.mjs').Outcome}
+ * @returns {Outcome}
  */
 export function evaluateMutation({ tool, report: raw, requested, toRepo, exitCode, breakExit, audit }) {
-  /** @param {string} error @returns {import('../run.mjs').Outcome} */
-  const error = (error) => ({ status: 'ERROR', error });
   const report = readReport(tool, raw);
   if (typeof report === 'string') return error(report);
-  const { high, low } = report.thresholds ?? {};
-  if (high !== 100 || low !== 100) {
-    return error(`${tool}'s report has thresholds high ${high}, low ${low}, not 100/100: the gate's configuration was not applied`);
-  }
+  const thresholds = thresholdProblem(tool, report);
+  if (thresholds) return error(thresholds);
+  const files = mutantsByRepoPath(report, toRepo);
+  const selection = selectionProblem(tool, files, requested);
+  if (selection) return error(selection);
 
-  /** @type {Map<string, Mutant[]>} */
-  const files = new Map(Object.entries(report.files).map(([key, f]) => [toRepo(key), f.mutants ?? []]));
-  for (const f of requested) {
-    if (!files.has(f)) return error(`${f} is not in the report: wrong file selection, or the file belongs to nothing ${tool} mutated`);
-  }
-  for (const [f, mutants] of files) {
-    if (!requested.includes(f) && mutants.some((m) => TESTED.has(m.status))) {
-      return error(`${f} has tested mutants but was not asked for: the file selection is wider than planned`);
-    }
-  }
+  // Every requested file is in the map now, so each lookup finds a list.
+  const selected = requested.map((file) => ({ file, mutants: /** @type {Mutant[]} */ (files.get(file)) }));
+  const counts = countMutants(selected.map((f) => f.mutants));
+  if (typeof counts === 'string') return error(counts);
+  const run = runProblem(tool, counts, exitCode, breakExit);
+  if (run) return error(run);
 
-  const counted = countMutants(requested.map((f) => files.get(f) ?? []));
-  if (typeof counted === 'string') return error(counted);
-  const counts = counted;
-  /** @type {import('../run.mjs').Finding[]} */
-  const findings = [];
-  for (const f of requested) {
-    for (const m of files.get(f) ?? []) {
-      if (m.status === 'Survived' || m.status === 'NoCoverage') {
-        const at = m.location.start;
-        findings.push({ file: f, line: at.line, mutator: m.mutatorName, message: `${m.status}: ${m.mutatorName} mutant at ${at.line}:${at.column}` });
-      }
-    }
-  }
-  findings.sort((a, b) => (a.file === b.file ? Number(a.line) - Number(b.line) : String(a.file) < String(b.file) ? -1 : 1));
-  if (counts.pending > 0) return error(`${tool} left ${counts.pending} mutant(s) pending: the run did not finish`);
-  const survivors = counts.survived + counts.noCoverage;
-  if (exitCode === 0 && survivors > 0) return error(`${tool} exited 0 with ${survivors} survivor(s): the break threshold did not apply`);
-  if (exitCode === breakExit && survivors === 0) return error(`${tool} exited ${exitCode} without a survivor; see command.log`);
-
-  findings.push(...audit.problems.map((p) => ({ file: p.file, line: p.line, message: p.message })));
-  const details = {
-    files: requested,
-    counts,
-    newSuppressions: audit.suppressions.filter((s) => s.isNew).map((s) => `${s.file}:${s.line} ${s.mutators.join(',')}: ${s.reason}`),
-    suppressions: audit.suppressions.length,
-  };
-  const evaluated = counts.killed + counts.survived + counts.noCoverage + counts.timeout;
-  if (evaluated === 0 && findings.length === 0) {
-    const n = requested.length;
-    const files = `${n} file${n === 1 ? '' : 's'} in scope`;
-    const invalid = counts.compileError + counts.runtimeError;
-    const skipReason = invalid > 0
-      ? `${files}, but none of its ${invalid} mutants could be tested (${counts.compileError} compile errors, ${counts.runtimeError} runtime errors)`
-      : `${files}, but ${tool} produced no mutant to test (0 evaluated)`;
-    return { status: 'SKIP', skipReason, details };
-  }
+  const findings = [...findingsOf(selected), ...audit.problems.map((p) => ({ file: p.file, line: p.line, message: p.message }))];
+  const details = detailsOf(requested, counts, audit);
+  if (evaluatedOf(counts) === 0 && findings.length === 0) return { status: 'SKIP', skipReason: skipReasonOf(tool, requested.length, counts), details };
   return { status: findings.length ? 'FAIL' : 'PASS', findings, details };
+}
+
+/** @param {string} message @returns {Outcome} */
+function error(message) {
+  return { status: 'ERROR', error: message };
+}
+
+/**
+ * Why the report does not carry the gate's 100/100 thresholds, or undefined when it does.
+ * @param {string} tool @param {MutationReport} report
+ * @returns {string | undefined}
+ */
+function thresholdProblem(tool, report) {
+  const { high, low } = report.thresholds ?? {};
+  if (high === 100 && low === 100) return undefined;
+  return `${tool}'s report has thresholds high ${high}, low ${low}, not 100/100: the gate's configuration was not applied`;
+}
+
+/**
+ * The report's mutants by the repo path of their file.
+ * @param {MutationReport} report @param {(key: string) => string} toRepo
+ * @returns {Map<string, Mutant[]>}
+ */
+const mutantsByRepoPath = (report, toRepo) =>
+  new Map(Object.entries(report.files).map(([key, f]) => [toRepo(key), f.mutants ?? []]));
+
+/**
+ * Why the report's files are not the requested ones: a requested file is missing, or a file
+ * nobody asked for has tested mutants. Undefined when the selection is right.
+ * @param {string} tool @param {Map<string, Mutant[]>} files @param {string[]} requested
+ * @returns {string | undefined}
+ */
+function selectionProblem(tool, files, requested) {
+  const missing = requested.find((f) => !files.has(f));
+  if (missing !== undefined) return `${missing} is not in the report: wrong file selection, or the file belongs to nothing ${tool} mutated`;
+  const extra = [...files].find(([f, mutants]) => !requested.includes(f) && mutants.some((m) => TESTED.has(m.status)));
+  if (extra) return `${extra[0]} has tested mutants but was not asked for: the file selection is wider than planned`;
+  return undefined;
+}
+
+/**
+ * Why the counts and the exit code say the run went wrong: mutants left pending, or an exit code
+ * that disagrees with the survivors. Undefined when the run makes sense.
+ * @param {string} tool @param {Counts} counts @param {number | null} exitCode @param {number} breakExit
+ * @returns {string | undefined}
+ */
+function runProblem(tool, counts, exitCode, breakExit) {
+  if (counts.pending > 0) return `${tool} left ${counts.pending} mutant(s) pending: the run did not finish`;
+  const survivors = counts.survived + counts.noCoverage;
+  if (exitCode === 0 && survivors > 0) return `${tool} exited 0 with ${survivors} survivor(s): the break threshold did not apply`;
+  if (exitCode === breakExit && survivors === 0) return `${tool} exited ${exitCode} without a survivor; see command.log`;
+  return undefined;
+}
+
+/**
+ * A finding for each survivor and no-coverage mutant, by file and then by line.
+ * @param {RequestedFile[]} selected
+ * @returns {Finding[]}
+ */
+const findingsOf = (selected) =>
+  selected
+    .flatMap(({ file, mutants }) => mutants.filter(isSurvivor).map((m) => survivorFinding(file, m)))
+    .sort(byFileThenLine);
+
+/** @param {Mutant} m */
+const isSurvivor = (m) => m.status === 'Survived' || m.status === 'NoCoverage';
+
+/** @param {string} file @param {Mutant} m @returns {Finding} */
+function survivorFinding(file, m) {
+  const at = m.location.start;
+  return { file, line: at.line, mutator: m.mutatorName, message: `${m.status}: ${m.mutatorName} mutant at ${at.line}:${at.column}` };
+}
+
+/** @param {Finding} a @param {Finding} b */
+function byFileThenLine(a, b) {
+  if (a.file === b.file) return Number(a.line) - Number(b.line);
+  return String(a.file) < String(b.file) ? -1 : 1;
+}
+
+/** @param {string[]} requested @param {Counts} counts @param {Audit} audit */
+const detailsOf = (requested, counts, audit) => ({
+  files: requested,
+  counts,
+  newSuppressions: audit.suppressions.filter((s) => s.isNew).map((s) => `${s.file}:${s.line} ${s.mutators.join(',')}: ${s.reason}`),
+  suppressions: audit.suppressions.length,
+});
+
+/** @param {Counts} counts */
+const evaluatedOf = (counts) => counts.killed + counts.survived + counts.noCoverage + counts.timeout;
+
+/**
+ * Why nothing was evaluated: every mutant was invalid, or there were none.
+ * @param {string} tool @param {number} fileCount the number of requested files @param {Counts} counts
+ */
+function skipReasonOf(tool, fileCount, counts) {
+  const files = `${fileCount} file${fileCount === 1 ? '' : 's'} in scope`;
+  const invalid = counts.compileError + counts.runtimeError;
+  if (invalid > 0) {
+    return `${files}, but none of its ${invalid} mutants could be tested (${counts.compileError} compile errors, ${counts.runtimeError} runtime errors)`;
+  }
+  return `${files}, but ${tool} produced no mutant to test (0 evaluated)`;
 }
 
 /**
