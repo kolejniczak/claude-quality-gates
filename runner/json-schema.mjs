@@ -17,31 +17,38 @@ const SUPPORTED = new Set([
  * @returns {string[]} problems, each "<json pointer>: <message>"; empty when valid
  */
 export function validate(value, schema) {
-  /** @type {string[]} */
-  const problems = [];
-  check(value, schema, schema, '', problems);
-  return problems;
+  /** @type {Validation} */
+  const validation = { root: schema, problems: [] };
+  check(value, schema, '', validation);
+  return validation.problems;
 }
+
+/**
+ * What stays the same through the whole walk: the root schema, which local $refs resolve
+ * against, and the problems found so far.
+ * @typedef {object} Validation
+ * @property {unknown} root
+ * @property {string[]} problems
+ */
 
 /**
  * @param {unknown} value
  * @param {unknown} schema
- * @param {unknown} root
  * @param {string} at
- * @param {string[]} problems
+ * @param {Validation} validation
  */
-function check(value, schema, root, at, problems) {
+function check(value, schema, at, validation) {
   if (schema === true) return;
   const where = at || '(root)';
   assertSupportedSchema(schema, where);
   const keyword = keywordsOf(schema, where);
   /** @param {string} message */
-  const problem = (message) => problems.push(`${where}: ${message}`);
+  const problem = (message) => validation.problems.push(`${where}: ${message}`);
 
   const ref = keyword.string('$ref');
   if (ref) {
-    const target = resolveRef(root, ref);
-    check(value, target, root, at, problems);
+    const target = resolveRef(validation.root, ref);
+    check(value, target, at, validation);
   }
   const type = keyword.type();
   if (type && !hasType(value, type)) {
@@ -53,7 +60,7 @@ function check(value, schema, root, at, problems) {
     schema,
     keyword,
     problem,
-    descend: (child, childSchema, token) => check(child, childSchema, root, `${at}/${token}`, problems),
+    descend: (child, childSchema, token) => check(child, childSchema, `${at}/${token}`, validation),
   };
   checkEnum(value, node);
   checkByType(value, node);
