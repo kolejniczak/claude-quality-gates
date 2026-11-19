@@ -61,8 +61,12 @@ const STATUS = /** @type {const} */ ({
   CompileError: 'compileError', RuntimeError: 'runtimeError', Pending: 'pending',
 });
 
-/** @typedef {import('../run.mjs').Outcome} Outcome @typedef {import('../run.mjs').Finding} Finding */
-/** @typedef {{ suppressions: import('./suppressions.mjs').Suppression[], problems: import('./suppressions.mjs').SuppressionProblem[] }} Audit */
+/**
+ * @typedef {import('../run.mjs').Outcome} Outcome
+ * @typedef {import('../run.mjs').Finding} Finding
+ * @typedef {{ suppressions: import('./suppressions.mjs').Suppression[], problems: import('./suppressions.mjs').SuppressionProblem[] }} Audit
+ * @typedef {{ file: string, mutants: Mutant[] }} RequestedFile a requested file and its mutants
+ */
 
 /**
  * The result of a mutation run: the first error in the order below, else SKIP, FAIL or PASS.
@@ -87,8 +91,8 @@ export function evaluateMutation({ tool, report: raw, requested, toRepo, exitCod
   if (selection) return error(selection);
 
   // Every requested file is in the map now, so each lookup finds a list.
-  const selected = requested.map((f) => /** @type {[string, Mutant[]]} */ ([f, files.get(f)]));
-  const counts = countMutants(selected.map(([, mutants]) => mutants));
+  const selected = requested.map((file) => ({ file, mutants: /** @type {Mutant[]} */ (files.get(file)) }));
+  const counts = countMutants(selected.map((f) => f.mutants));
   if (typeof counts === 'string') return error(counts);
   const run = runProblem(tool, counts, exitCode, breakExit);
   if (run) return error(run);
@@ -100,11 +104,14 @@ export function evaluateMutation({ tool, report: raw, requested, toRepo, exitCod
 }
 
 /** @param {string} message @returns {Outcome} */
-const error = (message) => ({ status: 'ERROR', error: message });
+function error(message) {
+  return { status: 'ERROR', error: message };
+}
 
 /**
- * Why the report does not carry the gate's 100/100 thresholds, if it does not.
+ * Why the report does not carry the gate's 100/100 thresholds, or undefined when it does.
  * @param {string} tool @param {MutationReport} report
+ * @returns {string | undefined}
  */
 function thresholdProblem(tool, report) {
   const { high, low } = report.thresholds ?? {};
@@ -122,8 +129,9 @@ const mutantsByRepoPath = (report, toRepo) =>
 
 /**
  * Why the report's files are not the requested ones: a requested file is missing, or a file
- * nobody asked for has tested mutants.
+ * nobody asked for has tested mutants. Undefined when the selection is right.
  * @param {string} tool @param {Map<string, Mutant[]>} files @param {string[]} requested
+ * @returns {string | undefined}
  */
 function selectionProblem(tool, files, requested) {
   const missing = requested.find((f) => !files.has(f));
@@ -135,8 +143,9 @@ function selectionProblem(tool, files, requested) {
 
 /**
  * Why the counts and the exit code say the run went wrong: mutants left pending, or an exit code
- * that disagrees with the survivors.
+ * that disagrees with the survivors. Undefined when the run makes sense.
  * @param {string} tool @param {Counts} counts @param {number | null} exitCode @param {number} breakExit
+ * @returns {string | undefined}
  */
 function runProblem(tool, counts, exitCode, breakExit) {
   if (counts.pending > 0) return `${tool} left ${counts.pending} mutant(s) pending: the run did not finish`;
@@ -148,12 +157,12 @@ function runProblem(tool, counts, exitCode, breakExit) {
 
 /**
  * A finding for each survivor and no-coverage mutant, by file and then by line.
- * @param {[string, Mutant[]][]} selected
+ * @param {RequestedFile[]} selected
  * @returns {Finding[]}
  */
 const findingsOf = (selected) =>
   selected
-    .flatMap(([file, mutants]) => mutants.filter(isSurvivor).map((m) => survivorFinding(file, m)))
+    .flatMap(({ file, mutants }) => mutants.filter(isSurvivor).map((m) => survivorFinding(file, m)))
     .sort(byFileThenLine);
 
 /** @param {Mutant} m */
@@ -184,10 +193,10 @@ const evaluatedOf = (counts) => counts.killed + counts.survived + counts.noCover
 
 /**
  * Why nothing was evaluated: every mutant was invalid, or there were none.
- * @param {string} tool @param {number} n the number of requested files @param {Counts} counts
+ * @param {string} tool @param {number} fileCount the number of requested files @param {Counts} counts
  */
-function skipReasonOf(tool, n, counts) {
-  const files = `${n} file${n === 1 ? '' : 's'} in scope`;
+function skipReasonOf(tool, fileCount, counts) {
+  const files = `${fileCount} file${fileCount === 1 ? '' : 's'} in scope`;
   const invalid = counts.compileError + counts.runtimeError;
   if (invalid > 0) {
     return `${files}, but none of its ${invalid} mutants could be tested (${counts.compileError} compile errors, ${counts.runtimeError} runtime errors)`;

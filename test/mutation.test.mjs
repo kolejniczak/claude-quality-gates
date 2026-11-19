@@ -165,11 +165,16 @@ describe('planMutation', () => {
   });
 });
 
+/**
+ * StrykerJS's outcome for a report, with an identity toRepo, break exit 1 and an empty audit.
+ * @param {unknown} report @param {string[]} requested @param {number} exitCode
+ */
+const evaluate = (report, requested = ['src/a.ts'], exitCode = 0) =>
+  evaluateMutation({ tool: 'StrykerJS', report, requested, toRepo: (k) => k, exitCode, breakExit: 1, audit: { suppressions: [], problems: [] } });
+const thresholds = { high: 100, low: 100 };
+
 describe('evaluateMutation: a malformed report', () => {
-  const evaluate = (/** @type {unknown} */ report) =>
-    evaluateMutation({ tool: 'StrykerJS', report, requested: ['src/a.ts'], toRepo: (k) => k, exitCode: 0, breakExit: 1, audit: { suppressions: [], problems: [] } });
   const position = { line: 1, column: 1 };
-  const thresholds = { high: 100, low: 100 };
 
   test('is ERROR naming the first bad field, with file keys escaped as JSON Pointer tokens', () => {
     const mutant = { id: '1', status: 'Survived', mutatorName: 'Equality', location: { start: position } };
@@ -187,13 +192,9 @@ describe('evaluateMutation: a malformed report', () => {
 
 describe('evaluateMutation: the outcome of a well-formed report', () => {
   const zero = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
-  const thresholds = { high: 100, low: 100 };
   /** @param {string} id @param {string} status @param {number} line */
   const mutant = (id, status, line) =>
     ({ id, status, mutatorName: 'Equality', location: { start: { line, column: 7 }, end: { line, column: 9 } } });
-  /** @param {unknown} report @param {string[]} requested @param {number} exitCode */
-  const evaluate = (report, requested, exitCode) =>
-    evaluateMutation({ tool: 'StrykerJS', report, requested, toRepo: (k) => k, exitCode, breakExit: 1, audit: { suppressions: [], problems: [] } });
 
   test.each([
     {
