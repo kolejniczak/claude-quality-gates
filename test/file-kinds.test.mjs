@@ -2,7 +2,8 @@ import { describe, expect, test } from 'vitest';
 import { fileKind } from '../runner/file-kinds.mjs';
 
 // Paths that match a stack's notSource rules: build output, generated code and installed packages.
-// A dependency or config file there keeps its kind, but the test rule is checked first.
+// Any other file there is not source, even under a test folder. A dependency or config file there
+// keeps its kind, unless it is under a test folder: then it is a test file.
 
 /** @type {[import('../runner/file-kinds.mjs').Stack, string, import('../runner/file-kinds.mjs').FileKind][]} */
 const CASES = [
@@ -32,7 +33,7 @@ const CASES = [
   ['typescript', 'tests/dist/tsconfig.json', 'test'],
 ];
 
-describe('fileKind on generated and installed paths', () => {
+describe('fileKind on paths that match notSource', () => {
   test.each(CASES)('%s: %s is %s', (stack, file, kind) => {
     expect(fileKind(stack, file)).toBe(kind);
   });
