@@ -47,8 +47,16 @@ describe('validate', () => {
     expect(() => validate({ a: 1 }, { properties: { a: null } })).toThrow('Schema at /a must be an object or true');
   });
 
-  // Characterisation: pins each rule's exact text, so splitting the validator cannot change it.
+  // config.mjs joins these problems, in order, into the error a user reads, so the exact text and
+  // order are part of the contract.
   test.each([
+    ['minItems of 1 says "item"', [], { minItems: 1 }, ['(root): needs at least 1 item']],
+    [
+      'an object reports required, then minProperties, then each property',
+      { b: 1, x: 2 },
+      { required: ['a'], minProperties: 3, properties: { b: { type: 'string' } }, additionalProperties: false },
+      ['(root): missing required property "a"', '(root): needs at least 3 properties', '/b: must be string', '(root): unknown property "x"'],
+    ],
     ['the schema true accepts anything', { a: [1] }, true, []],
     ['a string shorter than minLength', '', { type: 'string', minLength: 1 }, ['(root): must not be empty']],
     ['a number below minimum', 1, { type: 'number', minimum: 2 }, ['(root): must be at least 2']],
@@ -76,6 +84,12 @@ describe('validate', () => {
     ['a $ref to nothing', { $ref: '#/$defs/missing', $defs: {} }, 'Unresolvable $ref #/$defs/missing'],
   ])('%s throws', (_, schema, message) => {
     expect(() => validate(1, schema)).toThrow(new Error(message));
+  });
+
+  test('of several malformed object keywords, properties is reported first', () => {
+    expect(() => validate({}, { properties: 5, required: 'a', minProperties: 'x' })).toThrow(
+      new Error('Schema keyword "properties" must be an object (at (root))'),
+    );
   });
 
   test('a keyword of the wrong kind throws', () => {
