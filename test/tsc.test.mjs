@@ -22,7 +22,7 @@ describe('defaultProjects', () => {
    * @param {string | undefined} tsconfig
    * @param {string[]} [dirs]
    */
-  function pkg(tsconfig, dirs = []) {
+  function pkgDir(tsconfig, dirs = []) {
     const dir = mkdtempSync(join(tmpdir(), 'qg-tsc-'));
     if (tsconfig !== undefined) writeFileSync(join(dir, 'tsconfig.json'), tsconfig);
     for (const d of dirs) mkdirSync(join(dir, d));
@@ -34,15 +34,15 @@ describe('defaultProjects', () => {
     ['tsconfig.json is not an object', '[]', 'tsconfig.json is not a JSON object'],
     ['references is not a list', '{ "files": [], "references": {} }', 'tsconfig.json references is not a list'],
   ])('throws when %s', (_name, tsconfig, message) => {
-    expect(() => defaultProjects(pkg(tsconfig))).toThrow(new Error(message));
+    expect(() => defaultProjects(pkgDir(tsconfig))).toThrow(new Error(message));
   });
 
   test('a tsconfig.json with files of its own is the only project', () => {
-    expect(defaultProjects(pkg('{ "include": ["src"], "references": [{ "path": "./app" }] }'))).toEqual(['tsconfig.json']);
+    expect(defaultProjects(pkgDir('{ "include": ["src"], "references": [{ "path": "./app" }] }'))).toEqual(['tsconfig.json']);
   });
 
   test('a reference to a directory gets /tsconfig.json appended; a reference to a file is kept', () => {
-    const dir = pkg('{ "files": [], "references": [{ "path": "./app" }, { "path": "lib/" }, { "path": "./tsconfig.node.json" }] }', ['app', 'lib']);
+    const dir = pkgDir('{ "files": [], "references": [{ "path": "./app" }, { "path": "lib/" }, { "path": "./tsconfig.node.json" }] }', ['app', 'lib']);
     expect(defaultProjects(dir)).toEqual(['app/tsconfig.json', 'lib/tsconfig.json', 'tsconfig.node.json']);
   });
 });

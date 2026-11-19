@@ -166,7 +166,7 @@ function stringToken(text, start) {
 }
 
 /**
- * A line comment, dropped up to and including its newline; the newline is kept.
+ * A line comment, dropped up to its newline, which is kept.
  * @param {string} text
  * @param {number} start
  * @returns {Token}
