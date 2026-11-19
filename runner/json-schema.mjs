@@ -57,14 +57,7 @@ function check(value, schema, root, at, problems) {
   };
   checkEnum(value, node);
   if (typeof value === 'string') checkString(value, node);
-  if (typeof value === 'number') {
-    const minimum = keyword.number('minimum');
-    const exclusiveMinimum = keyword.number('exclusiveMinimum');
-    if (minimum !== undefined && value < minimum) problem(`must be at least ${minimum}`);
-    if (exclusiveMinimum !== undefined && value <= exclusiveMinimum) {
-      problem(`must be greater than ${exclusiveMinimum}`);
-    }
-  }
+  if (typeof value === 'number') checkNumber(value, node);
   if (Array.isArray(value)) {
     const minItems = keyword.number('minItems');
     if (minItems !== undefined && value.length < minItems) {
@@ -116,6 +109,14 @@ function checkString(value, { keyword, problem }) {
     const description = keyword.string('description');
     problem(description ? `"${value}" is not allowed: ${description}` : `"${value}" is not allowed (pattern ${pattern})`);
   }
+}
+
+/** @param {number} value @param {SchemaNode} node */
+function checkNumber(value, { keyword, problem }) {
+  const minimum = keyword.number('minimum');
+  const exclusiveMinimum = keyword.number('exclusiveMinimum');
+  if (minimum !== undefined && value < minimum) problem(`must be at least ${minimum}`);
+  if (exclusiveMinimum !== undefined && value <= exclusiveMinimum) problem(`must be greater than ${exclusiveMinimum}`);
 }
 
 /**
