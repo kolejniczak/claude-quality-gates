@@ -67,6 +67,7 @@ describe('validate', () => {
     ['an unknown property is allowed by additionalProperties true', { x: 1 }, { additionalProperties: true }, []],
     ['a type array accepts any of its types', null, { type: ['string', 'null'] }, []],
     ['a type array names every type', 1, { type: ['string', 'null'] }, ['(root): must be string or null']],
+    ['a type array stops at the first type that matches', 'x', { type: ['string', 'bogus'] }, []],
     ['integer accepts a whole number', 2, { type: 'integer' }, []],
     ['integer refuses a fraction', 1.5, { type: 'integer' }, ['(root): must be integer']],
     ['null refuses zero', 0, { type: 'null' }, ['(root): must be null']],
@@ -79,6 +80,8 @@ describe('validate', () => {
   test.each([
     ['an unsupported keyword', { oneOf: [] }, 'Schema keyword "oneOf" is not supported (at (root))'],
     ['an unsupported type', { type: 'date' }, 'Schema type "date" is not supported'],
+    ['a type named like an Object method', { type: 'constructor' }, 'Schema type "constructor" is not supported'],
+    ['a type named like an inherited function', { type: 'toString' }, 'Schema type "toString" is not supported'],
     ['a non-local $ref', { $ref: 'other.json#/a' }, 'Only local $ref is supported, not other.json#/a'],
     ['a $ref through a non-object', { $ref: '#/$defs/a/b', $defs: { a: 5 } }, 'Unresolvable $ref #/$defs/a/b'],
     ['a $ref to nothing', { $ref: '#/$defs/missing', $defs: {} }, 'Unresolvable $ref #/$defs/missing'],
