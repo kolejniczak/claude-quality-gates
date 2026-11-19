@@ -33,10 +33,7 @@ export function validate(value, schema) {
 function check(value, schema, root, at, problems) {
   if (schema === true) return;
   const where = at || '(root)';
-  if (!isObject(schema)) throw new Error(`Schema at ${where} must be an object or true`);
-  for (const key of Object.keys(schema)) {
-    if (!SUPPORTED.has(key)) throw new Error(`Schema keyword "${key}" is not supported (at ${where})`);
-  }
+  assertSupportedSchema(schema, where);
   const keyword = keywordsOf(schema, where);
   /** @param {string} message */
   const problem = (message) => problems.push(`${where}: ${message}`);
@@ -96,6 +93,18 @@ function check(value, schema, root, at, problems) {
       else if (isObject(schema.additionalProperties)) check(child, schema.additionalProperties, root, pointer, problems);
     }
   }
+}
+
+/**
+ * A schema (other than true) must be an object that uses only the keywords this validator checks.
+ * @param {unknown} schema
+ * @param {string} where
+ * @returns {asserts schema is Record<string, unknown>}
+ */
+function assertSupportedSchema(schema, where) {
+  if (!isObject(schema)) throw new Error(`Schema at ${where} must be an object or true`);
+  const unsupported = Object.keys(schema).find((key) => !SUPPORTED.has(key));
+  if (unsupported !== undefined) throw new Error(`Schema keyword "${unsupported}" is not supported (at ${where})`);
 }
 
 /**
