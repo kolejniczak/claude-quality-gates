@@ -46,23 +46,24 @@ export function auditSuppressions({ file, text, stack, changed }) {
     const names = (colon < 0 ? body : body.slice(0, colon)).split(/[\s,]+/).filter(Boolean);
     const reason = colon < 0 ? '' : body.slice(colon + 1).trim();
     const message = suppressionProblem({ names, reason, known, stack });
-    if (message) problems.push({ file, line, message });
-    else {
-      suppressions.push({
-        file,
-        line,
-        mutators: names.map((n) => /** @type {string} */ (known.get(n.toLowerCase()))),
-        reason,
-        isNew: changed === 'all' || changed.includes(line),
-      });
+    if (message) {
+      problems.push({ file, line, message });
+      continue;
     }
+    suppressions.push({
+      file,
+      line,
+      mutators: names.map((n) => /** @type {string} */ (known.get(n.toLowerCase()))),
+      reason,
+      isNew: changed === 'all' || changed.includes(line),
+    });
   }
   return { suppressions, problems };
 }
 
 /**
  * The first problem with one suppression comment, or undefined when it is sound.
- * @param {{ names: string[], reason: string, known: Map<string, string>, stack: import('../file-kinds.mjs').Stack }} parsed
+ * @param {{ names: string[], reason: string, known: Map<string, string>, stack: import('../file-kinds.mjs').Stack }} suppression
  * @returns {string | undefined}
  */
 function suppressionProblem({ names, reason, known, stack }) {
