@@ -295,3 +295,44 @@ describe('manual scope', () => {
     );
   });
 });
+
+// Characterisation (ticket 07): how the patch walk treats a `+++` line whose name is not in the
+// name list. git ends a name with a space with a tab, so it does not match and the file stays
+// wholly changed; a non-ASCII name matches, since git runs with core.quotePath=false. An added
+// line starting `++ ` reads as a `+++` header: naming another file it is ignored; naming its own
+// file it drops the lines collected so far.
+describe('changed lines when a +++ line does not name a listed file', () => {
+  test.each([
+    { name: 'a non-ASCII name, which git does not quote', file: 'app/é.cs', edit: replaceLine(lines(10), 3, 'x'), expected: [3] },
+    { name: 'a name with a space, which git ends with a tab', file: 'app/s p.cs', edit: replaceLine(lines(10), 3, 'x'), expected: 'all' },
+    { name: 'an added line reading as a header for another file', file: 'app/n.cs', edit: replaceLine(replaceLine(lines(10), 2, 'x'), 9, '++ other.cs'), expected: [2, 9] },
+    { name: 'an added line reading as a header for its own file', file: 'app/n.cs', edit: replaceLine(replaceLine(lines(10), 2, 'x'), 9, '++ app/n.cs'), expected: [] },
+  ])('$name', ({ file, edit, expected }) => {
+    const repo = baseRepo();
+    repo.write(file, lines(10)).commitAll('add');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write(file, edit).commitAll('edit');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.changes).toEqual({ [file]: expected });
+  });
+});
+
+describe('manual scope with no base: the whole history against the empty tree', () => {
+  test('lists every line of every file and the uncommitted edit', () => {
+    const repo = baseRepo();
+    repo.git('branch', '-m', 'main', 'trunk');
+    const head = repo.git('rev-parse', 'HEAD');
+    repo.write('docs/readme.md', 'edited\n');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED });
+    expect(scope).toEqual({
+      mode: 'manual',
+      via: 'root',
+      description: `manual: whole history (no upstream and no base branch found), root..${head.slice(0, 12)}, 1 commit, 2 files; plus 1 uncommitted file (working tree checked)`,
+      stateId: `commit:${head}+dirty:9807cf1511ce`,
+      commits: { base: null, head, count: 1 },
+      changes: { 'app/a.cs': [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'docs/readme.md': [1] },
+      deleted: [],
+      dirty: ['docs/readme.md'],
+    });
+  });
+});
