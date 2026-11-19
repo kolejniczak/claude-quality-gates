@@ -4,12 +4,13 @@ import { anyOf, matching } from './support/match.mjs';
 
 /**
  * A fake semgrep that writes `report` (with `{file}` and `{line}` filled in) to --output.
- * @param {{ results?: unknown[], errors?: unknown[], scanned?: unknown, exit?: number, version?: string }} o
+ * `paths: false` leaves the report's `paths` out.
+ * @param {{ results?: unknown[], errors?: unknown[], scanned?: unknown, paths?: false, exit?: number, version?: string }} o
  */
 const semgrep = (o = {}) => `if (args[0] === '--version') { console.log('${o.version ?? '1.185.0'}'); process.exit(0); }
 const files = args.filter((a, i) => i > 0 && !a.startsWith('--') && !args[i - 1].startsWith('--'));
 const report = { version: '1.185.0', results: ${JSON.stringify(o.results ?? [])}, errors: ${JSON.stringify(o.errors ?? [])},
-  paths: { scanned: ${JSON.stringify(o.scanned ?? null)} ?? files } };
+  paths: ${o.paths === false ? 'undefined' : `{ scanned: ${JSON.stringify(o.scanned ?? null)} ?? files }`} };
 fs.writeFileSync(arg('--output'), JSON.stringify(report));
 process.exit(${o.exit ?? 0});`;
 
@@ -34,6 +35,17 @@ function semgrepRepo(tools) {
 }
 
 const only = ['--mode', 'manual', '--only', 'semgrep'];
+
+/**
+ * The semgrep result of a manual run over `semgrepRepo`, with a fake built from `o`.
+ * @param {Parameters<typeof semgrep>[0]} o
+ * @param {(repo: ReturnType<typeof gateRepo>) => void} [setup] runs after the commits, before the gate
+ */
+async function semgrepResult(o, setup) {
+  const repo = semgrepRepo({ semgrep: semgrep(o) });
+  setup?.(repo);
+  return (await repo.gate(only)).result('semgrep');
+}
 
 describe('semgrep', () => {
   test('a finding on a changed line FAILs; one on an unchanged line is only counted', async () => {
@@ -100,5 +112,48 @@ describe('semgrep', () => {
     repo.write('web/src/app.test.ts', 'x\n');
     repo.commitAll('test only');
     expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'SKIP', skipReason: 'no changed TypeScript source file in scope' });
+  });
+
+  test('an error names its path, else its rule, else "?", and may have no message', async () => {
+    const errors = [
+      { level: 'error', type: 'Rule parse error', rule_id: 'my.rule', message: 'bad pattern' },
+      { level: 'warn', type: ['PartialParsing', []] },
+    ];
+    expect(await semgrepResult({ errors })).toMatchObject({
+      status: 'ERROR',
+      error: 'semgrep reported 2 error(s): Rule parse error in my.rule: bad pattern; PartialParsing in ?:',
+    });
+  });
+
+  test('a report with no scanned paths is ERROR: no requested file was scanned', async () => {
+    expect(await semgrepResult({ paths: false })).toMatchObject({ status: 'ERROR', error: 'semgrep did not scan web/src/app.ts (ignored or too large?)' });
+  });
+
+  test('a finding anywhere in a wholly changed (untracked) file FAILs', async () => {
+    const results = [{ ...finding(40), path: 'web/src/new.ts' }];
+    const result = await semgrepResult({ results }, (repo) => repo.write('web/src/new.ts', 'x\n'));
+    expect(result).toMatchObject({
+      status: 'FAIL',
+      findings: [{ file: 'web/src/new.ts', line: 40 }],
+      details: { onUnchangedLines: 0 },
+    });
+  });
+
+  test('a result with no end line covers only its start line', async () => {
+    // JSON drops `end: undefined`, so the fake's report has no `end`.
+    const results = [{ ...finding(2), end: undefined }, { ...finding(3), end: undefined }];
+    expect(await semgrepResult({ results })).toMatchObject({
+      status: 'FAIL',
+      findings: [{ line: 3 }],
+      details: { onUnchangedLines: 1 },
+    });
+  });
+
+  test('a result with no severity or message still FAILs, shown as "?" with an empty message', async () => {
+    const results = [{ check_id: 'my.rule', path: 'web/src/app.ts', start: { line: 3 } }];
+    expect(await semgrepResult({ results })).toMatchObject({
+      status: 'FAIL',
+      findings: [{ file: 'web/src/app.ts', line: 3, rule: 'my.rule', message: '? my.rule: ' }],
+    });
   });
 });
