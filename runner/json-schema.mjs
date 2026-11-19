@@ -118,7 +118,7 @@ function checkNumber(value, { keyword, problem }) {
 /** @param {unknown[]} value @param {SchemaNode} node */
 function checkArray(value, { schema, keyword, problem, descend }) {
   const minItems = keyword.number('minItems');
-  if (minItems !== undefined && value.length < minItems) problem(`needs at least ${minItems} item${minItems === 1 ? '' : 's'}`);
+  if (minItems !== undefined && value.length < minItems) problem(`needs at least ${minItems} ${plural(minItems, 'item', 'items')}`);
   if (schema.items) value.forEach((item, i) => descend(item, schema.items, i));
 }
 
@@ -136,7 +136,7 @@ function checkObject(value, node) {
   }
   const minProperties = keyword.number('minProperties');
   if (minProperties !== undefined && Object.keys(value).length < minProperties) {
-    problem(`needs at least ${minProperties} propert${minProperties === 1 ? 'y' : 'ies'}`);
+    problem(`needs at least ${minProperties} ${plural(minProperties, 'property', 'properties')}`);
   }
   for (const [name, child] of Object.entries(value)) checkProperty(name, child, props, node);
 }
@@ -190,27 +190,36 @@ function keywordsOf(schema, where) {
     if (v === undefined) return undefined;
     return is(v) ? v : malformed(key, kind);
   };
-  /** @param {unknown} v @returns {v is string} */
-  const isString = (v) => typeof v === 'string';
-  /** @param {unknown} v @returns {v is string[]} */
-  const isStrings = (v) => Array.isArray(v) && v.every(isString);
   return {
     /** @param {string} key */
     string: (key) => read(key, 'a string', isString),
     /** @param {string} key */
-    number: (key) => read(key, 'a number', /** @returns {v is number} */ (v) => typeof v === 'number'),
+    number: (key) => read(key, 'a number', isNumber),
     /** @param {string} key */
-    array: (key) => read(key, 'an array', /** @returns {v is unknown[]} */ (v) => Array.isArray(v)),
+    array: (key) => read(key, 'an array', isArray),
     /** @param {string} key */
     strings: (key) => read(key, 'an array of strings', isStrings),
     /** @param {string} key */
     object: (key) => read(key, 'an object', isObject),
-    type: () => read('type', 'a string or an array of strings', /** @returns {v is string | string[]} */ (v) => isString(v) || isStrings(v)),
+    type: () => read('type', 'a string or an array of strings', isStringOrStrings),
   };
 }
 
+/** @param {number} n @param {string} one @param {string} many */
+const plural = (n, one, many) => (n === 1 ? one : many);
+
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** @param {unknown} v @returns {v is unknown[]} */
+const isArray = (v) => Array.isArray(v);
+/** @param {unknown} v @returns {v is string} */
+const isString = (v) => typeof v === 'string';
+/** Any number, NaN and the infinities included; the "number" type is stricter. @param {unknown} v @returns {v is number} */
+const isNumber = (v) => typeof v === 'number';
+/** @param {unknown} v @returns {v is string[]} */
+const isStrings = (v) => Array.isArray(v) && v.every(isString);
+/** @param {unknown} v @returns {v is string | string[]} */
+const isStringOrStrings = (v) => isString(v) || isStrings(v);
 
 /**
  * What each supported type name accepts. A Map, so a name inherited from Object.prototype (such as
@@ -219,8 +228,8 @@ const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
  */
 const TYPES = new Map(/** @type {[string, (v: unknown) => boolean][]} */ ([
   ['object', isObject],
-  ['array', Array.isArray],
-  ['string', (v) => typeof v === 'string'],
+  ['array', isArray],
+  ['string', isString],
   ['boolean', (v) => typeof v === 'boolean'],
   ['number', Number.isFinite],
   ['integer', Number.isInteger],
