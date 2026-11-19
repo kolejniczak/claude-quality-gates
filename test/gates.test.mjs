@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { findOnPath } from '../runner/exec.mjs';
@@ -29,6 +30,16 @@ setTimeout(() => {}, 60000);`,
   crash: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
 console.error('fatal: bad revision'); process.exit(1);`,
 };
+
+/**
+ * A fake gitleaks that writes `report` verbatim as its report, prints `stdout` and exits `code`.
+ * @param {string} report @param {number} code @param {string} [stdout]
+ */
+const gitleaksWrites = (report, code, stdout = '') => `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
+fs.writeFileSync(arg('--report-path'), ${JSON.stringify(report)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
+
+/** A leak as gitleaks reports it, with the fields a test changes. @param {Record<string, unknown>} fields */
+const leakReport = (fields) => JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', File: 'app/src/Demo.Core/Keys.cs', StartLine: 3, Commit: '', ...fields }]);
 
 /** @param {object} report @param {number} [code] */
 const osvTool = (report, code = 0) => `if (args[0] === '--version') { console.log('osv-scanner version: 2.7.1'); process.exit(0); }
@@ -281,6 +292,50 @@ describe('gitleaks', () => {
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
     expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/logged an error.*stderr is not empty/) });
+  });
+
+  test.each([
+    ['an exit code other than 0 or 2, with only stdout', '[]', 3, 'unknown flag --bogus', 'commits scan: gitleaks exited 3: unknown flag --bogus'],
+    ['exit 0 with leaks in the report', leakReport({}), 0, '', 'commits scan: gitleaks exited 0 but its report lists 1 leak(s)'],
+    ['exit 2 with no leaks in the report', '[]', 2, '', 'commits scan: gitleaks reported leaks but its report lists none'],
+    ['a report that is not an array', '{}', 0, '', 'commits scan: gitleaks report cannot be read: report is not a JSON array'],
+  ])('is ERROR on %s', async (_, report, code, stdout, error) => {
+    const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(report, code, stdout) } });
+    changeCalcLine(repo, 5);
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error, findings: [] });
+  });
+
+  const commit = '0123456789abcdef0123456789abcdef01234567';
+  test.each([
+    ['a leak at line 0 has no line', { StartLine: 0 }, { message: 'aws-access-token: AWS key (uncommitted)' }],
+    ['a leak in a commit names the commit', { Commit: commit }, { line: 3, commit, message: 'aws-access-token: AWS key (commit 0123456789ab)' }],
+    ['a leak with no description is a secret', { Description: undefined }, { line: 3, message: 'aws-access-token: secret (uncommitted)' }],
+  ])('%s', async (_, fields, finding) => {
+    const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(leakReport(fields), 2) } });
+    changeCalcLine(repo, 5);
+    const { result } = await repo.gate(only('gitleaks'));
+    expect(result('gitleaks')).toMatchObject({ status: 'FAIL' });
+    expect(result('gitleaks').findings).toEqual([{ file: 'app/src/Demo.Core/Keys.cs', rule: 'aws-access-token', ...finding }]);
+  });
+
+  test('passes the repo .gitleaks.toml with --config', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    changeCalcLine(repo, 5);
+    repo.write('.gitleaks.toml', '');
+    repo.commitAll('add the gitleaks config');
+    await repo.gate(only('gitleaks'));
+    const call = repo.lastCall('gitleaks');
+    expect(call[call.indexOf('--config') + 1]).toBe(join(repo.root, '.gitleaks.toml'));
+  });
+
+  test('scans the whole history up to HEAD when the range has no base commit', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    changeCalcLine(repo, 5);
+    repo.git('branch', '-D', 'main');
+    await repo.gate(only('gitleaks'));
+    const call = repo.lastCall('gitleaks');
+    expect(call[call.indexOf('--log-opts') + 1]).toBe(repo.git('rev-parse', 'HEAD'));
   });
 
   test.skipIf(!findOnPath('gitleaks'))('the real gitleaks finds uncommitted secrets in a manual run', async () => {

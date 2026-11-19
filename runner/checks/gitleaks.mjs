@@ -57,13 +57,7 @@ export const gitleaks = {
       for (const l of found) leaks.set(l.Fingerprint ?? `${l.Commit}:${l.File}:${l.RuleID}:${l.StartLine}`, l);
     }
     writeFileSync(reportFile, `${JSON.stringify([...leaks.values()], null, 2)}\n`);
-    const findings = [...leaks.values()].map((l) => ({
-      file: l.File,
-      line: l.StartLine || undefined,
-      rule: l.RuleID,
-      commit: l.Commit || undefined,
-      message: `${l.RuleID}: ${l.Description ?? 'secret'}${l.Commit ? ` (commit ${l.Commit.slice(0, 12)})` : ' (uncommitted)'}`,
-    }));
+    const findings = [...leaks.values()].map(toFinding);
     return { ...base, status: findings.length ? 'FAIL' : 'PASS', findings, details: { scans: scans.map((s) => s.name) } };
   },
 };
@@ -106,6 +100,19 @@ const isLeak = (l) =>
   optionalString(l.Commit) &&
   optionalString(l.Description) &&
   optionalString(l.Fingerprint);
+
+/**
+ * A leak as a finding: line 0 means no line, and an empty commit means uncommitted work.
+ * @param {Leak} l
+ * @returns {import('../run.mjs').Finding}
+ */
+const toFinding = (l) => ({
+  file: l.File,
+  line: l.StartLine || undefined,
+  rule: l.RuleID,
+  commit: l.Commit || undefined,
+  message: `${l.RuleID}: ${l.Description ?? 'secret'}${l.Commit ? ` (commit ${l.Commit.slice(0, 12)})` : ' (uncommitted)'}`,
+});
 
 /**
  * The gitleaks report, checked: an array whose every leak has RuleID, File and StartLine.
