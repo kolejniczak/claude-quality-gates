@@ -180,23 +180,36 @@ export const shape = (fields) => ({
 });
 
 /**
+ * A container of `kind` whose every entry `decoder` accepts. `entriesOf` lists its entries
+ * with the path segment of each: the index (a number) of an array item, the key of a property.
+ * @template C
+ * @param {'array' | 'object'} kind
+ * @param {(value: unknown) => value is C} is
+ * @param {(value: C) => Iterable<[string | number, unknown]>} entriesOf
+ * @param {Decoder<unknown>} decoder
+ * @returns {Decoder<C>}
+ */
+const containerOf = (kind, is, entriesOf, decoder) => ({
+  description: kind,
+  kind,
+  run: (value, path) => {
+    if (!is(value)) return fail(path, `must be ${kind}`, value);
+    for (const [segment, item] of entriesOf(value)) {
+      const result = decoder.run(item, [...path, segment]);
+      if (!result.ok) return result;
+    }
+    return { ok: true, value };
+  },
+});
+
+/**
  * An array whose every item `decoder` accepts.
  * @template T
  * @param {Decoder<T>} decoder
  * @returns {Decoder<T[]>}
  */
-export const listOf = (decoder) => ({
-  description: 'array',
-  kind: 'array',
-  run: (value, path) => {
-    if (!isArray(value)) return fail(path, 'must be array', value);
-    for (const [i, item] of value.entries()) {
-      const result = decoder.run(item, [...path, i]);
-      if (!result.ok) return result;
-    }
-    return { ok: true, value: /** @type {T[]} */ (value) };
-  },
-});
+export const listOf = (decoder) =>
+  /** @type {Decoder<T[]>} */ (containerOf('array', isArray, (value) => value.entries(), decoder));
 
 /**
  * An object used as a map: every property's value is what `decoder` accepts.
@@ -204,18 +217,8 @@ export const listOf = (decoder) => ({
  * @param {Decoder<T>} decoder
  * @returns {Decoder<Record<string, T>>}
  */
-export const recordOf = (decoder) => ({
-  description: 'object',
-  kind: 'object',
-  run: (value, path) => {
-    if (!isObject(value)) return fail(path, 'must be object', value);
-    for (const [key, item] of Object.entries(value)) {
-      const result = decoder.run(item, [...path, key]);
-      if (!result.ok) return result;
-    }
-    return { ok: true, value: /** @type {Record<string, T>} */ (value) };
-  },
-});
+export const recordOf = (decoder) =>
+  /** @type {Decoder<Record<string, T>>} */ (containerOf('object', isObject, Object.entries, decoder));
 
 /**
  * An array whose first item `decoder` accepts; the rest may be anything.
