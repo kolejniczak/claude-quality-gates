@@ -108,6 +108,7 @@ export const semgrep = {
  * Whether a result touches a changed line: a whole-file change touches every result, and a result with no end covers its start line only.
  * @param {Record<string, import('../scope.mjs').FileChange>} changes
  * @param {SemgrepResult} r
+ * @returns {boolean}
  */
 const touchesChange = (changes, r) => {
   const change = changes[r.path.replaceAll('\\', '/')];
