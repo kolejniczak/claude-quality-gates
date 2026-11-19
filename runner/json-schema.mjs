@@ -56,21 +56,20 @@ function check(value, schema, root, at, problems) {
     descend: (child, childSchema, token) => check(child, childSchema, root, `${at}/${token}`, problems),
   };
   checkEnum(value, node);
-  checkerFor(value)?.(node);
+  checkByType(value, node);
 }
 
 /**
- * The rules for the value's own type; none for a boolean or null. The types do not overlap, so
- * at most one checker runs.
+ * Checks the rules for the value's own type; a boolean or null has none. The types do not
+ * overlap, so at most one checker runs.
  * @param {unknown} value
- * @returns {((node: SchemaNode) => void) | undefined}
+ * @param {SchemaNode} node
  */
-function checkerFor(value) {
-  if (typeof value === 'string') return (node) => checkString(value, node);
-  if (typeof value === 'number') return (node) => checkNumber(value, node);
-  if (Array.isArray(value)) return (node) => checkArray(value, node);
-  if (isObject(value)) return (node) => checkObject(value, node);
-  return undefined;
+function checkByType(value, node) {
+  if (typeof value === 'string') checkString(value, node);
+  else if (typeof value === 'number') checkNumber(value, node);
+  else if (Array.isArray(value)) checkArray(value, node);
+  else if (isObject(value)) checkObject(value, node);
 }
 
 /**
