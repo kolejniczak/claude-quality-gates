@@ -43,35 +43,57 @@ const kindOf = (value) => {
 const SNIPPET = 200;
 
 /**
+ * `out` with `value` written after it as JSON (a value JSON cannot write, such as undefined or
+ * a function, as `String(value)`). It stops once `out` is past SNIPPET characters; see
+ * `writeEntries`.
+ * @param {unknown} value
+ * @param {string} out
+ * @returns {string}
+ */
+const writeJson = (value, out) => {
+  if (isArray(value)) return writeEntries(value.map((x) => [null, x]), '[', ']', out);
+  if (isObject(value)) return writeEntries(Object.entries(value), '{', '}', out);
+  return out + (JSON.stringify(value) ?? String(value));
+};
+
+/**
+ * `out` with a container written after it: `open`, the entries (a key of null for an array
+ * item), `close`. Before each entry it checks the length, and once `out` is past SNIPPET it
+ * returns at once, without the rest or `close`; the containers around it do the same at their
+ * next entry.
+ * @param {[string | null, unknown][]} entries
+ * @param {string} open
+ * @param {string} close
+ * @param {string} out
+ * @returns {string}
+ */
+const writeEntries = (entries, open, close, out) => {
+  let text = out + open;
+  for (const [i, [key, item]] of entries.entries()) {
+    if (text.length > SNIPPET) return text;
+    if (i > 0) text += ',';
+    if (key !== null) text += `${JSON.stringify(key)}:`;
+    text = writeJson(item, text);
+  }
+  return text + close;
+};
+
+/**
+ * The first SNIPPET characters of `text`, never ending on the first half of a surrogate pair.
+ * @param {string} text
+ */
+const cutSnippet = (text) => {
+  const cut = text.slice(0, SNIPPET);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+};
+
+/**
  * The value as JSON, cut to SNIPPET characters. It stops writing once it has enough, so a
  * missing field at the top of a large report does not serialise the whole report.
  * @param {unknown} value
  */
-const snippetOf = (value) => {
-  let out = '';
-  /** @param {unknown} v */
-  const write = (v) => {
-    if (!isArray(v) && !isObject(v)) {
-      out += JSON.stringify(v) ?? String(v);
-      return;
-    }
-    /** @type {[string | null, unknown][]} */
-    const entries = isArray(v) ? v.map((x) => [null, x]) : Object.entries(v);
-    out += isArray(v) ? '[' : '{';
-    for (const [i, [key, x]] of entries.entries()) {
-      if (out.length > SNIPPET) return;
-      if (i > 0) out += ',';
-      if (key !== null) out += `${JSON.stringify(key)}:`;
-      write(x);
-    }
-    out += isArray(v) ? ']' : '}';
-  };
-  write(value);
-  const cut = out.slice(0, SNIPPET);
-  // Never end on the first half of a surrogate pair.
-  const last = cut.charCodeAt(cut.length - 1);
-  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
-};
+const snippetOf = (value) => cutSnippet(writeJson(value, ''));
 
 /**
  * @param {Path} path
