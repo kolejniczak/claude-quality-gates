@@ -24,8 +24,8 @@ export function validate(value, schema) {
 }
 
 /**
- * What stays the same through the whole walk: the root schema, which local $refs resolve
- * against, and the problems found so far.
+ * Shared by every level of the walk: the root schema, which local $refs resolve against, and
+ * the one list that collects the problems found.
  * @typedef {object} Validation
  * @property {unknown} root
  * @property {string[]} problems
@@ -73,9 +73,9 @@ function check(value, schema, at, validation) {
  * @param {SchemaNode} node
  */
 function checkByType(value, node) {
-  if (typeof value === 'string') checkString(value, node);
-  else if (typeof value === 'number') checkNumber(value, node);
-  else if (Array.isArray(value)) checkArray(value, node);
+  if (isString(value)) checkString(value, node);
+  else if (isNumber(value)) checkNumber(value, node);
+  else if (isArray(value)) checkArray(value, node);
   else if (isObject(value)) checkObject(value, node);
 }
 
@@ -214,10 +214,14 @@ const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isArray = (v) => Array.isArray(v);
 /** @param {unknown} v @returns {v is string} */
 const isString = (v) => typeof v === 'string';
-/** Any number, NaN and the infinities included; the "number" type is stricter. @param {unknown} v @returns {v is number} */
+/**
+ * Any number, NaN and the infinities included; the "number" type is stricter.
+ * @param {unknown} v
+ * @returns {v is number}
+ */
 const isNumber = (v) => typeof v === 'number';
 /** @param {unknown} v @returns {v is string[]} */
-const isStrings = (v) => Array.isArray(v) && v.every(isString);
+const isStrings = (v) => isArray(v) && v.every(isString);
 /** @param {unknown} v @returns {v is string | string[]} */
 const isStringOrStrings = (v) => isString(v) || isStrings(v);
 
