@@ -155,4 +155,102 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
     expect(score({ source: 'export function (' })).toMatchObject({ status: 'ERROR', error: matching(/cannot be parsed/) });
   });
 });
+
+// Characterisation: an ERROR result carries the synthetic constructors, functions and findings
+// listed before the error, as it always has.
+describe('an ERROR result keeps what was listed before the error', () => {
+  const synthetic = transform === 'esbuild' ? [{ line: 10, reason: 'class field initializers (no constructor in the source)' }] : [];
+
+  test('an Istanbul function that maps to nothing keeps the synthetic constructors listed before it', () => {
+    const cov = coverage();
+    cov.fnMap['99'] = { name: 'gone', decl: { start: { line: 40, column: 0 }, end: { line: 40, column: 4 } }, loc: { start: { line: 40, column: 0 }, end: { line: 41, column: 1 } } };
+    cov.f['99'] = 1;
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', functions: [], findings: [], synthetic });
+  });
+
+  test('a straddling statement keeps every synthetic constructor', () => {
+    const cov = coverage();
+    cov.statementMap['99'] = { start: { line: 5, column: 2 }, end: { line: 14, column: 10 } };
+    cov.s['99'] = 1;
+    expect(score({ coverage: cov })).toMatchObject({ status: 'ERROR', functions: [], findings: [], synthetic });
+  });
+
+  test('a unit with no Istanbul function keeps the functions and findings scored before it', () => {
+    const cov = coverage();
+    delete cov.fnMap[/** @type {string} */ (fnAt(cov, 32))];
+    const result = score({ coverage: cov, limit: 3 });
+    expect(result).toMatchObject({ status: 'ERROR', error: matching(/unused \(line 32\): no Istanbul function maps to it/), synthetic });
+    expect(result.functions.map((f) => f.name)).toEqual(EXPECTED.slice(0, 7).map((e) => e.name));
+    expect(result.findings.map((f) => f.function)).toEqual(['Badge', 'Cart.total', 'Cart.discount', 'outer']);
+  });
+});
+});
+
+/**
+ * Hand-written Istanbul coverage for a snippet: one called function declared at each
+ * [line, column] given, and no statements.
+ * @param {[number, number][]} decls
+ */
+const snippetCoverage = (decls) => ({
+  statementMap: {},
+  s: {},
+  fnMap: Object.fromEntries(decls.map(([line, column], i) => {
+    const at = { start: { line, column }, end: { line, column } };
+    return [`${i}`, { name: `f${i}`, decl: at, loc: at }];
+  })),
+  f: Object.fromEntries(decls.map((_, i) => [`${i}`, 1])),
+});
+/** @param {string} source @param {unknown} coverage */
+const scoreSnippet = (source, coverage) => scoreTsCrap({ file: 'web/src/snippet.ts', source, coverage, parse, changes: 'all', limit: 10 });
+/** Each scored function's name and complexity, after checking the snippet scored without error. @param {string} source @param {[number, number][]} decls */
+const namesAndComplexity = (source, decls) => {
+  const result = scoreSnippet(source, snippetCoverage(decls));
+  expect(result.error).toBeUndefined();
+  return result.functions.map((f) => ({ name: f.name, complexity: f.complexity }));
+};
+
+// Characterisation: cases the fixture does not reach, pinned before the module is restructured.
+describe('complexity counts decisions the fixture does not use', () => {
+  test('each switch case with a test counts; default does not', () => {
+    const src = ['function pick(x) {', '  switch (x) {', "    case 1: return 'a';", "    case 2: return 'b';", "    default: return 'c';", '  }', '}'].join('\n');
+    expect(namesAndComplexity(src, [[1, 0]])).toEqual([{ name: 'pick', complexity: 3 }]);
+  });
+
+  test('each logical assignment counts; a plain assignment does not', () => {
+    const src = ['function fill(o) {', '  o.a &&= 1;', '  o.b ||= 2;', '  o.c ??= 3;', '  o.d = 4;', '}'].join('\n');
+    expect(namesAndComplexity(src, [[1, 0]])).toEqual([{ name: 'fill', complexity: 4 }]);
+  });
+});
+
+describe('names the fixture does not use', () => {
+  test('a function assigned to a property is named after the assignment target', () => {
+    expect(namesAndComplexity('obj.x = function () {};', [[1, 8]])).toEqual([{ name: 'obj.x', complexity: 1 }]);
+  });
+
+  test("a named function keeps its own name over the assignment's or variable's", () => {
+    const src = ['obj.y = function own() {};', 'const v = function inner() {};'].join('\n');
+    expect(namesAndComplexity(src, [[1, 8], [2, 6]]).map((f) => f.name)).toEqual(['own', 'inner']);
+  });
+
+  test('a #private method is named with its #', () => {
+    expect(namesAndComplexity(['class C {', '  #m() {}', '}'].join('\n'), [[2, 2]])).toEqual([{ name: 'C.#m', complexity: 1 }]);
+  });
+
+  test('a method of an anonymous class is named after (class)', () => {
+    expect(namesAndComplexity(['const C = class {', '  m() {}', '};'].join('\n'), [[2, 2]])).toEqual([{ name: '(class).m', complexity: 1 }]);
+  });
+
+  test('a function with no owner or binding is named after its position', () => {
+    expect(namesAndComplexity('(function () {})();', [[1, 1]])).toEqual([{ name: '(anonymous 1:1)', complexity: 1 }]);
+  });
+});
+
+describe('a straddling statement the fixture does not have', () => {
+  test('a statement that starts before a function and ends inside it is ERROR', () => {
+    const src = ['const a = 1;', 'function f() {', '  return a;', '}'].join('\n');
+    const cov = snippetCoverage([[2, 0]]);
+    cov.statementMap = { 0: { start: { line: 1, column: 0 }, end: { line: 3, column: 11 } } };
+    cov.s = { 0: 1 };
+    expect(scoreSnippet(src, cov)).toMatchObject({ status: 'ERROR', error: matching(/statement at 1:0-3:11 straddles a function boundary/) });
+  });
 });
