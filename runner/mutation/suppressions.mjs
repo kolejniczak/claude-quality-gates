@@ -41,25 +41,36 @@ export function auditSuppressions({ file, text, stack, changed }) {
     const m = /(?:\/\/|\/\*)\s*Stryker\s+disable\b(.*)$/i.exec(raw);
     if (!m) continue;
     const line = i + 1;
-    const problem = (/** @type {string} */ message) => problems.push({ file, line, message });
     const body = m[1].replace(/\*\/\s*$/, '').trim().replace(SCOPE[stack], '').trim();
     const colon = body.indexOf(':');
     const names = (colon < 0 ? body : body.slice(0, colon)).split(/[\s,]+/).filter(Boolean);
     const reason = colon < 0 ? '' : body.slice(colon + 1).trim();
-    if (names.length === 0) problem('Stryker suppression names no mutator');
-    else if (names.some((n) => n.toLowerCase() === 'all')) problem('Stryker suppression disables all mutators; name the ones that cannot be killed');
-    else if (names.some((n) => !known.has(n.toLowerCase()))) {
-      problem(`Stryker suppression names an unknown mutator: ${names.filter((n) => !known.has(n.toLowerCase())).join(', ')}`);
-    } else if (!reason) problem(`Stryker suppression gives no reason (${SYNTAX[stack]})`);
-    else {
-      suppressions.push({
-        file,
-        line,
-        mutators: names.map((n) => /** @type {string} */ (known.get(n.toLowerCase()))),
-        reason,
-        isNew: changed === 'all' || changed.includes(line),
-      });
+    const message = suppressionProblem({ names, reason, known, stack });
+    if (message) {
+      problems.push({ file, line, message });
+      continue;
     }
+    suppressions.push({
+      file,
+      line,
+      mutators: names.map((n) => /** @type {string} */ (known.get(n.toLowerCase()))),
+      reason,
+      isNew: changed === 'all' || changed.includes(line),
+    });
   }
   return { suppressions, problems };
+}
+
+/**
+ * The first problem with one suppression comment, or undefined when it is sound.
+ * @param {{ names: string[], reason: string, known: Map<string, string>, stack: import('../file-kinds.mjs').Stack }} suppression
+ * @returns {string | undefined}
+ */
+function suppressionProblem({ names, reason, known, stack }) {
+  if (names.length === 0) return 'Stryker suppression names no mutator';
+  if (names.some((n) => n.toLowerCase() === 'all')) return 'Stryker suppression disables all mutators; name the ones that cannot be killed';
+  const unknown = names.filter((n) => !known.has(n.toLowerCase()));
+  if (unknown.length > 0) return `Stryker suppression names an unknown mutator: ${unknown.join(', ')}`;
+  if (!reason) return `Stryker suppression gives no reason (${SYNTAX[stack]})`;
+  return undefined;
 }
