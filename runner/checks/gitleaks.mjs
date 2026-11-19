@@ -55,6 +55,7 @@ export const gitleaks = {
       const run = await ctx.exec(tool.command, [...scan.args, ...common, '--report-path', scanReport, '--', scan.target], { env: { ...process.env, ...GIT_ENV } });
       const found = readScan(run, scanReport);
       if (typeof found === 'string') return { ...base, status: 'ERROR', error: `${scan.name} scan: ${found}` };
+      // `||`, not `??`: a report can hold Fingerprint "", and every such leak would share that key.
       for (const l of found) leaks.set(l.Fingerprint || `${l.Commit}:${l.File}:${l.RuleID}:${l.StartLine}`, l);
     }
     writeFileSync(reportFile, `${JSON.stringify([...leaks.values()], null, 2)}\n`);
