@@ -89,11 +89,11 @@ function pushScope(input) {
   if (!head) throw new ScopeError('HEAD names no commit yet; there is nothing to push and no scope to compute.');
   const from = chooseFrom(repoRoot, head, input);
   const commits = { base: from.base, head, count: countCommits(repoRoot, from.base, head) };
-  const checked = mode === 'push' ? pushedCommits(input, commits) : workingTree(repoRoot, commits);
+  const checked = mode === 'push' ? checkPushed(input, commits) : checkWorkingTree(repoRoot, commits);
   return {
     mode,
     via: from.via,
-    description: describePush(mode, from, commits, checked),
+    description: describeRun(mode, from, commits, checked),
     stateId: checked.stateId,
     commits,
     changes: sortKeys(checked.changes),
@@ -141,7 +141,7 @@ function countCommits(repoRoot, base, head) {
  * @param {Commits} commits
  * @returns {Checked}
  */
-function pushedCommits({ repoRoot, gatedPaths }, { base, head }) {
+function checkPushed({ repoRoot, gatedPaths }, { base, head }) {
   refuseUnchecked(
     unstagedIn(repoRoot, gatedPaths, { includeStaged: true }),
     'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first.',
@@ -156,7 +156,7 @@ function pushedCommits({ repoRoot, gatedPaths }, { base, head }) {
  * @param {Commits} commits
  * @returns {Checked}
  */
-function workingTree(repoRoot, { base, head }) {
+function checkWorkingTree(repoRoot, { base, head }) {
   const diffArgs = [base ?? EMPTY_TREE];
   const changes = diffChanges(repoRoot, diffArgs);
   const removed = removedFiles(repoRoot, diffArgs);
@@ -173,12 +173,13 @@ function workingTree(repoRoot, { base, head }) {
 }
 
 /**
+ * The description of a push or manual run.
  * @param {import('./config.mjs').Mode} mode
  * @param {From} from
  * @param {Commits} commits
  * @param {Checked} checked
  */
-function describePush(mode, from, { base, head, count }, { changes, deleted, dirty }) {
+function describeRun(mode, from, { base, head, count }, { changes, deleted, dirty }) {
   const files = Object.keys(changes).length + deleted.length;
   const range = `${base ? base.slice(0, 12) : 'root'}..${head.slice(0, 12)}`;
   const uncommitted = dirty.length ? `; plus ${plural(dirty.length, 'uncommitted file')} (working tree checked)` : '';
@@ -188,7 +189,7 @@ function describePush(mode, from, { base, head, count }, { changes, deleted, dir
 /**
  * @param {string} repoRoot
  * @param {string} head
- * @returns {{ base: string, via: Scope['via'], label: string } | null}
+ * @returns {(From & { base: string }) | null}
  */
 function upstreamBase(repoRoot, head) {
   const upstream = revParse(repoRoot, '@{u}');
@@ -200,7 +201,7 @@ function upstreamBase(repoRoot, head) {
  * @param {string} repoRoot
  * @param {string} head
  * @param {string} [configured]
- * @returns {{ base: string, via: Scope['via'], label: string } | null}
+ * @returns {(From & { base: string }) | null}
  */
 function branchBase(repoRoot, head, configured) {
   const candidates = configured ? [configured] : ['origin/HEAD', 'main'];
@@ -235,9 +236,9 @@ function diffChanges(repoRoot, diffArgs) {
 }
 
 /**
- * Walks a -U0 patch: a `+++` line naming a listed file starts its line list (a name git does not
- * list, as when it ends a name with a space with a tab, leaves the file wholly changed), and each
- * hunk header after it adds the hunk's new-side lines.
+ * Walks a -U0 patch: a `+++` line naming a listed file starts its line list (a name that matches
+ * no listed file, as when git ends a name that contains a space with a tab, leaves the file wholly
+ * changed), and each hunk header after it adds the hunk's new-side lines.
  * @param {string} patch
  * @param {Record<string, FileChange>} changes updated in place
  */
