@@ -588,23 +588,14 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
     return { outcome: outcome(r), report };
   }
 
-  test('a package with no changed source file is not scored; the changed one is', async () => {
-    const repo = crapRepo({ packages: ['web', 'api'], change: (r) => r.write('web/src/fixture.tsx', fixtureSource) });
-    expect((await crapRun(repo)).outcome).toEqual({
-      status: 'FAIL',
-      toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
-      findings: [UNUSED],
-      notes: [],
-      skipReason: null,
-      error: null,
-      reportPath: REPORT,
-      details: { functionsScored: 1, synthetic: SYNTHETIC, worst: ['12.00 unused (web/src/fixture.tsx:32)'] },
-    });
-  });
-
-  test('a coverage entry with no path is found by its key when the key is not under the repo root', async () => {
-    const repo = crapRepo({ vitest: vitestWritingCoverage("JSON.stringify({ 'web/src/fixture.tsx': { ...cov, path: undefined } })") });
-    expect((await crapRun(repo)).outcome).toEqual({
+  test.each([
+    ['a package with no changed source file is not scored; the changed one is', () => crapRepo({ packages: ['web', 'api'], change: (r) => r.write('web/src/fixture.tsx', fixtureSource) })],
+    [
+      'a coverage entry with no path is found by its key when the key is not under the repo root',
+      () => crapRepo({ vitest: vitestWritingCoverage("JSON.stringify({ 'web/src/fixture.tsx': { ...cov, path: undefined } })") }),
+    ],
+  ])('%s: only web/src/fixture.tsx is scored, and it fails', async (_, makeRepo) => {
+    expect((await crapRun(makeRepo())).outcome).toEqual({
       status: 'FAIL',
       toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
       findings: [UNUSED],
