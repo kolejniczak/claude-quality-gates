@@ -100,7 +100,7 @@ export async function runGates(input) {
   const out = { report: newReport(input, startedAt), log: input.log ?? (() => {}) };
   const ready = preflight(input, out);
   if (!ready) return out.report;
-  recordScope(out, ready.scope, ready.config, ready.hash);
+  recordScope(out, ready);
 
   const runDir = join(input.repoRoot, ready.config.outputDir, `${stamp(startedAt)}-${input.mode}`);
   mkdirSync(runDir, { recursive: true });
@@ -201,9 +201,9 @@ function placesUsable(repoRoot, config, mutateTarget, out) {
 
 /**
  * Record the scope in the report and log it, with the uncommitted files and the paths no recipe gates.
- * @param {Sink} out @param {import('./scope.mjs').Scope} scope @param {import('./config.mjs').Config} config @param {string} hash
+ * @param {Sink} out @param {Preflight} ready
  */
-function recordScope(out, scope, config, hash) {
+function recordScope(out, { scope, config, hash }) {
   const { report, log } = out;
   report.scope = scope.description;
   report.stateId = scope.stateId;

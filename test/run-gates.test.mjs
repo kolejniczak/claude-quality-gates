@@ -40,7 +40,10 @@ vi.mock('../runner/exec.mjs', async (importOriginal) => {
 });
 
 const PATH = process.env.PATH;
+/** @type {string[]} */
+const tempDirs = [];
 afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   delete stand.loadConfig;
   delete stand.resolveScope;
   delete stand.runTool;
@@ -159,6 +162,7 @@ describe('resolving a pinned tool', () => {
   test('a tool that is not on PATH and not configured runs through its fallback command', async () => {
     const repo = gitleaksRepo({ checks: { jscpd: { paths: ['app'] } } });
     const bin = mkdtempSync(join(tmpdir(), 'qg-bin-'));
+    tempDirs.push(bin);
     const npx = join(bin, process.platform === 'win32' ? 'npx.cmd' : 'npx');
     writeFileSync(npx, '', { mode: 0o755 });
     const git = findOnPath('git');
@@ -172,7 +176,6 @@ describe('resolving a pinned tool', () => {
       },
     );
     const { result } = await runOnly(repo, 'jscpd');
-    rmSync(bin, { recursive: true, force: true });
     expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: `ran ${npx} --yes jscpd@${PINNED.jscpd.version}` });
   });
 
