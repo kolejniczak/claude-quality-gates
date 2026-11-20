@@ -9,11 +9,11 @@
 // mutate runs the mutation checks on a manual scope: with no argument, the critical-path files
 // changed in scope; with a path, the source files under it; with --all, every critical path.
 //
-// --require names checks whose SKIP blocks the run: a required check must actually run. It
-// changes only how a SKIP is judged; each name must be a check this run selects.
+// --require names checks that must actually run: one that SKIPs, or that the repo's stacks or the
+// mode leave out, blocks the run. Each name must be a check this run selects.
 //
 // Exit codes: 0 = no required check failed; 1 = blocked (a required check is FAIL or ERROR, a
-// --require check is SKIP, or the config or scope is unusable); 2 = bad arguments.
+// --require check is SKIP or did not run, or the config or scope is unusable); 2 = bad arguments.
 // --report-only always exits 0.
 
 import { relative, resolve } from 'node:path';
@@ -68,7 +68,7 @@ export async function main(argv, io = {}) {
     let mutateTarget;
     let mode = values.mode;
     let only = checkList(values.only);
-    const require = checkList(values.require);
+    const required = checkList(values.require);
     if (mutate) {
       if (values.mode || values.only) return usage('mutate takes no --mode or --only');
       if (positionals.length > 1 || (positionals.length === 1 && values.all)) return usage('mutate takes one path or --all, not both');
@@ -79,8 +79,8 @@ export async function main(argv, io = {}) {
     }
     if (mode !== 'commit' && mode !== 'push' && mode !== 'manual') return usage('--mode must be commit, push or manual');
     if (values.base !== undefined && mode !== 'manual') return usage('--base applies to --mode manual only');
-    const badChecks = checkSelectionError(only, require);
-    if (badChecks) return usage(badChecks);
+    const selectionProblem = checkSelectionProblem(only, required);
+    if (selectionProblem) return usage(selectionProblem);
     const start = resolve(values.repo ?? process.cwd());
     const top = git(start, ['rev-parse', '--show-toplevel'], { allowFail: true });
     const repoRoot = top.ok ? resolve(top.stdout.trim()) : start;
@@ -98,7 +98,7 @@ export async function main(argv, io = {}) {
       mode,
       base: values.base,
       only,
-      require,
+      required,
       reportOnly,
       mutateTarget,
       log,
@@ -127,14 +127,15 @@ function checkList(value) {
  * Why --only or --require is unusable; undefined when both are. A typo must not become a run of
  * no checks that passes, nor a requirement of nothing, nor of a check that will never run.
  * @param {string[] | undefined} only
- * @param {string[] | undefined} require
+ * @param {string[] | undefined} required
+ * @returns {string | undefined}
  */
-function checkSelectionError(only, require) {
-  const unknownOnly = unknownChecks(only);
+function checkSelectionProblem(only, required) {
+  const unknownOnly = checkNamesProblem(only);
   if (unknownOnly) return `unknown check: ${unknownOnly}`;
-  const unknownRequire = unknownChecks(require);
-  if (unknownRequire) return `unknown check in --require: ${unknownRequire}`;
-  const unselected = only ? (require ?? []).filter((name) => !only.includes(name)) : [];
+  const unknownRequired = checkNamesProblem(required);
+  if (unknownRequired) return `unknown check in --require: ${unknownRequired}`;
+  const unselected = only ? (required ?? []).filter((name) => !only.includes(name)) : [];
   if (unselected.length > 0) return `--require ${unselected.join(', ')} is outside the checks this run selects: ${only?.join(', ')}`;
   return undefined;
 }
@@ -142,8 +143,9 @@ function checkSelectionError(only, require) {
 /**
  * Why a list of check names is unusable: none given, or names no check; undefined when it is usable or absent.
  * @param {string[] | undefined} names
+ * @returns {string | undefined}
  */
-function unknownChecks(names) {
+function checkNamesProblem(names) {
   if (!names) return undefined;
   const known = CHECKS.map((c) => c.name);
   const unknown = names.filter((name) => !known.some((k) => k === name));
