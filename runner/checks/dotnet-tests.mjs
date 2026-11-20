@@ -29,7 +29,7 @@ export const dotnetTests = {
       const coverageDir = step.reportAt('coverage');
       const args = ['test', join(ctx.repoRoot, dotnet.solution), '--collect', 'Code Coverage;Format=cobertura', '--results-directory', coverageDir];
       // Every exit is read here: 0 passes, any other fails the tests.
-      const run = await step.exec(args, {});
+      const run = await step.exec(args);
       if (run.exitCode === 0) return { status: 'PASS', coverage: { dir: coverageDir } };
       const failures = `${run.stdout}\n${run.stderr}`
         .split(/\r?\n/)

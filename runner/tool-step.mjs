@@ -21,7 +21,7 @@ import { parseJson } from './json.mjs';
  * @typedef {object} ToolStep
  * @property {(file: string) => string} reportAt the report's path in the check's output folder;
  *   from here on, every outcome carries it as reportPath
- * @property {(args: string[], options: ExecOptions) => Promise<import('./exec.mjs').ToolRun>} exec
+ * @property {(args: string[], options?: ExecOptions) => Promise<import('./exec.mjs').ToolRun>} exec
  *   runs the tool; an exit code outside `exitCodes` ends the check with ERROR
  * @property {(run: import('./exec.mjs').ToolRun) => string} quote what an ERROR quotes from the
  *   run, for a check that writes its own message
@@ -45,9 +45,9 @@ class Stop extends Error {
  * it) `reportPath` on it. A failed step's ERROR is the outcome; anything else thrown, a missing
  * tool included, is thrown on.
  * @param {ToolContext} ctx
- * @param {keyof typeof import('./exec.mjs').PINNED | (() => Promise<ResolvedTool>)} which a pinned
- *   tool's name, or how the check resolves its own tool
- * @param {(step: ToolStep) => Promise<Outcome>} body
+ * @param {keyof typeof import('./exec.mjs').PINNED | (() => ResolvedTool | Promise<ResolvedTool>)} which
+ *   a pinned tool's name, or how the check resolves its own tool
+ * @param {(step: ToolStep) => Outcome | Promise<Outcome>} body
  * @returns {Promise<Outcome>}
  */
 export async function toolStep(ctx, which, body) {
@@ -63,7 +63,7 @@ export async function toolStep(ctx, which, body) {
       base.reportPath = ctx.rel(reportFile);
       return reportFile;
     },
-    async exec(args, { exitCodes, ...options }) {
+    async exec(args, { exitCodes, ...options } = {}) {
       const run = await ctx.exec(command, args, options);
       if (outsideTable(exitCodes, run.exitCode)) throw new Stop(`${label} exited ${run.exitCode}: ${outputTail(run)}`);
       return run;
@@ -103,7 +103,7 @@ async function resolved(ctx, which) {
 
 /**
  * The body's outcome, or the ERROR of the step that stopped it.
- * @param {(step: ToolStep) => Promise<Outcome>} body @param {ToolStep} step
+ * @param {Parameters<typeof toolStep>[2]} body @param {ToolStep} step
  */
 async function outcomeOf(body, step) {
   try {
