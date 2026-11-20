@@ -368,6 +368,9 @@ npx eslint .       # typescript-eslint recommendedTypeChecked over the same file
 node runner/cli.mjs --mode manual --base main --report-only   # the gates, on the engine itself
 ```
 
+- **Pre-push hook.** `.githooks/pre-push` runs `npm run check` before every push. Turn it on
+  once per clone with `git config core.hooksPath .githooks`. Bypass it deliberately with
+  `git push --no-verify`.
 - **Config.** The engine has its own `.claude/quality-gates.json`, the only file under `.claude/`
   that git tracks.
 - **Mutation scope.** Its `criticalPaths` are the pure modules, where a mutation run is quick.

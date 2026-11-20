@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs `npm run check` (typecheck, lint, tests) before every push, so a red
+# branch never reaches the remote.
+#
+# Enable once per clone:  git config core.hooksPath .githooks
+# Bypass deliberately:    git push --no-verify
+exec npm run check
