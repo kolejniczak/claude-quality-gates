@@ -11,7 +11,8 @@
 // - `cs delta --output-format json --include-metadata [<base> | --staged]` lists files with
 //   findings or a score change: `{ metadata, results: [{ name, old-score?, new-score?, findings }] }`.
 //   Other changed files, and a listed file without a `new-score` key, are scored with
-//   `cs review --output-format json <file>`, which prints `{ score, review }`. cs review reads
+//   `cs review --output-format json ./<file>`, which prints `{ score, review }` (cs reads `--` as
+//   "read stdin", so `./` is what keeps a file named -… from being a flag). cs review reads
 //   the working-tree file in every mode. At commit that is the staged content only as far as
 //   `git status` sees: every file scored here is inside a stack path, and commit mode refuses
 //   unstaged changes there (push mode refuses uncommitted ones). An explicit null score, from
@@ -209,7 +210,7 @@ async function reviewFile(cs, file) {
   /** @type {import('../exec.mjs').ToolRun} */
   let review;
   try {
-    review = await cs.run(['review', '--output-format', 'json', file]);
+    review = await cs.run(['review', '--output-format', 'json', `./${file}`]);
   } catch (e) {
     if (!couldNotRun(e)) throw e;
     return { error: `cs review ${file} could not run (${errorMessage(e)})`, stop: true };

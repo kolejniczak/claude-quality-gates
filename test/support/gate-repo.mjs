@@ -22,6 +22,9 @@ function readRunReport(text) {
   return /** @type {RunReport} */ (raw);
 }
 
+/** A config whose TypeScript stack is the whole repo, so a file at the repo root is in scope. */
+export const TS_AT_ROOT = { stacks: { typescript: { paths: ['.'] } } };
+
 /**
  * A git repo with a quality-gates config whose tools are fake Node scripts.
  * @param {{ config?: Record<string, unknown>, tools?: Record<string, string> }} [options]

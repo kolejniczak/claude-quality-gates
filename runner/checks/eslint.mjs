@@ -100,7 +100,8 @@ const SENTINELS = [
 
 /**
  * Findings for recipe rules the package's ESLint config leaves off, read with --print-config on
- * one source file; or an error message.
+ * one source file, passed as `./<file>` (eslint takes no `--` there, and `./` keeps a file named -…
+ * from being read as a flag); or an error message.
  * @param {import('../run.mjs').CheckContext} ctx
  * @param {import('./ts-packages.mjs').TsPackage} pkg
  * @param {string[]} command
@@ -111,7 +112,7 @@ async function recipeProblems(ctx, pkg, command) {
   const sample = pkg.changed.find(own) ?? trackedFiles(ctx.repoRoot).find((f) => underPath(pkg.path, f) && own(f));
   if (!sample) return `${pkg.path}: no TypeScript source file to read the ESLint config for`;
   const file = relative(pkg.dir, join(ctx.repoRoot, sample)).replaceAll('\\', '/');
-  const run = await ctx.exec(command, ['--print-config', file], { cwd: pkg.dir });
+  const run = await ctx.exec(command, ['--print-config', `./${file}`], { cwd: pkg.dir });
   /** @type {Record<string, unknown>} */
   let rules;
   try {
