@@ -23,7 +23,7 @@ async function cli(argv, onLine = () => {}) {
       out.push(line);
     },
   });
-  return { code, output: out.join('\n'), lines: out };
+  return { code, output: out.join('\n') };
 }
 
 /** The repo root as main reports it: git's top level, resolved. @param {{ git: (...args: string[]) => string }} repo */
@@ -74,11 +74,16 @@ describe('usage errors', () => {
 });
 
 describe('finding the repo', () => {
-  test('with no --repo, main starts from the cwd and climbs to the top level', async () => {
+  test.each([
+    { name: 'exits 2', flags: [], code: 2, header: 'quality-gates mutate' },
+    { name: 'exits 0 under --report-only', flags: ['--report-only'], code: 0, header: 'quality-gates mutate (report-only: never blocks)' },
+  ])('with no --repo, main climbs from the cwd to the top level; a usage error from the run $name', async ({ flags, code, header }) => {
     const repo = gateRepo();
     vi.spyOn(process, 'cwd').mockReturnValue(join(repo.root, 'docs'));
-    const { lines } = await cli(['--mode', 'manual', '--only', 'gitleaks']);
-    expect(lines[0]).toBe(`quality-gates manual in ${topLevel(repo)}`);
+    expect(await cli(['mutate', 'docs', ...flags])).toMatchObject({
+      code,
+      output: `${header} in ${topLevel(repo)}\nERROR docs holds no source file of a gated stack`,
+    });
   });
 
   test('outside a git repo, the start folder is the repo root', async () => {

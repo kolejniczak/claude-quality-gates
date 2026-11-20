@@ -29,6 +29,12 @@ export const USAGE = [
 ].join('\n');
 
 /**
+ * What runGates takes from the command line.
+ * @typedef {Pick<import('./run.mjs').RunInput, 'repoRoot' | 'mode' | 'base' | 'only' | 'required' | 'mutateTarget'>} CliOptions
+ * @typedef {{ usage: string }} UsageError why the arguments are unusable
+ */
+
+/**
  * @param {string[]} argv
  * @param {{ log?: (line: string) => void, now?: () => Date }} [io]
  * @returns {Promise<number>} exit code
@@ -63,9 +69,9 @@ function header({ mutateTarget, mode, repoRoot }, reportOnly) {
  * but git, to find the repo root.
  * @param {string[]} argv
  * @param {() => string} cwd where to look for the repo when there is no --repo
- * @returns {{ usage: string } | { options: CliOptions }}
+ * @returns {UsageError | { options: CliOptions }}
  */
-export function parseCli(argv, cwd) {
+function parseCli(argv, cwd) {
   const flags = parseFlags(argv);
   if ('usage' in flags) return flags;
   const { values } = flags;
@@ -92,16 +98,11 @@ export function parseCli(argv, cwd) {
   /** @type {CliOptions} */
   const options = { repoRoot, mode, base: values.base, only, required };
   if (!mutate) return { options };
-  const target = mutateTarget(repoRoot, positionals[0], values.all);
+  const target = resolveMutateTarget(repoRoot, positionals[0], values.all);
   return 'usage' in target ? target : { options: { ...options, mutateTarget: target } };
 }
 
-/**
- * What runGates takes from the command line.
- * @typedef {Pick<import('./run.mjs').RunInput, 'repoRoot' | 'mode' | 'base' | 'only' | 'required' | 'mutateTarget'>} CliOptions
- */
-
-/** @param {string[]} argv */
+/** The flags and positionals in an argument list, or why they do not parse. @param {string[]} argv */
 function parseFlags(argv) {
   try {
     return parseArgs({
@@ -131,9 +132,9 @@ function findRepoRoot(start) {
 /**
  * What mutate runs on: every critical path, the files under a path inside the repo, or the scope.
  * @param {string} repoRoot @param {string | undefined} path as given @param {boolean | undefined} all
- * @returns {import('./mutation/plan.mjs').MutateTarget | { usage: string }}
+ * @returns {import('./mutation/plan.mjs').MutateTarget | UsageError}
  */
-function mutateTarget(repoRoot, path, all) {
+function resolveMutateTarget(repoRoot, path, all) {
   if (all) return { kind: 'all' };
   if (path === undefined) return { kind: 'scope' };
   const inRepo = relative(repoRoot, resolve(repoRoot, path)).replaceAll('\\', '/');
