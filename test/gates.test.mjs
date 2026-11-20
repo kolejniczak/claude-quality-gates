@@ -2,15 +2,11 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { USAGE } from '../runner/cli.mjs';
 import { changeCalcLine } from './support/change-calc.mjs';
-import { GITLEAKS } from './support/fake-tools.mjs';
+import { GITLEAKS, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { anyOf, arrayContaining, matching, objectContaining } from './support/match.mjs';
 
 const NOW = new Date('2026-11-17T12:00:00Z');
-
-/** @param {object} report @param {number} [code] */
-const osvTool = (report, code = 0) => `if (args[0] === '--version') { console.log('osv-scanner version: 2.7.1'); process.exit(0); }
-fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}); process.exit(${code});`;
 
 const VULNERABLE = {
   results: [
@@ -237,7 +233,7 @@ describe('--require', () => {
 
 describe('osv-scanner', () => {
   test('fails on an advisory not in osv-scanner.toml and passes the config with --config', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool(VULNERABLE, 1) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ report: VULNERABLE, code: 1 }) } });
     repo.write('osv-scanner.toml', '');
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     const call = repo.calls('osv-scanner').at(-1) ?? [];
@@ -251,7 +247,7 @@ describe('osv-scanner', () => {
   });
 
   test('passes with no advisory and lists the active exceptions', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write(
       'osv-scanner.toml',
       `[[IgnoredVulns]]
@@ -273,7 +269,7 @@ reason = "Only parses our own config; upgrade tracked"
   });
 
   test('an exception without reason, package or effectiveUntil, or an expired one, fails', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write(
       'osv-scanner.toml',
       `[[IgnoredVulns]]
@@ -311,7 +307,7 @@ ignore = true
   });
 
   test('an IgnoredVulns entry that is not a table fails rather than going unaudited', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write('osv-scanner.toml', 'IgnoredVulns = ["GHSA-aaaa"]\n');
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner')).toMatchObject({
@@ -321,7 +317,7 @@ ignore = true
   });
 
   test('a package-wide ignore fails: an exception names one advisory', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write(
       'osv-scanner.toml',
       `[[PackageOverrides]]\nname = "Legacy.Lib"\necosystem = "NuGet"\nignore = true\neffectiveUntil = 2027-01-31\nreason = "r"\n`,
@@ -333,7 +329,7 @@ ignore = true
   });
 
   test('without a config file it still passes --config, so no nested config applies unaudited', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     const call = repo.calls('osv-scanner').at(-1) ?? [];
     expect(call[call.indexOf('--config') + 1]).toMatch(/empty-osv-scanner\.toml$/);
@@ -341,27 +337,27 @@ ignore = true
   });
 
   test('an exception that runs until today is still active', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write('osv-scanner.toml', `[[IgnoredVulns]]\nid = "X"\n# package: NuGet/P\neffectiveUntil = 2026-11-17\nreason = "r"\n`);
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner').status).toBe('PASS');
   });
 
   test('no packages found is ERROR, not PASS', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }, 128) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ code: 128 }) } });
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: matching(/found no packages.*lock files/) });
   });
 
   test('a report with a malformed package is ERROR, not a finding about "undefined"', async () => {
     const report = { results: [{ source: { path: 'packages.lock.json' }, packages: [{ package: { name: 'P' }, vulnerabilities: [{ summary: 'no id' }] }] }] };
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool(report, 1) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ report, code: 1 }) } });
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: a result with a malformed/) });
   });
 
   test('a config it cannot read is ERROR', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write('osv-scanner.toml', '[[IgnoredVulns]\nid = \n');
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: matching(/osv-scanner\.toml cannot be read/) });

@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { auditExceptions } from '../runner/checks/osv-exceptions.mjs';
+import { osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 
 // Characterisation tests for runner/checks/osv-scanner.mjs and osv-exceptions.mjs: the exit-code
@@ -12,20 +13,11 @@ const NOW = new Date('2026-11-17T12:00:00Z');
 const FILE = 'osv-scanner.toml';
 
 /**
- * A fake osv-scanner 2.7.1 that writes `report` as its JSON report, writes `stderr` and `stdout`
- * and exits `code`.
- * @param {{ report?: unknown, code?: number, stderr?: string, stdout?: string }} options
- */
-const fakeOsv = ({ report = { results: [] }, code = 0, stderr = '', stdout = '' }) => `if (args[0] === '--version') { console.log('osv-scanner version: 2.7.1'); process.exit(0); }
-fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))});
-process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
-
-/**
  * Run the osv-scanner check in a fresh repo, with `config` as osv-scanner.toml when given.
- * @param {Parameters<typeof fakeOsv>[0] & { config?: string }} options
+ * @param {NonNullable<Parameters<typeof osvTool>[0]> & { config?: string }} options
  */
 async function runOsv(options) {
-  const repo = gateRepo({ tools: { 'osv-scanner': fakeOsv(options) } });
+  const repo = gateRepo({ tools: { 'osv-scanner': osvTool(options) } });
   if (options.config !== undefined) repo.write(FILE, options.config);
   const { result } = await repo.gate(['--mode', 'manual', '--only', 'osv-scanner'], { now: NOW });
   const runs = readdirSync(join(repo.root, '.metrics', 'quality-gates')).filter((n) => n.endsWith('-manual'));
