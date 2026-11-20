@@ -89,10 +89,11 @@ describe('tsc', () => {
       'web/tsconfig.json: tsc --showConfig exited 1: not json\nbad config',
     ],
     [
+      // The tool step's tail: stdout, then stderr, each on its own lines (they were run together).
       '--showConfig output that is not JSON, its stdout not ending in a newline',
       fake('Version 5.6.3', `process.stdout.write('not json'); console.error('bad config'); process.exit(1);`),
       undefined,
-      'web/tsconfig.json: tsc --showConfig exited 1: not jsonbad config',
+      'web/tsconfig.json: tsc --showConfig exited 1: not json\nbad config',
     ],
     [
       'diagnostics with exit 0 (the exit code and the diagnostics disagree)',
@@ -107,10 +108,11 @@ describe('tsc', () => {
       'web/tsconfig.json: tsc exited 2 with 0 diagnostic(s): crashed',
     ],
     [
+      // The tool step's tail, as above.
       'a failing exit with no diagnostics, its stdout not ending in a newline',
       tscFake(`process.stdout.write('crashed'); process.stderr.write('out of memory'); process.exit(2);`),
       undefined,
-      'web/tsconfig.json: tsc exited 2 with 0 diagnostic(s): crashedout of memory',
+      'web/tsconfig.json: tsc exited 2 with 0 diagnostic(s): crashed\nout of memory',
     ],
   ])('%s is ERROR', async (_name, tsc, tsconfig, error) => {
     const repo = tsRepo({ tsc }, { before: (r) => tsconfig && r.write('web/tsconfig.json', tsconfig) });

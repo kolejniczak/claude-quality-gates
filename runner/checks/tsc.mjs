@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { tail, errorMessage } from '../exec.mjs';
+import { errorMessage } from '../exec.mjs';
 import { isObject, parseJson } from '../json.mjs';
+import { toolStep } from '../tool-step.mjs';
 import { forChangedPackages, inRepo, packageTool } from './ts-packages.mjs';
 
 /** @type {import('../run.mjs').Check} */
@@ -13,47 +14,64 @@ export const tsc = {
     forChangedPackages(
       ctx,
       (pkg) => packageTool(ctx, pkg, 'typescript', 'tsc'),
-      async (pkg, tool) => {
-        let projects;
-        try {
-          projects = ctx.config.checks.tsc.projects ?? defaultProjects(pkg.dir);
-        } catch (e) {
-          return { status: 'ERROR', error: `${pkg.path}: ${errorMessage(e)}` };
-        }
-        /** @type {import('../run.mjs').Finding[]} */
-        const findings = [];
-        for (const project of projects) {
-          // The recipe requires strict: true. --showConfig resolves `extends`.
-          const shown = await ctx.exec(tool.command, ['--showConfig', '-p', project], { cwd: pkg.dir });
-          let resolved;
-          try {
-            resolved = parseJson(shown.stdout);
-          } catch {
-            return { status: 'ERROR', error: `${pkg.path}/${project}: tsc --showConfig exited ${shown.exitCode}: ${tail(shown.stdout + shown.stderr)}` };
-          }
-          if (!(isObject(resolved) && isObject(resolved.compilerOptions) && resolved.compilerOptions.strict === true)) {
-            findings.push({ file: inRepo(pkg, project), message: 'strict is not enabled (the recipe requires strict: true)' });
-          }
-          const run = await ctx.exec(tool.command, ['--noEmit', '--pretty', 'false', '-p', project], { cwd: pkg.dir });
-          const diagnostics = parseDiagnostics(`${run.stdout}\n${run.stderr}`);
-          // TS5xxx/TS6xxx are option and project errors: tsc did not check the code.
-          const broken = diagnostics.filter((d) => /^TS[56]\d{3}$/.test(d.code));
-          if (broken.length > 0) {
-            return { status: 'ERROR', error: `${pkg.path}/${project}: ${broken.map((d) => `${d.code}: ${d.text}`).join('; ')}` };
-          }
-          if (run.exitCode === 0 && diagnostics.length === 0) continue;
-          if (run.exitCode === 0 || diagnostics.length === 0) {
-            return { status: 'ERROR', error: `${pkg.path}/${project}: tsc exited ${run.exitCode} with ${diagnostics.length} diagnostic(s): ${tail(run.stdout + run.stderr)}` };
-          }
-          for (const d of diagnostics) {
-            findings.push({ ...(d.file ? { file: inRepo(pkg, d.file), line: d.line } : {}), message: `${d.code}: ${d.text}` });
-          }
-        }
-        return { status: findings.length ? 'FAIL' : 'PASS', findings, details: { package: pkg.path, projects } };
-      },
+      (pkg, tool) => toolStep(ctx, () => Promise.resolve(packageTsc(pkg, tool)), (step) => checkPackage(ctx, pkg, step)),
       (tools) => `typescript ${[...new Set(tools.map((t) => t.version))].join(', ')}`,
     ),
 };
+
+/**
+ * The package's tsc, as the tool step takes it.
+ * @param {import('./ts-packages.mjs').TsPackage} pkg @param {{ command: string[], version: string }} tool
+ * @returns {import('../tool-step.mjs').ResolvedTool}
+ */
+const packageTsc = (pkg, tool) => ({ label: `${pkg.path}: tsc`, command: tool.command, toolVersion: `typescript ${tool.version}` });
+
+/**
+ * Type-checks the package's projects: a project without strict, or a type error, is a finding.
+ * tsc has no report; its exit codes are read here, against the diagnostics it printed.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @param {import('./ts-packages.mjs').TsPackage} pkg
+ * @param {import('../tool-step.mjs').ToolStep} step
+ * @returns {Promise<import('../run.mjs').Outcome>}
+ */
+async function checkPackage(ctx, pkg, step) {
+  let projects;
+  try {
+    projects = ctx.config.checks.tsc.projects ?? defaultProjects(pkg.dir);
+  } catch (e) {
+    return { status: 'ERROR', error: `${pkg.path}: ${errorMessage(e)}` };
+  }
+  /** @type {import('../run.mjs').Finding[]} */
+  const findings = [];
+  for (const project of projects) {
+    // The recipe requires strict: true. --showConfig resolves `extends`.
+    const shown = await step.exec(['--showConfig', '-p', project], { cwd: pkg.dir });
+    let resolved;
+    try {
+      resolved = parseJson(shown.stdout);
+    } catch {
+      return { status: 'ERROR', error: `${pkg.path}/${project}: tsc --showConfig exited ${shown.exitCode}: ${step.quote(shown)}` };
+    }
+    if (!(isObject(resolved) && isObject(resolved.compilerOptions) && resolved.compilerOptions.strict === true)) {
+      findings.push({ file: inRepo(pkg, project), message: 'strict is not enabled (the recipe requires strict: true)' });
+    }
+    const run = await step.exec(['--noEmit', '--pretty', 'false', '-p', project], { cwd: pkg.dir });
+    const diagnostics = parseDiagnostics(`${run.stdout}\n${run.stderr}`);
+    // TS5xxx/TS6xxx are option and project errors: tsc did not check the code.
+    const broken = diagnostics.filter((d) => /^TS[56]\d{3}$/.test(d.code));
+    if (broken.length > 0) {
+      return { status: 'ERROR', error: `${pkg.path}/${project}: ${broken.map((d) => `${d.code}: ${d.text}`).join('; ')}` };
+    }
+    if (run.exitCode === 0 && diagnostics.length === 0) continue;
+    if (run.exitCode === 0 || diagnostics.length === 0) {
+      return { status: 'ERROR', error: `${pkg.path}/${project}: tsc exited ${run.exitCode} with ${diagnostics.length} diagnostic(s): ${step.quote(run)}` };
+    }
+    for (const d of diagnostics) {
+      findings.push({ ...(d.file ? { file: inRepo(pkg, d.file), line: d.line } : {}), message: `${d.code}: ${d.text}` });
+    }
+  }
+  return { status: findings.length ? 'FAIL' : 'PASS', findings, details: { package: pkg.path, projects } };
+}
 
 /**
  * tsconfig.json, or the projects it references when it is a solution file (no files of its
