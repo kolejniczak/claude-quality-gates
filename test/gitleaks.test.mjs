@@ -108,12 +108,14 @@ describe('gitleaks', () => {
     expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/logged an error.*stderr is not empty/) });
   });
 
-  test.each([
+  const errorRuns = [
     { name: 'an exit code other than 0 or 2, with only stdout', report: '[]', code: 3, stdout: 'unknown flag --bogus', error: 'commits scan: gitleaks exited 3: unknown flag --bogus' },
     { name: 'exit 0 with leaks in the report', report: leakReport({}), code: 0, stdout: '', error: 'commits scan: gitleaks exited 0 but its report lists 1 leak(s)' },
     { name: 'exit 2 with no leaks in the report', report: '[]', code: 2, stdout: '', error: 'commits scan: gitleaks reported leaks but its report lists none' },
     { name: 'a report that is not an array', report: '{}', code: 0, stdout: '', error: 'commits scan: gitleaks report cannot be read: report is not a JSON array' },
-  ])('is ERROR on $name', async ({ report, code, stdout, error }) => {
+  ];
+  // %s, not $name: vitest cuts a $name longer than 40 characters.
+  test.each(errorRuns.map((run) => [run.name, run]))('is ERROR on %s', async (_, { report, code, stdout, error }) => {
     const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(report, code, stdout) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
