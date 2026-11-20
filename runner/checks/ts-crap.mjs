@@ -18,7 +18,8 @@
 
 import { crapScore, displayScore } from './crap.mjs';
 import { errorMessage } from '../exec.mjs';
-import { isNumber, isObject, nullable, optional } from '../json.mjs';
+import { decode, formatFailure, listOf, nullable, number, optional, recordOf, shape, string } from '../decode.mjs';
+import { isObject } from '../json.mjs';
 
 /**
  * The typescript-estree AST, as types only: the parser is the target repo's, loaded at run time.
@@ -33,13 +34,9 @@ import { isNumber, isObject, nullable, optional } from '../json.mjs';
  */
 
 /**
- * The part of Istanbul's file coverage the check reads. Source-mapped end columns can be null.
- * @typedef {{ line: number, column?: number | null }} Pos
- * @typedef {{ start: Pos, end: Pos }} Loc
- * @typedef {{
- *   statementMap: Record<string, Loc>, s: Record<string, number | undefined>,
- *   fnMap: Record<string, { name: string, decl?: Loc, loc: Loc }>, f: Record<string, number | undefined>,
- * }} FileCoverage
+ * @typedef {Infer<typeof pos>} Pos
+ * @typedef {Infer<typeof loc>} Loc
+ * @typedef {Infer<typeof fileCoverage>} FileCoverage
  * @typedef {{
  *   name: string, startLine: number, endLine: number, complexity: number, statements: number,
  *   covered: number, coverage: number, crap: number, changed: boolean,
@@ -51,6 +48,33 @@ import { isNumber, isObject, nullable, optional } from '../json.mjs';
  * }} TsCrapResult
  * @typedef {{ node: Fn, owner: Fn | Member | import('@typescript-eslint/types').TSESTree.VariableDeclarator, name: string, start: Pos, end: Pos, ownerStart: Pos, ownerEnd: Pos, complexity: number, fns: string[], statements: string[] }} Unit
  */
+
+/** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
+
+/** A position in Istanbul's coverage. Source-mapped end columns can be null. */
+const pos = shape({ line: number, column: optional(nullable(number)) });
+const loc = shape({ start: pos, end: pos });
+
+/**
+ * The part of Istanbul's coverage for one file the check reads: each statement and function
+ * location, and the hit counts.
+ */
+export const fileCoverage = shape({
+  statementMap: recordOf(loc),
+  fnMap: recordOf(shape({ name: string, decl: optional(loc), loc })),
+  s: recordOf(number),
+  f: recordOf(number),
+});
+
+/** A position in the parser's tree, which always has a column. */
+const columnPos = shape({ line: number, column: number });
+const located = shape({ loc: shape({ start: columnPos, end: columnPos }), range: listOf(number) });
+
+/** A node with a start and end position, both with columns, and a range of two numbers. @param {unknown} node */
+const isLocated = (node) => {
+  const result = decode(located, node);
+  return result.ok && result.value.range.length === 2;
+};
 
 const FUNCTION = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const DECISION = new Set([
@@ -99,10 +123,10 @@ export function scoreTsCrap({ file, source, coverage: rawCoverage, parse, change
  */
 function checkedInput(file, source, rawCoverage, parse) {
   if (!rawCoverage) return 'no Istanbul coverage for this file; was it excluded from coverage, or not under test?';
-  const coverage = readCoverage(rawCoverage);
-  if (typeof coverage === 'string') return `malformed Istanbul coverage: ${coverage}`;
+  const coverage = decode(fileCoverage, rawCoverage);
+  if (!coverage.ok) return `malformed Istanbul coverage: ${formatFailure(coverage)}`;
   const ast = locatedTree(file, source, parse);
-  return typeof ast === 'string' ? ast : { coverage, ast };
+  return typeof ast === 'string' ? ast : { coverage: coverage.value, ast };
 }
 
 /**
@@ -290,60 +314,6 @@ function findingFor(file, fn, limit) {
 }
 
 /**
- * Istanbul's coverage for one file, checked: each statement and function location, and the hit
- * counts. Returns the coverage, or what is wrong with it.
- * @param {unknown} value
- * @returns {FileCoverage | string}
- */
-export function readCoverage(value) {
-  if (!isRawCoverage(value)) return 'no statementMap, s, fnMap or f';
-  return statementError(value) ?? functionError(value) ?? countError(value) ?? /** @type {FileCoverage} */ (value);
-}
-
-/**
- * Istanbul's four maps, not yet checked inside.
- * @typedef {Record<'statementMap' | 's' | 'fnMap' | 'f', Record<string, unknown>>} RawCoverage
- */
-
-/** Raw file coverage: an object with the four maps. @param {unknown} v @returns {v is RawCoverage} */
-const isRawCoverage = (v) => isObject(v) && [v.statementMap, v.s, v.fnMap, v.f].every(isObject);
-
-/** A function entry: a name and a location, and a declaration location if any. @param {unknown} v */
-const isFunctionEntry = (v) => isObject(v) && typeof v.name === 'string' && isLoc(v.loc) && optional(isLoc)(v.decl);
-
-/**
- * The id of the first entry `check` rejects, in the map's order.
- * @param {Record<string, unknown>} map @param {(v: unknown) => boolean} check
- */
-const firstFailing = (map, check) => Object.keys(map).find((id) => !check(map[id]));
-
-/** @param {RawCoverage} cov @returns {string | undefined} */
-function statementError(cov) {
-  const id = firstFailing(cov.statementMap, isLoc);
-  return id === undefined ? undefined : `statement ${id} has no start and end line`;
-}
-
-/** @param {RawCoverage} cov @returns {string | undefined} */
-function functionError(cov) {
-  const id = firstFailing(cov.fnMap, isFunctionEntry);
-  return id === undefined ? undefined : `function ${id} has no name or location`;
-}
-
-/** The statement hit counts, then the function call counts. @param {RawCoverage} cov @returns {string | undefined} */
-function countError(cov) {
-  for (const key of /** @type {const} */ (['s', 'f'])) {
-    const id = firstFailing(cov[key], isNumber);
-    if (id !== undefined) return `${key}["${id}"] is not a count`;
-  }
-  return undefined;
-}
-
-/** @param {unknown} v @returns {v is Pos} */
-const isPos = (v) => isObject(v) && typeof v.line === 'number' && optional(nullable(isNumber))(v.column);
-/** @param {unknown} v @returns {v is Loc} */
-const isLoc = (v) => isObject(v) && isPos(v.start) && isPos(v.end);
-
-/**
  * The parser's `parse` from its module (ESM, or CommonJS under `default`), or undefined.
  * @param {unknown} mod
  * @returns {((code: string, options: object) => unknown) | undefined}
@@ -393,12 +363,8 @@ function walk(node, parents, visit) {
 function findUnlocated(root) {
   /** @type {Node | null} */
   let found = null;
-  const located = (/** @type {Node} */ n) => {
-    const { loc, range } = /** @type {{ loc: unknown, range: unknown }} */ (n);
-    return isLoc(loc) && isNumber(loc.start.column) && isNumber(loc.end.column) && Array.isArray(range) && range.length === 2 && range.every(isNumber);
-  };
   walk(root, [], (n) => {
-    if (!found && !located(n)) found = n;
+    if (!found && !isLocated(n)) found = n;
   });
   return found;
 }
