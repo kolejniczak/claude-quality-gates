@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { auditSuppressions } from '../runner/mutation/suppressions.mjs';
 import { planMutation } from '../runner/mutation/plan.mjs';
-import { evaluateMutation } from '../runner/mutation/report.mjs';
+import { evaluateMutation, evaluateZeroMutants } from '../runner/mutation/report.mjs';
 
 describe('auditSuppressions: Stryker.NET', () => {
   const audit = (/** @type {string} */ text, /** @type {'all' | number[]} */ changed = 'all') =>
@@ -172,6 +172,7 @@ describe('planMutation', () => {
 const evaluate = (report, requested = ['src/a.ts'], exitCode = 0) =>
   evaluateMutation({ tool: 'StrykerJS', report, requested, toRepo: (k) => k, exitCode, breakExit: 1, audit: { suppressions: [], problems: [] } });
 const thresholds = { high: 100, low: 100 };
+const zero = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
 
 describe('evaluateMutation: a malformed report', () => {
   const position = { line: 1, column: 1 };
@@ -191,7 +192,6 @@ describe('evaluateMutation: a malformed report', () => {
 });
 
 describe('evaluateMutation: the outcome of a well-formed report', () => {
-  const zero = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
   /** @param {string} id @param {string} status @param {number} line */
   const mutant = (id, status, line) =>
     ({ id, status, mutatorName: 'Equality', location: { start: { line, column: 7 }, end: { line, column: 9 } } });
@@ -263,5 +263,62 @@ describe('evaluateMutation: the outcome of a well-formed report', () => {
     },
   ])('$name', ({ report, requested, exitCode, expected }) => {
     expect(evaluate(report, requested, exitCode)).toEqual(expected);
+  });
+});
+
+describe('evaluateZeroMutants: a run with no report because it found no mutant', () => {
+  const TWO = ['src/a.ts', 'src/b.ts'];
+  const suppressions = [
+    { file: 'src/a.ts', line: 1, mutators: ['ArrowFunction'], reason: 'the factory runs once', isNew: true },
+    { file: 'src/b.ts', line: 4, mutators: ['StringLiteral', 'Regex'], reason: 'labels only', isNew: false },
+  ];
+  const problem = { file: 'src/b.ts', line: 2, message: 'Stryker suppression disables all mutators; name the ones that cannot be killed' };
+
+  test.each([
+    {
+      name: 'every planned file instrumented, no suppression problem: SKIP, counting the files and listing the new suppressions',
+      instrumented: 2,
+      requested: TWO,
+      audit: { suppressions, problems: [] },
+      expected: {
+        status: 'SKIP',
+        skipReason: '2 files in scope, but StrykerJS produced no mutant to test (0 evaluated)',
+        details: { files: TWO, counts: zero, newSuppressions: ['src/a.ts:1 ArrowFunction: the factory runs once'], suppressions: 2 },
+      },
+    },
+    {
+      name: 'one planned file instrumented: SKIP, counted as "file"',
+      instrumented: 1,
+      requested: ['src/a.ts'],
+      audit: { suppressions: [], problems: [] },
+      expected: {
+        status: 'SKIP',
+        skipReason: '1 file in scope, but StrykerJS produced no mutant to test (0 evaluated)',
+        details: { files: ['src/a.ts'], counts: zero, newSuppressions: [], suppressions: 0 },
+      },
+    },
+    {
+      name: 'a suppression problem: FAIL with the problem as a finding',
+      instrumented: 2,
+      requested: TWO,
+      audit: { suppressions: [suppressions[1]], problems: [problem] },
+      expected: { status: 'FAIL', findings: [problem], details: { files: TWO, counts: zero, newSuppressions: [], suppressions: 1 } },
+    },
+    {
+      name: 'fewer files instrumented than planned: ERROR, even with a suppression problem',
+      instrumented: 1,
+      requested: TWO,
+      audit: { suppressions: [], problems: [problem] },
+      expected: { status: 'ERROR', error: 'StrykerJS instrumented 1 of 2 planned files: the mutate selection missed some' },
+    },
+    {
+      name: 'more files instrumented than planned: ERROR',
+      instrumented: 3,
+      requested: TWO,
+      audit: { suppressions: [], problems: [] },
+      expected: { status: 'ERROR', error: 'StrykerJS instrumented 3 of 2 planned files: the mutate selection missed some' },
+    },
+  ])('$name', ({ instrumented, requested, audit, expected }) => {
+    expect(evaluateZeroMutants({ tool: 'StrykerJS', instrumented, requested, audit })).toEqual(expected);
   });
 });

@@ -7,7 +7,7 @@ import { asString, isObject, parseJson } from '../json.mjs';
 import { trackedFiles } from '../git.mjs';
 import { auditFiles, targetLabel } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
-import { evaluateMutation } from '../mutation/report.mjs';
+import { evaluateMutation, evaluateZeroMutants } from '../mutation/report.mjs';
 import { relativeTo } from './crap.mjs';
 import { combine, inRepo, packageTool, tsPackages } from './ts-packages.mjs';
 
@@ -124,8 +124,15 @@ async function runPackage(ctx, pkg, command, plan) {
     breakExit: BREAK,
     audit: auditFiles(ctx, 'typescript', plan.files),
   });
-  return { ...base, ...outcome, details: { package: pkg.path, widened: plan.widened, ...outcome.details } };
+  return { ...base, ...withPackage(job, outcome) };
 }
+
+/**
+ * The outcome with the package and its plan's widening in front of the outcome's details.
+ * @param {PackageRun} job @param {Outcome} outcome
+ * @returns {Outcome}
+ */
+const withPackage = ({ pkg, plan }, outcome) => ({ ...outcome, details: { package: pkg.path, widened: plan.widened, ...outcome.details } });
 
 /**
  * sandbox "repo": StrykerJS copies the repository instead of the package, so tests may import
@@ -208,8 +215,8 @@ function readReport(file) {
 
 /**
  * With nothing to mutate, StrykerJS still starts its dry run, finds no related test and stops
- * without a report. Its instrumenter has already said there are no mutants: the spec's SKIP.
- * Without that line the missing report is ERROR.
+ * without a report. Its instrumenter has already said how many files it instrumented with no
+ * mutant, and the mutation module judges that count. Without that line the missing report is ERROR.
  * @param {PackageRun} job @param {import('../exec.mjs').ToolRun} run @param {unknown} readError
  * @returns {Outcome}
  */
@@ -219,29 +226,9 @@ function withoutReport(job, run, readError) {
   if (!instrumented) {
     return { reportPath: job.ctx.rel(reportFileIn(job.dir)), status: 'ERROR', error: `${job.pkg.path}: StrykerJS report cannot be read (exit ${run.exitCode}): ${errorMessage(readError)}. ${tail(output)}` };
   }
-  return zeroMutants(job, instrumented[1]);
-}
-
-/**
- * The outcome when StrykerJS instrumented `instrumented` files and found no mutant in them.
- * @param {PackageRun} job @param {string} instrumented
- * @returns {Outcome}
- */
-function zeroMutants({ ctx, pkg, plan }, instrumented) {
-  const n = plan.files.length;
-  if (Number(instrumented) !== n) {
-    return { status: 'ERROR', error: `${pkg.path}: StrykerJS instrumented ${instrumented} of ${n} planned files: the mutate selection missed some` };
-  }
-  const audit = auditFiles(ctx, 'typescript', plan.files);
-  const details = {
-    package: pkg.path,
-    files: plan.files,
-    newSuppressions: audit.suppressions.filter((s) => s.isNew).map((s) => `${s.file}:${s.line} ${s.mutators.join(',')}: ${s.reason}`),
-  };
-  if (audit.problems.length > 0) {
-    return { status: 'FAIL', findings: audit.problems.map((p) => ({ file: p.file, line: p.line, message: p.message })), details };
-  }
-  return { status: 'SKIP', skipReason: `${n} ${n === 1 ? 'file' : 'files'} in scope, but StrykerJS instrumented 0 mutants (0 evaluated)`, details };
+  const { ctx, plan } = job;
+  const outcome = evaluateZeroMutants({ tool: 'StrykerJS', instrumented: Number(instrumented[1]), requested: plan.files, audit: auditFiles(ctx, 'typescript', plan.files) });
+  return withPackage(job, outcome);
 }
 
 /**
