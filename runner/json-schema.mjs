@@ -3,6 +3,7 @@
 // exclusiveMinimum, minLength, pattern and local $ref (#/$defs/...). Unsupported keywords throw,
 // so the schema cannot silently mean more than this validator checks.
 
+import { isNumber, isObject, isString } from './json.mjs';
 import { escapeToken, unescapeToken } from './json-pointer.mjs';
 
 const SUPPORTED = new Set([
@@ -208,18 +209,10 @@ function keywordsOf(schema, where) {
 /** @param {number} n @param {string} one @param {string} many */
 const plural = (n, one, many) => (n === 1 ? one : many);
 
-/** @param {unknown} v @returns {v is Record<string, unknown>} */
-const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+// isObject, isString and isNumber come from json.mjs. isNumber accepts any number, NaN and the
+// infinities included; the "number" type is stricter.
 /** @param {unknown} v @returns {v is unknown[]} */
 const isArray = (v) => Array.isArray(v);
-/** @param {unknown} v @returns {v is string} */
-const isString = (v) => typeof v === 'string';
-/**
- * Any number, NaN and the infinities included; the "number" type is stricter.
- * @param {unknown} v
- * @returns {v is number}
- */
-const isNumber = (v) => typeof v === 'number';
 /** @param {unknown} v @returns {v is string[]} */
 const isStrings = (v) => isArray(v) && v.every(isString);
 /** @param {unknown} v @returns {v is string | string[]} */
