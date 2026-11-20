@@ -1,0 +1,25 @@
+# Runs the repo's one check command (typecheck, lint, tests) on every push and PR into main and
+# the Code Health integration branch. No external tools (cs, gitleaks, stryker) are installed:
+# tests that need them skip themselves when the tool is absent.
+name: check
+
+on:
+  push:
+    branches: [main, refactor/file-kinds-code-health]
+  pull_request:
+    branches: [main, refactor/file-kinds-code-health]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check

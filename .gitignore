@@ -1,9 +1,10 @@
 node_modules/
 .metrics/
 coverage/
-# Claude Code: local settings stay local; the quality-gates config is shared
+# Claude Code: local settings stay local; the quality-gates config and project skills are shared
 .claude/*
 !.claude/quality-gates.json
+!.claude/skills/
 .scratch/
 docs/architecture-review/
 pr.md
