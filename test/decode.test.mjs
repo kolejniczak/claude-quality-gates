@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  boolean, decode, decodeOrThrow, formatFailure, integer, listOf, nullable, nullValue, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown,
+  boolean, decode, decodeOrThrow, formatFailure, integer, listOf, nullable, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown,
 } from '../runner/decode.mjs';
 
 describe('decode', () => {
@@ -30,16 +30,15 @@ describe('decode', () => {
     expect(decode(tagged, { tag: 1 })).toMatchObject({ ok: false, pointer: '/tag', message: 'must be string' });
   });
 
-  test.each([
-    { name: 'an integer', decoder: integer, good: [3, -2], message: 'must be integer', bad: [[1.5, '1.5'], ['3', '"3"'], [null, 'null']] },
-    { name: 'null', decoder: nullValue, good: [null], message: 'must be null', bad: [[0, '0'], ['', '""'], [undefined, 'undefined']] },
-  ])('$name decoder accepts only that', ({ decoder, good, message, bad }) => {
-    expect(good.map((v) => decode(decoder, v))).toEqual(good.map((value) => ({ ok: true, value })));
-    expect(bad.map(([v]) => decode(decoder, v))).toEqual(bad.map(([, snippet]) => ({ ok: false, pointer: '', message, snippet })));
+  test('an integer is a whole number, nothing else', () => {
+    expect([3, -2].map((v) => decode(integer, v))).toEqual([{ ok: true, value: 3 }, { ok: true, value: -2 }]);
+    expect([[1.5, '1.5'], ['3', '"3"'], [null, 'null']].map(([v]) => decode(integer, v))).toEqual(
+      ['1.5', '"3"', 'null'].map((snippet) => ({ ok: false, pointer: '', message: 'must be integer', snippet })),
+    );
   });
 
-  test('a nullable field is reported as either kind', () => {
-    const rule = shape({ ruleId: optional(oneOf(string, nullValue)) });
+  test('an optional nullable field may be absent, null, or what its decoder accepts', () => {
+    const rule = shape({ ruleId: optional(nullable(string)) });
     expect([decode(rule, {}).ok, decode(rule, { ruleId: null }).ok, decode(rule, { ruleId: 'semi' }).ok]).toEqual([true, true, true]);
     expect(decode(rule, { ruleId: 5 })).toEqual({ ok: false, pointer: '/ruleId', message: 'must be string or null', snippet: '5' });
   });

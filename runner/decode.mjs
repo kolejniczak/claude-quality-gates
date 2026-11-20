@@ -132,7 +132,7 @@ export const boolean = primitive('boolean', (v) => typeof v === 'boolean');
 /** @type {Decoder<number>} a whole number */
 export const integer = primitive('number', /** @type {(v: unknown) => v is number} */ (Number.isInteger), 'integer');
 /** @type {Decoder<null>} */
-export const nullValue = primitive('null', (v) => v === null);
+const nullValue = primitive('null', (v) => v === null);
 /** @type {Decoder<unknown>} any value, present */
 export const unknown = { description: 'any value', kind: null, run: (value) => ({ ok: true, value }) };
 

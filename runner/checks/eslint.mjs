@@ -4,7 +4,7 @@ import { fileKind } from '../file-kinds.mjs';
 import { underPath } from '../glob.mjs';
 import { trackedFiles } from '../git.mjs';
 import { tail, errorMessage } from '../exec.mjs';
-import { decodeOrThrow, listOf, nullValue, number, oneOf, optional, shape, string } from '../decode.mjs';
+import { decodeOrThrow, listOf, nullable, number, optional, shape, string } from '../decode.mjs';
 import { isObject, parseJson } from '../json.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
 import { relativeTo } from './crap.mjs';
@@ -12,7 +12,7 @@ import { dependsOn } from './prettier.mjs';
 
 // The part of ESLint's JSON formatter output the check reads.
 const eslintMessage = shape({
-  ruleId: optional(oneOf(string, nullValue)),
+  ruleId: optional(nullable(string)),
   severity: optional(number),
   line: optional(number),
   message: string,
