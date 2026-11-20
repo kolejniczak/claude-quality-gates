@@ -503,7 +503,12 @@ describe('codescene', () => {
 
   test('a delta result without a name is ERROR, not silently replaced by cs review', async () => {
     const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [{ 'new-score': 7.2, findings: [] }] }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/cs delta output cannot be read \(a result without a name/) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error:
+        'cs delta output cannot be read (a result without a name, or with a malformed score or finding: {"new-score":7.2,"findings":[]}): ' +
+        '{"metadata":{"status":"issues-found"},"results":[{"new-score":7.2,"findings":[]}]}',
+    });
   });
 
   test('a cs at a version other than the pinned one is ERROR', async () => {

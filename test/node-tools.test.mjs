@@ -36,16 +36,11 @@ describe('findLock', () => {
     expect(() => findLock(dir, dir)).toThrow(/is lockfileVersion 1; the runner reads version 2 or 3/);
   });
 
-  test('a lock entry of the wrong shape is a NodeToolError', () => {
-    // It used to be read as is: a numeric version only failed later, as a version mismatch.
-    const dir = pkgDir({ lockfileVersion: 3, packages: { '': {}, 'node_modules/foo': { version: 1 } } });
-    expect(() => findLock(dir, dir)).toThrow(NodeToolError);
-    expect(() => findLock(dir, dir)).toThrow('packages["node_modules/foo"] is not a valid entry');
-  });
-
+  // A lock entry of the wrong shape used to be read as is: a numeric version only failed later, as a version mismatch.
   test.each([
     ['not a JSON object', [1], 'not a JSON object'],
     ['packages that is not an object', { lockfileVersion: 3, packages: 'x' }, '"packages" is not an object'],
+    ['an entry of the wrong shape', { lockfileVersion: 3, packages: { '': {}, 'node_modules/foo': { version: 1 } } }, 'packages["node_modules/foo"] is not a valid entry'],
   ])('a lock that is %s cannot be read', (_, lock, reason) => {
     const dir = pkgDir(lock);
     expect(() => findLock(dir, dir)).toThrow(nodeToolError(`${join(dir, 'package-lock.json')} cannot be read: ${reason}`));

@@ -119,26 +119,28 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
     expect(score({ coverage: undefined })).toMatchObject({ status: 'ERROR', error: matching(/web\/src\/fixture\.tsx: no Istanbul coverage for this file/) });
   });
 
-  test('coverage that is not Istanbul file coverage', () => {
-    expect(score({ coverage: { path: 'src/fixture.tsx' } })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: no statementMap, s, fnMap or f/) });
-  });
-
-  test('a statement without a start line', () => {
-    const cov = coverage();
-    const malformed = { ...cov, statementMap: { ...cov.statementMap, 0: { start: { column: 17 }, end: { line: 2, column: null } } } };
-    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: statement 0 has no start and end line/) });
-  });
-
-  test('a function without a location', () => {
-    const cov = coverage();
-    const malformed = { ...cov, fnMap: { ...cov.fnMap, 1: { name: cov.fnMap['1'].name, decl: cov.fnMap['1'].decl } } };
-    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: function 1 has no name or location/) });
-  });
-
-  test('a hit count that is not a number', () => {
-    const cov = coverage();
-    const malformed = { ...cov, s: { ...cov.s, 0: '1' } };
-    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: s\["0"\] is not a count/) });
+  /** @typedef {ReturnType<typeof coverage>} Cov */
+  test.each([
+    ['coverage that is not Istanbul file coverage', () => ({ path: 'src/fixture.tsx' }), 'no statementMap, s, fnMap or f'],
+    [
+      'a statement without a start line',
+      (/** @type {Cov} */ cov) => ({ ...cov, statementMap: { ...cov.statementMap, 0: { start: { column: 17 }, end: { line: 2, column: null } } } }),
+      'statement 0 has no start and end line',
+    ],
+    [
+      'a function without a location',
+      (/** @type {Cov} */ cov) => ({ ...cov, fnMap: { ...cov.fnMap, 1: { name: cov.fnMap['1'].name, decl: cov.fnMap['1'].decl } } }),
+      'function 1 has no name or location',
+    ],
+    ['a hit count that is not a number', (/** @type {Cov} */ cov) => ({ ...cov, s: { ...cov.s, 0: '1' } }), 's["0"] is not a count'],
+  ])('%s is malformed Istanbul coverage', (_, malformed, reason) => {
+    expect(score({ coverage: malformed(coverage()) })).toEqual({
+      status: 'ERROR',
+      functions: [],
+      findings: [],
+      synthetic: [],
+      error: `web/src/fixture.tsx: malformed Istanbul coverage: ${reason}`,
+    });
   });
 
   test('a parser that returns no syntax tree', () => {
