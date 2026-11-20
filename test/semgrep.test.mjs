@@ -121,8 +121,10 @@ describe('semgrep', () => {
   });
 
   test.each([
-    { name: 'quotes stderr', o: { stdout: 'scanning\n', stderr: 'fatal: bad config\n' }, error: 'semgrep exited 7: fatal: bad config' },
+    // The tool step's tail rule (ticket 04): stdout, then stderr. It quoted only stderr before.
+    { name: 'quotes stdout, then stderr', o: { stdout: 'scanning\n', stderr: 'fatal: bad config\n' }, error: 'semgrep exited 7: scanning\nfatal: bad config' },
     { name: 'quotes stdout when stderr is empty', o: { stdout: 'scanning\nout of memory\n' }, error: 'semgrep exited 7: scanning\nout of memory' },
+    { name: 'quotes stderr when stdout is empty', o: { stderr: 'fatal: bad config\n' }, error: 'semgrep exited 7: fatal: bad config' },
     { name: 'quotes nothing when there is no output', o: {}, error: 'semgrep exited 7: ' },
   ])('a semgrep failure exit is ERROR that $name', async ({ o, error }) => {
     expect(errorOutcome(await semgrepCheck({ ...o, exit: 7 }))).toEqual(semgrepError(error));
