@@ -157,6 +157,86 @@ describe('toolStep', () => {
     expect(ran).toBe(false);
   });
 
+  test('without an exit-code table, exec hands back every run, a killed one included', async () => {
+    const { ctx } = fakeContext({ exitCode: null, stdout: 'out' });
+    const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+      const run = await step.exec([], {});
+      return { status: 'PASS', details: { exitCode: run.exitCode, stdout: run.stdout } };
+    });
+    expect(outcome).toEqual({ status: 'PASS', details: { exitCode: null, stdout: 'out' }, toolVersion: 'semgrep 1.2.3' });
+  });
+
+  test('quote gives the output an ERROR quotes, for a check that writes its own message', async () => {
+    const { ctx } = fakeContext({ exitCode: 3, stdout: 'Build started.', stderr: 'host crashed\n' });
+    const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+      const run = await step.exec([], {});
+      return { status: 'FAIL', findings: [{ message: `exited ${run.exitCode}: ${step.quote(run)}` }] };
+    });
+    expect(outcome).toEqual({ status: 'FAIL', findings: [{ message: 'exited 3: Build started.\nhost crashed' }], toolVersion: 'semgrep 1.2.3' });
+  });
+
+  test('fail ends the check with its ERROR, from wherever in the check it is called', async () => {
+    const { ctx } = fakeContext();
+    const checkProject = (/** @type {import('../runner/tool-step.mjs').ToolStep} */ step) => step.fail('web/tsconfig.json: TS5058: no such file');
+    let continued = false;
+    const outcome = await toolStep(ctx, 'semgrep', (step) => {
+      step.reportAt('semgrep.json');
+      checkProject(step);
+      continued = true;
+      return Promise.resolve({ status: 'PASS' });
+    });
+    expect(outcome).toEqual({ status: 'ERROR', error: 'web/tsconfig.json: TS5058: no such file', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+    expect(continued).toBe(false);
+  });
+
+  describe('a tool the check resolves itself', () => {
+    const dotnet = { label: 'dotnet', command: ['/sdk/dotnet'], toolVersion: 'dotnet 10.0.400' };
+
+    test('is resolved before the check\'s own code, and its toolVersion and command are used', async () => {
+      const { ctx, calls } = fakeContext();
+      /** @type {string[]} */
+      const order = [];
+      const resolve = () => {
+        order.push('resolve');
+        return Promise.resolve(dotnet);
+      };
+      const outcome = await toolStep(ctx, resolve, async (step) => {
+        order.push('body');
+        await step.exec(['test'], { exitCodes: [0] });
+        return { status: 'PASS' };
+      });
+      expect(order).toEqual(['resolve', 'body']);
+      expect(calls).toEqual([{ command: ['/sdk/dotnet'], args: ['test'], options: {} }]);
+      expect(outcome).toEqual({ status: 'PASS', toolVersion: 'dotnet 10.0.400' });
+    });
+
+    test.each([
+      { name: 'an exit code not in the table', write: undefined, error: 'web: tsc exited 2: crashed' },
+      { name: 'a report that cannot be read', write: writes('not json'), error: `web: tsc report cannot be read: Unexpected token 'o', "not json" is not valid JSON` },
+    ])('names it by its label in the ERROR of $name', async ({ write, error }) => {
+      const { ctx } = fakeContext({ exitCode: write ? 0 : 2, stdout: 'crashed' }, write);
+      const tsc = { label: 'web: tsc', command: ['tsc'], toolVersion: 'typescript 5.6.3' };
+      const outcome = await toolStep(ctx, () => Promise.resolve(tsc), async (step) => {
+        const file = step.reportAt('tsc.json');
+        await step.exec(['--output', file], { exitCodes: [0] });
+        return { status: 'PASS', details: step.readReport(report) };
+      });
+      expect(outcome).toEqual({ status: 'ERROR', error, toolVersion: 'typescript 5.6.3', reportPath: 'tsc.json' });
+    });
+
+    test('a failure to resolve it throws, and the check\'s own code does not run', async () => {
+      const { ctx } = fakeContext();
+      const missing = new Error('dotnet is not installed');
+      let ran = false;
+      const run = toolStep(ctx, () => Promise.reject(missing), () => {
+        ran = true;
+        return Promise.resolve({ status: 'PASS' });
+      });
+      await expect(run).rejects.toBe(missing);
+      expect(ran).toBe(false);
+    });
+  });
+
   test("an error the check's own code throws is not turned into an outcome", async () => {
     const { ctx } = fakeContext();
     const bug = new Error('bug');

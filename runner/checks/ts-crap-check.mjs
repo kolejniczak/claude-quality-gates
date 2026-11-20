@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { fileKind } from '../file-kinds.mjs';
 import { asString, isObject, parseJson } from '../json.mjs';
 import { lockedPackage } from '../node-tools.mjs';
+import { toolStep } from '../tool-step.mjs';
 import { upstreamCoverage } from './coverage.mjs';
 import { displayScore, relativeTo } from './crap.mjs';
 import { parserFrom, scoreTsCrap } from './ts-crap.mjs';
@@ -13,6 +14,7 @@ import { tsPackages } from './ts-packages.mjs';
 const PARSER = '@typescript-eslint/typescript-estree';
 
 /** @typedef {import('./ts-crap.mjs').ScoredFunction} ScoredFunction @typedef {import('./ts-crap.mjs').TsCrapResult} TsCrapResult */
+/** @typedef {{ version: string, parse: (code: string, options: object) => unknown }} Parser a package's typescript-estree */
 
 /**
  * What the scored packages add up to. files: what ts-crap.json records; findings: functions over
@@ -33,26 +35,45 @@ export const tsCrapCheck = {
     const packages = tsPackages(ctx);
     // The parser comes from each package's own node_modules at its locked version, so the runner
     // keeps no runtime dependency. Resolve it first: a skip must not hide a missing parser.
+    /** @type {Parser[]} */
     const parsers = [];
     for (const pkg of packages) parsers.push(await loadParser(ctx.repoRoot, pkg.dir));
-    const toolVersion = [...new Set(parsers.map((p) => `${PARSER} ${p.version}`))].join(', ');
-
-    const upstream = upstreamCoverage(ctx, 'vitest');
-    if ('outcome' in upstream) return { ...upstream.outcome, toolVersion };
-    const coverageOf = new Map(upstream.coverage.map((c) => [c.package, c.file]));
-
-    /** @type {Scores} */
-    const scores = { files: [], findings: [], synthetic: [] };
-    for (const [i, pkg] of packages.entries()) {
-      const scored = scorePackage(ctx, pkg, coverageOf.get(pkg.path), parsers[i].parse);
-      if ('error' in scored) return { status: 'ERROR', toolVersion, error: scored.error };
-      scores.files.push(...scored.files);
-      scores.findings.push(...scored.findings);
-      scores.synthetic.push(...scored.synthetic);
-    }
-    return buildOutcome(ctx, toolVersion, scores);
+    return toolStep(ctx, () => Promise.resolve(parserTool(parsers)), (step) => Promise.resolve(scoreChanged(ctx, step, packages, parsers)));
   },
 };
+
+/**
+ * Scores the changed functions of every package from vitest's coverage in this run.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @param {import('../tool-step.mjs').ToolStep} step
+ * @param {import('./ts-packages.mjs').TsPackage[]} packages
+ * @param {Parser[]} parsers one per package
+ * @returns {import('../run.mjs').Outcome}
+ */
+function scoreChanged(ctx, step, packages, parsers) {
+  const upstream = upstreamCoverage(ctx, 'vitest');
+  if ('outcome' in upstream) return upstream.outcome;
+  const coverageOf = new Map(upstream.coverage.map((c) => [c.package, c.file]));
+
+  /** @type {Scores} */
+  const scores = { files: [], findings: [], synthetic: [] };
+  for (const [i, pkg] of packages.entries()) {
+    const scored = scorePackage(ctx, pkg, coverageOf.get(pkg.path), parsers[i].parse);
+    if ('error' in scored) return { status: 'ERROR', error: scored.error };
+    scores.files.push(...scored.files);
+    scores.findings.push(...scored.findings);
+    scores.synthetic.push(...scored.synthetic);
+  }
+  return buildOutcome(ctx, step, scores);
+}
+
+/**
+ * The packages' parsers as the tool step takes them. The parser runs in this process, so there is
+ * no command; its versions, one per package, are the tool version.
+ * @param {Parser[]} parsers
+ * @returns {import('../tool-step.mjs').ResolvedTool}
+ */
+const parserTool = (parsers) => ({ label: PARSER, command: [], toolVersion: [...new Set(parsers.map((p) => `${PARSER} ${p.version}`))].join(', ') });
 
 /**
  * Scores the package's changed source files from its Vitest coverage; the first error stops it.
@@ -97,18 +118,15 @@ function scorePackage(ctx, pkg, coverageFile, parse) {
 /**
  * Writes ts-crap.json and judges the changed functions: SKIP when none changed, else FAIL on a finding.
  * @param {import('../run.mjs').CheckContext} ctx
- * @param {string} toolVersion
+ * @param {import('../tool-step.mjs').ToolStep} step
  * @param {Scores} scores
  * @returns {import('../run.mjs').Outcome}
  */
-function buildOutcome(ctx, toolVersion, { files, findings, synthetic }) {
+function buildOutcome(ctx, step, { files, findings, synthetic }) {
   const scored = files.flatMap((f) => f.functions.filter((fn) => fn.changed).map((fn) => ({ ...fn, file: f.file })));
-  const reportFile = join(ctx.outDir, 'ts-crap.json');
-  writeFileSync(reportFile, `${JSON.stringify({ limit: ctx.config.checks['ts-crap'].limit, files }, null, 2)}\n`);
-  const base = { toolVersion, reportPath: ctx.rel(reportFile) };
-  if (scored.length === 0) return { ...base, status: 'SKIP', skipReason: 'no changed function in the TypeScript packages' };
+  writeFileSync(step.reportAt('ts-crap.json'), `${JSON.stringify({ limit: ctx.config.checks['ts-crap'].limit, files }, null, 2)}\n`);
+  if (scored.length === 0) return { status: 'SKIP', skipReason: 'no changed function in the TypeScript packages' };
   return {
-    ...base,
     status: findings.length ? 'FAIL' : 'PASS',
     findings,
     details: {
@@ -122,7 +140,7 @@ function buildOutcome(ctx, toolVersion, { files, findings, synthetic }) {
 /**
  * typescript-estree from the package's node_modules, at the version its lock file pins.
  * @param {string} repoRoot @param {string} pkgDir
- * @returns {Promise<{ version: string, parse: (code: string, options: object) => unknown }>}
+ * @returns {Promise<Parser>}
  */
 async function loadParser(repoRoot, pkgDir) {
   const { version } = lockedPackage(repoRoot, pkgDir, PARSER);
