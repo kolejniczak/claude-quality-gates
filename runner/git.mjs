@@ -42,4 +42,9 @@ export function revParse(cwd, ref) {
   return r.ok ? r.stdout.trim() : null;
 }
 
+/** Files git knows of or would add (tracked plus untracked, not ignored). @param {string} repoRoot */
+export function trackedFiles(repoRoot) {
+  return git(repoRoot, ['ls-files', '-co', '--exclude-standard', '-z']).stdout.split('\0').filter(Boolean);
+}
+
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
