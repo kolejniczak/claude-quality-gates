@@ -462,11 +462,12 @@ describe('dotnet-tests and crap', () => {
     expect(result('crap')).toMatchObject({ status: 'ERROR', error: matching(/not trusted/) });
   });
 
-  test('a failing run with no failure line FAILs quoting the end of its output', async () => {
+  // The tool step's tail rule: the end of stdout, then stderr (it quoted stdout alone before).
+  test('a failing run with no failure line FAILs quoting the end of its stdout, then stderr', async () => {
     const repo = gateRepo({ tools: { dotnet: dotnetTool(3, `process.stdout.write('Build started.'); process.stderr.write('host crashed');`) } });
     changeCalcLine(repo, 21);
     const { result } = await repo.gate(only('dotnet-tests'));
-    const findings = [{ message: 'dotnet test exited 3: Build started.' }];
+    const findings = [{ message: 'dotnet test exited 3: Build started.\nhost crashed' }];
     expect(outcome(result('dotnet-tests'))).toEqual(wholeOutcome({ status: 'FAIL', toolVersion: DOTNET, reportPath: COVERAGE_DIR, findings }));
   });
 
