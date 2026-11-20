@@ -6,28 +6,42 @@ import { matching } from './support/match.mjs';
 import { canSymlink } from './support/symlinks.mjs';
 
 /**
- * A fake `cs review` per file: its score, a stderr/exit pair for a review that fails, `{ raw }`:
- * exactly what `cs review` prints for it, or `{ hang: true }`: a review that never finishes.
- * @typedef {Record<string, number | null | { stderr: string, exit: number } | { raw: unknown } | { hang: true }>} ReviewFake
+ * Exactly what a fake cs subcommand prints, and its exit code.
+ * @typedef {{ stdout?: string, stderr?: string, exit: number }} Printed
  */
 
 /**
- * A fake `cs`. `auth` is what `cs auth status --output-format json` prints; `delta` is the JSON
- * `cs delta` prints (or a stderr/exit pair); `review` is the per-file `cs review` fake (see ReviewFake).
- * @param {{ version?: string, auth?: object | null, delta?: unknown, review?: ReviewFake }} o
+ * A fake `cs review` per file: its score, a Printed for a review that fails, `{ raw }`:
+ * exactly what `cs review` prints for it, or `{ hang: true }`: a review that never finishes.
+ * @typedef {Record<string, number | null | Printed | { raw: unknown } | { hang: true }>} ReviewFake
+ */
+
+/**
+ * A fake `cs`. `version` is the version it reports, or a Printed for `cs version`; `auth` is what
+ * `cs auth status --output-format json` prints as JSON, a Printed, or null for a licence failure;
+ * `delta` is the JSON `cs delta` prints (or a Printed); `review` is the per-file `cs review` fake
+ * (see ReviewFake).
+ * @param {{ version?: string | Printed, auth?: object | null, delta?: unknown, review?: ReviewFake }} o
  */
 const cs = (o = {}) => `const out = (v) => console.log(typeof v === 'string' ? v : JSON.stringify(v));
-if (args[0] === 'version') { out('cs version ${o.version ?? '1.0.58'} (b2580d71be8fbfd6a496d7a007062c0c81cd2b60)'); process.exit(0); }
-if (args[0] === 'auth') { ${o.auth === null ? "console.error('License check failed: [401] The user must reauthorize.'); process.exit(1);" : `out(${JSON.stringify(JSON.stringify(o.auth ?? { status: 'signed_in' }))}); process.exit(0);`} }
+const printed = (v) => v !== null && typeof v === 'object' && 'exit' in v;
+const answer = (v) => { if (v.stdout) console.log(v.stdout); if (v.stderr) console.error(v.stderr); process.exit(v.exit); };
+const version = ${JSON.stringify(typeof o.version === 'object' ? o.version : `cs version ${o.version ?? '1.0.58'} (b2580d71be8fbfd6a496d7a007062c0c81cd2b60)`)};
+if (args[0] === 'version') { if (printed(version)) answer(version); out(version); process.exit(0); }
+if (args[0] === 'auth') {
+  const a = ${JSON.stringify(o.auth === null ? { stderr: 'License check failed: [401] The user must reauthorize.', exit: 1 } : (o.auth ?? { status: 'signed_in' }))};
+  if (printed(a)) answer(a);
+  out(a); process.exit(0);
+}
 if (args[0] === 'delta') {
   const d = ${JSON.stringify(o.delta ?? { metadata: { status: 'no-issues-found' }, results: [] })};
-  if (d.stderr) { console.error(d.stderr); process.exit(d.exit); }
+  if (printed(d)) answer(d);
   out(d); process.exit(0);
 }
 if (args[0] === 'review') {
   const scores = ${JSON.stringify(o.review ?? {})};
   const s = args.at(-1) in scores ? scores[args.at(-1)] : 10;
-  if (s && s.stderr) { console.error(s.stderr); process.exit(s.exit); }
+  if (printed(s)) answer(s);
   if (s && s.hang) setTimeout(() => {}, 60000);
   else { out(s !== null && typeof s === 'object' ? s.raw : { score: s, review: [] }); process.exit(0); }
 } else {
@@ -483,5 +497,56 @@ describe('codescene', () => {
   test('a cs at a version other than the pinned one is ERROR', async () => {
     const repo = csRepo({ cs: cs({ version: '1.0.29' }) });
     expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/1\.0\.29 is installed; the plugin pins 1\.0\.58/) });
+  });
+
+  test('a licence failure while reading the cs version is SKIP, naming the licence', async () => {
+    const repo = csRepo({ cs: cs({ version: { stderr: 'License check failed: [401] The user must reauthorize.', exit: 1 } }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'SKIP',
+      toolVersion: null,
+      skipReason: 'cs has no valid licence (License check failed: [401] The user must reauthorize.); Code Health not checked',
+    });
+  });
+
+  test.each([
+    ['an exit without a licence message', { stderr: 'auth broke', exit: 3 }, 'cs auth status exited 3: auth broke'],
+    ['an exit with only stdout', { stdout: 'auth broke on stdout', exit: 3 }, 'cs auth status exited 3: auth broke on stdout'],
+    ['JSON that is not an object', ['signed_in'], 'cs auth status output cannot be read: ["signed_in"]'],
+    ['output that is not JSON', { stdout: 'signed in', exit: 0 }, 'cs auth status output cannot be read: signed in'],
+  ])('cs auth status with %s is ERROR', async (_, auth, error) => {
+    const repo = csRepo({ cs: cs({ auth }) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', toolVersion: 'cs 1.0.58', error });
+  });
+
+  test.each([
+    ['cs delta exiting with only stdout', { stdout: 'delta broke on stdout', exit: 2 }, {}, 'cs delta exited 2: delta broke on stdout'],
+    ['cs delta output without a results list', { metadata: {} }, {}, 'cs delta output cannot be read (no results list): {"metadata":{}}'],
+    ['cs review exiting with only stdout', noIssues, { 'app/src/Demo.Core/Calc.cs': { stdout: 'review broke on stdout', exit: 2 } }, 'cs review app/src/Demo.Core/Calc.cs exited 2: review broke on stdout'],
+  ])('%s is ERROR', async (_, delta, review, error) => {
+    const repo = csRepo({ cs: result(delta, review) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', toolVersion: 'cs 1.0.58', error });
+  });
+
+  test('a delta finding without a category is left out of the finding text', async () => {
+    const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Calc.cs', 'new-score': 9.1, findings: [{}, { category: 'Complex Method' }] }] };
+    const repo = csRepo({ cs: result(delta) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: 'app/src/Demo.Core/Calc.cs', message: 'Code Health 9.1 < 10: Complex Method' }] });
+  });
+
+  test('no changed .NET or TypeScript source file is SKIP, and cs delta does not run', async () => {
+    const repo = gateRepo({ tools: { cs: result(noIssues) } });
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('docs/readme.md', 'changed\n');
+    repo.commitAll('docs only');
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'SKIP', toolVersion: 'cs 1.0.58', skipReason: 'no changed .NET or TypeScript source file in scope' });
+    expect(repo.calls('cs').map((c) => c[0])).not.toContain('delta');
+  });
+
+  test('a scope over the whole history has no base commit for cs delta: ERROR', async () => {
+    const repo = gateRepo({ tools: { cs: result(noIssues) }, config: { baseBranch: 'no-such-branch' } });
+    repo.write('app/src/Demo.Core/Money.cs', 'class Money { }\n');
+    repo.commitAll('money');
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', toolVersion: 'cs 1.0.58', error: 'cs delta needs a base commit; this scope has none (whole history)' });
+    expect(repo.calls('cs').map((c) => c[0])).not.toContain('delta');
   });
 });
