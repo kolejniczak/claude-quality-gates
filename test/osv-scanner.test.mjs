@@ -94,6 +94,31 @@ describe('osv-scanner check: reading the report', () => {
   });
 });
 
+describe('osv-scanner check: a report it cannot read', () => {
+  const CANNOT = 'osv-scanner report cannot be read: ';
+  const BAD = `${CANNOT}a result with a malformed source, package, group or vulnerability: `;
+  const long = 'x'.repeat(300);
+  test.each([
+    { name: 'a report that is not JSON', text: 'not json', error: `${CANNOT}Unexpected token 'o', "not json" is not valid JSON` },
+    { name: 'a report that is not an object', text: 'null', error: `${CANNOT}no results array` },
+    { name: 'a report without results', report: {}, error: `${CANNOT}no results array` },
+    { name: 'results that is not a list', report: { results: {} }, error: `${CANNOT}no results array` },
+    { name: 'a source path that is not a string', report: { results: [{ source: { path: 5 } }] }, error: `${BAD}{"source":{"path":5}}` },
+    { name: 'packages that is not a list', report: { results: [{ packages: {} }] }, error: `${BAD}{"packages":{}}` },
+    { name: 'a package name that is not a string', report: lockReport({ package: { name: 1 } }), error: `${BAD}{"source":{"path":"packages.lock.json"},"packages":[{"package":{"name":1}}]}` },
+    { name: 'group ids that are not strings', report: lockReport({ groups: [{ ids: [1] }] }), error: `${BAD}{"source":{"path":"packages.lock.json"},"packages":[{"groups":[{"ids":[1]}]}]}` },
+    { name: 'a vulnerability without an id', report: lockReport({ vulnerabilities: [{}] }), error: `${BAD}{"source":{"path":"packages.lock.json"},"packages":[{"vulnerabilities":[{}]}]}` },
+    {
+      name: 'a bad result after a good one, cut to 200 characters',
+      report: { results: [{}, { packages: [{ package: { name: long, version: 1 } }] }] },
+      error: `${BAD}{"packages":[{"package":{"name":"${'x'.repeat(167)}`,
+    },
+  ])('$name is ERROR', async ({ error, ...options }) => {
+    const { result, reportPath } = await runOsv(options);
+    expect(result).toMatchObject({ status: 'ERROR', error, toolVersion: 'osv-scanner 2.7.1', reportPath, details: { config: null, exceptions: [] }, findings: [] });
+  });
+});
+
 /** An exception with every field, for a test to change. @param {string} kind @param {string} id */
 const exception = (kind, id) => ({ kind, id, package: '', reason: '', effectiveUntil: '' });
 

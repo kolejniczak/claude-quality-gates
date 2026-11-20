@@ -410,7 +410,7 @@ describe('jscpd', () => {
     const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
-    expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: matching(/jscpd report has a duplicate without lines, or files/) });
+    expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: 'jscpd report has a duplicate without lines, or files with name, start and end: {"lines":12,"isNew":true}' });
   });
 });
 

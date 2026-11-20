@@ -27,12 +27,12 @@ console.error('fatal: bad revision'); process.exit(1);`,
 };
 
 /**
- * A fake osv-scanner 2.7.1 that writes `report` as its JSON report, writes `stderr` and `stdout`
- * and exits `code`.
- * @param {{ report?: unknown, code?: number, stderr?: string, stdout?: string }} [options]
+ * A fake osv-scanner 2.7.1 that writes `report` as its JSON report (or `text` verbatim in its
+ * place), writes `stderr` and `stdout` and exits `code`.
+ * @param {{ report?: unknown, text?: string, code?: number, stderr?: string, stdout?: string }} [options]
  */
-export const osvTool = ({ report = { results: [] }, code = 0, stderr = '', stdout = '' } = {}) => `if (args[0] === '--version') { console.log('osv-scanner version: 2.7.1'); process.exit(0); }
-fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))});
+export const osvTool = ({ report = { results: [] }, text = JSON.stringify(report), code = 0, stderr = '', stdout = '' } = {}) => `if (args[0] === '--version') { console.log('osv-scanner version: 2.7.1'); process.exit(0); }
+fs.writeFileSync(arg('--output-file'), ${JSON.stringify(text)});
 process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
 
 /**
