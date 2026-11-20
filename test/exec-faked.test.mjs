@@ -41,6 +41,7 @@ describe('findOnPath', () => {
     { name: 'Windows: PATHEXT defaults to .COM;.EXE;.BAT;.CMD', platform: 'win32', files: ['tool.cmd'], env: {}, found: 'tool.cmd' },
     { name: 'Windows: an extension from PATHEXT is lower-cased', platform: 'win32', files: ['tool.exe'], env: { PATHEXT: '.EXE' }, found: 'tool.exe' },
     { name: 'Windows: a bare name without an extension is not a match', platform: 'win32', files: ['tool'], env: { PATHEXT: '.EXE' }, found: null },
+    { name: 'Windows: an empty PATHEXT entry does not match the bare name', platform: 'win32', files: ['tool'], env: { PATHEXT: ';.EXE;' }, found: null },
     { name: 'POSIX: the bare name matches', platform: 'linux', files: ['tool'], env: { PATHEXT: '.EXE' }, found: 'tool' },
     { name: 'POSIX: PATHEXT is ignored', platform: 'linux', files: ['tool.exe'], env: { PATHEXT: '.EXE' }, found: null },
     { name: 'a name that is nowhere is null', platform: 'win32', files: ['other.exe'], env: {}, found: null },
