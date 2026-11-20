@@ -299,10 +299,12 @@ describe('manual scope', () => {
 // How the patch walk reads a file's `+++` header. git ends a name that contains a space with a
 // tab, which the walk strips; a non-ASCII name matches, since git runs with core.quotePath=false.
 // An added line starting `++ ` also starts `+++ ` in the patch, but it comes after the header, so
-// it names no file, whichever file its text names.
+// it names no file, whichever file its text names. A header that names no listed file, as with a
+// diff.dstPrefix the runner does not override, leaves that file wholly changed. That row sets the
+// prefix in the test repo, with diff.noprefix and diff.mnemonicPrefix off, which would otherwise win.
 describe('changed lines and the +++ header', () => {
   const lines2And9 = (/** @type {string} */ two, /** @type {string} */ nine) => replaceLine(replaceLine(lines(10), 2, two), 9, nine);
-  /** @type {{ name: string, edits: Record<string, string>, expected: Record<string, number[]> }[]} */
+  /** @type {{ name: string, config?: Record<string, string>, edits: Record<string, string>, expected: Record<string, number[] | 'all'> }[]} */
   const rows = [
     { name: 'a non-ASCII name, which git does not quote', edits: { 'app/é.cs': replaceLine(lines(10), 3, 'x') }, expected: { 'app/é.cs': [3] } },
     { name: 'a name with a space, which git ends with a tab', edits: { 'app/s p.cs': replaceLine(lines(10), 3, 'x') }, expected: { 'app/s p.cs': [3] } },
@@ -313,9 +315,16 @@ describe('changed lines and the +++ header', () => {
       edits: { 'app/n.cs': lines2And9('++ app/o.cs', 'y'), 'app/o.cs': replaceLine(lines(10), 5, 'z') },
       expected: { 'app/n.cs': [2, 9], 'app/o.cs': [5] },
     },
+    {
+      name: 'a header naming no listed file, under a diff.dstPrefix',
+      config: { 'diff.noprefix': 'false', 'diff.mnemonicPrefix': 'false', 'diff.dstPrefix': 'new/' },
+      edits: { 'app/n.cs': lines2And9('x', 'y') },
+      expected: { 'app/n.cs': 'all' },
+    },
   ];
-  test.each(rows)('$name', ({ edits, expected }) => {
+  test.each(rows)('$name', ({ config = {}, edits, expected }) => {
     const repo = baseRepo();
+    for (const [key, value] of Object.entries(config)) repo.git('config', key, value);
     for (const file of Object.keys(edits)) repo.write(file, lines(10));
     repo.commitAll('add');
     repo.git('checkout', '-q', '-b', 'feature');
