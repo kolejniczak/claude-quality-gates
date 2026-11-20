@@ -76,7 +76,7 @@ export const MUTATION_CHECKS = ['stryker-net', 'stryker-js'];
  *   mode: import('./config.mjs').Mode,
  *   base?: string,
  *   only?: string[],
- *   require?: string[],
+ *   required?: string[],
  *   reportOnly?: boolean,
  *   mutateTarget?: import('./mutation/plan.mjs').MutateTarget,
  *   log?: (line: string) => void,
@@ -90,8 +90,8 @@ export async function runGates(input) {
     startedAt: startedAt.toISOString(),
     mode: input.mode,
     reportOnly: Boolean(input.reportOnly),
-    /** Checks whose SKIP blocks (--require). */
-    require: input.require ?? [],
+    /** Checks that must run and not SKIP (--require). */
+    required: input.required ?? [],
     repoRoot: input.repoRoot,
     /** @type {string | null} */ scope: null,
     /** @type {string | null} */ stateId: null,
@@ -164,10 +164,8 @@ export async function runGates(input) {
   /** @type {CheckContext['handoffs']} */
   const handoffs = new Map();
   for (const check of CHECKS) {
-    if (!check.applies(config)) continue;
+    if (!selects(check, config, input.mode, input.only)) continue;
     const policy = config.checks[check.name];
-    if (!policy.runOn.includes(input.mode)) continue;
-    if (input.only && !input.only.includes(check.name)) continue;
     const outDir = join(runDir, check.name);
     rmSync(outDir, { recursive: true, force: true });
     mkdirSync(outDir, { recursive: true });
@@ -204,10 +202,10 @@ export async function runGates(input) {
   }
 
   report.verdict = verdict(report.results);
-  const requiredSkips = report.results.filter((r) => r.status === 'SKIP' && report.require.includes(r.check));
-  if (requiredSkips.length > 0) {
+  const problem = requiredProblem(results, report.required, config, input.mode);
+  if (problem) {
     report.verdict = 'BLOCK';
-    report.error = requiredSkips.map((r) => `${r.check} was required but SKIPped: ${r.skipReason}`).join('; ');
+    report.error = problem;
   }
   const reportFile = join(runDir, 'result.json');
   report.reportPath = relative(input.repoRoot, reportFile).replaceAll('\\', '/');
@@ -223,6 +221,41 @@ export async function runGates(input) {
  */
 export function verdict(results) {
   return results.some((r) => r.required && (r.status === 'FAIL' || r.status === 'ERROR')) ? 'BLOCK' : 'PASS';
+}
+
+/**
+ * Whether the run runs a check: the repo's stacks configure it, the mode runs it, and --only, if given, names it.
+ * @param {Check} check @param {import('./config.mjs').Config} config
+ * @param {import('./config.mjs').Mode} mode @param {string[] | undefined} only
+ */
+function selects(check, config, mode, only) {
+  return check.applies(config) && config.checks[check.name].runOn.includes(mode) && (!only || only.includes(check.name));
+}
+
+/**
+ * Why the --require checks block the run: one SKIPped or did not run; undefined when each ran and did not SKIP.
+ * @param {Map<string, CheckResult>} results
+ * @param {string[]} required
+ * @param {import('./config.mjs').Config} config
+ * @param {import('./config.mjs').Mode} mode
+ * @returns {string | undefined}
+ */
+function requiredProblem(results, required, config, mode) {
+  const problems = required.flatMap((name) => {
+    const result = results.get(name);
+    if (!result) return [`${name} was required but did not run: ${whyNotRun(name, config, mode)}`];
+    return result.status === 'SKIP' ? [`${name} was required but SKIPped: ${result.skipReason}`] : [];
+  });
+  return problems.length > 0 ? problems.join('; ') : undefined;
+}
+
+/**
+ * Why a check the run selected did not run: the repo's stacks do not configure it, or the mode does not run it.
+ * @param {string} name @param {import('./config.mjs').Config} config @param {import('./config.mjs').Mode} mode
+ */
+function whyNotRun(name, config, mode) {
+  const check = CHECKS.find((c) => c.name === name);
+  return check && !check.applies(config) ? "not configured for this repo's stacks" : `not run in ${mode} mode`;
 }
 
 /**
