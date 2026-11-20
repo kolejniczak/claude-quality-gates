@@ -1,15 +1,83 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { TomlDateTime, parseToml } from '../toml.mjs';
 import { tail, errorMessage } from '../exec.mjs';
 import { isObject, listOf, optional, optionalString, parseJson } from '../json.mjs';
+import { auditExceptions } from './osv-exceptions.mjs';
 
 const VULNS_FOUND = 1;
 const NO_PACKAGES = 128;
 
 /**
- * @typedef {{ kind: 'IgnoredVulns' | 'PackageOverrides', id: string, package: string, reason: string, effectiveUntil: string }} Exception
+ * @typedef {import('../run.mjs').Finding} Finding
+ * @typedef {import('../run.mjs').Outcome} Outcome
+ * @typedef {import('../config.mjs').Config['checks']['osv-scanner']} OsvPolicy
+ * @typedef {{ problems: Finding[], exceptions: import('./osv-exceptions.mjs').Exception[] }} Audit
  */
+
+/** @type {Audit} */
+const NO_AUDIT = { problems: [], exceptions: [] };
+
+/**
+ * The audit of the config file, or the ERROR when it cannot be read.
+ * @param {string} configFile @param {string} configName @param {Date} today
+ * @returns {Audit | Outcome}
+ */
+function readAudit(configFile, configName, today) {
+  try {
+    return auditExceptions(readFileSync(configFile, 'utf8'), configName, today);
+  } catch (e) {
+    return { status: 'ERROR', error: `${configName} cannot be read: ${errorMessage(e)}` };
+  }
+}
+
+/**
+ * Run osv-scanner over the policy's paths. It always gets --config: without it osv-scanner would
+ * pick up config files the runner never audited, so with no config file it gets an empty one.
+ * @param {import('../run.mjs').CheckContext} ctx @param {OsvPolicy} policy @param {string | null} configFile
+ */
+async function scan(ctx, policy, configFile) {
+  const tool = await ctx.tool('osv-scanner');
+  const usedConfig = configFile ?? join(ctx.outDir, 'empty-osv-scanner.toml');
+  if (!configFile) writeFileSync(usedConfig, '');
+  const reportFile = join(ctx.outDir, 'osv-scanner.json');
+  const args = ['scan', 'source', '-r', ...policy.paths, '--config', usedConfig, '--format', 'json', '--output-file', reportFile];
+  const run = await ctx.exec(tool.command, args);
+  return { tool, run, reportFile };
+}
+
+/**
+ * The ERROR an exit code means before the report is read, if any.
+ * @param {import('../exec.mjs').ToolRun} run @param {string[]} paths
+ */
+function exitCodeError(run, paths) {
+  if (run.exitCode === NO_PACKAGES) {
+    return `osv-scanner found no packages under ${paths.join(', ')}: commit lock files (e.g. RestorePackagesWithLockFile) so it can see them`;
+  }
+  if (run.exitCode !== 0 && run.exitCode !== VULNS_FOUND) return `osv-scanner exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}`;
+  return undefined;
+}
+
+/**
+ * The run's status: the audit problems and the report's vulnerabilities, or the ERROR when the
+ * exit code, the report or the two together cannot be trusted.
+ * @param {import('../exec.mjs').ToolRun} run @param {string} reportFile @param {OsvPolicy} policy @param {Finding[]} problems
+ * @returns {Outcome}
+ */
+function outcome(run, reportFile, policy, problems) {
+  const exitError = exitCodeError(run, policy.paths);
+  if (exitError) return { status: 'ERROR', error: exitError };
+  let vulns;
+  try {
+    vulns = readVulnerabilities(readFileSync(reportFile, 'utf8'), policy.config);
+  } catch (e) {
+    return { status: 'ERROR', error: `osv-scanner report cannot be read: ${errorMessage(e)}` };
+  }
+  if ((run.exitCode === VULNS_FOUND) !== vulns.length > 0) {
+    return { status: 'ERROR', error: `osv-scanner exited ${run.exitCode} but its report lists ${vulns.length} vulnerable package(s)` };
+  }
+  const findings = [...problems, ...vulns];
+  return { status: findings.length ? 'FAIL' : 'PASS', findings };
+}
 
 /** @type {import('../run.mjs').Check} */
 export const osvScanner = {
@@ -20,61 +88,15 @@ export const osvScanner = {
     const policy = ctx.config.checks['osv-scanner'];
     const configFile = join(ctx.repoRoot, policy.config);
     const hasConfig = existsSync(configFile);
-    let audit = { problems: /** @type {import('../run.mjs').Finding[]} */ ([]), exceptions: /** @type {Exception[]} */ ([]) };
-    if (hasConfig) {
-      try {
-        audit = auditExceptions(readFileSync(configFile, 'utf8'), policy.config, ctx.now());
-      } catch (e) {
-        return { status: 'ERROR', error: `${policy.config} cannot be read: ${errorMessage(e)}` };
-      }
-    }
-    const tool = await ctx.tool('osv-scanner');
-    // Always pass --config: without it osv-scanner would pick up config files the runner never audited.
-    const usedConfig = hasConfig ? configFile : join(ctx.outDir, 'empty-osv-scanner.toml');
-    if (!hasConfig) writeFileSync(usedConfig, '');
-    const reportFile = join(ctx.outDir, 'osv-scanner.json');
-    const run = await ctx.exec(tool.command, [
-      'scan',
-      'source',
-      '-r',
-      ...policy.paths,
-      '--config',
-      usedConfig,
-      '--format',
-      'json',
-      '--output-file',
-      reportFile,
-    ]);
-    const base = {
+    const audit = hasConfig ? readAudit(configFile, policy.config, ctx.now()) : NO_AUDIT;
+    if ('status' in audit) return audit;
+    const { tool, run, reportFile } = await scan(ctx, policy, hasConfig ? configFile : null);
+    return {
       toolVersion: `osv-scanner ${tool.version}`,
       reportPath: ctx.rel(reportFile),
       details: { config: hasConfig ? policy.config : null, exceptions: audit.exceptions },
+      ...outcome(run, reportFile, policy, audit.problems),
     };
-    if (run.exitCode === NO_PACKAGES) {
-      return {
-        ...base,
-        status: 'ERROR',
-        error: `osv-scanner found no packages under ${policy.paths.join(', ')}: commit lock files (e.g. RestorePackagesWithLockFile) so it can see them`,
-      };
-    }
-    if (run.exitCode !== 0 && run.exitCode !== VULNS_FOUND) {
-      return { ...base, status: 'ERROR', error: `osv-scanner exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}` };
-    }
-    let vulns;
-    try {
-      vulns = readVulnerabilities(readFileSync(reportFile, 'utf8'), policy.config);
-    } catch (e) {
-      return { ...base, status: 'ERROR', error: `osv-scanner report cannot be read: ${errorMessage(e)}` };
-    }
-    if ((run.exitCode === VULNS_FOUND) !== vulns.length > 0) {
-      return {
-        ...base,
-        status: 'ERROR',
-        error: `osv-scanner exited ${run.exitCode} but its report lists ${vulns.length} vulnerable package(s)`,
-      };
-    }
-    const findings = [...audit.problems, ...vulns];
-    return { ...base, status: findings.length ? 'FAIL' : 'PASS', findings };
   },
 };
 
@@ -121,101 +143,42 @@ function readReport(text) {
 }
 
 /**
+ * The advisories a package is vulnerable to: one per group (its aliases joined by `/`), or,
+ * without groups, one per vulnerability id.
+ * @param {OsvPackage} p
+ */
+function advisoryIds(p) {
+  const groups = p.groups ?? [];
+  if (groups.length) return groups.map((g) => (g.ids ?? []).join('/'));
+  return (p.vulnerabilities ?? []).map((v) => v.id);
+}
+
+/**
+ * @param {OsvResult} result @param {OsvPackageInfo} pkg @param {string[]} ids @param {string} configName
+ * @returns {Finding}
+ */
+const toFinding = (result, pkg, ids, configName) => ({
+  file: result.source?.path,
+  message: `${pkg.ecosystem ?? '?'} ${pkg.name ?? '?'} ${pkg.version ?? '?'}: ${ids.join(', ')} (not in ${configName})`,
+  package: pkg.name,
+  version: pkg.version,
+  advisories: ids,
+});
+
+/**
+ * A finding per vulnerable package in the report, in report order.
  * @param {string} text
  * @param {string} configName
- * @returns {import('../run.mjs').Finding[]}
+ * @returns {Finding[]}
  */
 function readVulnerabilities(text, configName) {
-  const report = readReport(text);
-  /** @type {import('../run.mjs').Finding[]} */
+  /** @type {Finding[]} */
   const findings = [];
-  for (const result of report.results) {
+  for (const result of readReport(text).results) {
     for (const p of result.packages ?? []) {
-      const pkg = p.package ?? {};
-      const groups = p.groups ?? [];
-      const ids = groups.length ? groups.map((g) => (g.ids ?? []).join('/')) : (p.vulnerabilities ?? []).map((v) => v.id);
-      if (ids.length === 0) continue;
-      findings.push({
-        file: result.source?.path,
-        message: `${pkg.ecosystem ?? '?'} ${pkg.name ?? '?'} ${pkg.version ?? '?'}: ${ids.join(', ')} (not in ${configName})`,
-        package: pkg.name,
-        version: pkg.version,
-        advisories: ids,
-      });
+      const ids = advisoryIds(p);
+      if (ids.length) findings.push(toFinding(result, p.package ?? {}, ids, configName));
     }
   }
   return findings;
 }
-
-/**
- * Every exception needs the advisory (or package) id, the affected package, a reason and an
- * effectiveUntil date; an expired one fails. IgnoredVulns has no package key in OSV-Scanner v2
- * (unknown keys break its config), so the package is named in a `# package: <name>` comment
- * inside the entry.
- * @param {string} text
- * @param {string} file
- * @param {Date} today
- */
-export function auditExceptions(text, file, today) {
-  const parsed = parseToml(text);
-  const data = /** @type {Record<string, unknown>} */ (parsed.data);
-  const { commentsOf } = parsed;
-  /** @type {import('../run.mjs').Finding[]} */
-  const problems = [];
-  /** @type {Exception[]} */
-  const exceptions = [];
-  const midnight = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
-
-  /**
-   * @param {'IgnoredVulns' | 'PackageOverrides'} kind
-   * @param {Record<string, unknown>} entry
-   * @param {string} id
-   * @param {string} pkg
-   */
-  const check = (kind, entry, id, pkg) => {
-    const label = `${kind} ${id || '(no id)'}`;
-    /** @param {string} m */
-    const problem = (m) => problems.push({ file, message: `${label}: ${m}` });
-    if (!id) problem(kind === 'IgnoredVulns' ? 'missing id' : 'missing name');
-    if (!pkg) problem('names no affected package (add a "# package: <name>" comment to the entry)');
-    if (typeof entry.reason !== 'string' || !entry.reason.trim()) problem('missing reason');
-    const until = entry.effectiveUntil;
-    if (until === undefined && entry.ignoreUntil !== undefined) {
-      problem('uses ignoreUntil, deprecated in OSV-Scanner v2: use effectiveUntil');
-    } else if (!(until instanceof TomlDateTime)) {
-      problem('missing effectiveUntil date (unquoted, e.g. effectiveUntil = 2027-01-31)');
-    } else if (until.date.getTime() < midnight) {
-      problem(`expired on ${until.text.slice(0, 10)}`);
-    }
-    exceptions.push({
-      kind,
-      id,
-      package: pkg,
-      reason: typeof entry.reason === 'string' ? entry.reason : '',
-      effectiveUntil: until instanceof TomlDateTime ? until.text : '',
-    });
-  };
-
-  /** The tables of an array-of-tables key; anything else in it is a problem, not skipped. @param {string} key */
-  const tables = (key) => {
-    const value = data[key];
-    if (value === undefined) return [];
-    if (!Array.isArray(value) || !value.every(isObject)) {
-      problems.push({ file, message: `${key}: an entry is not a table (write each one as [[${key}]])` });
-    }
-    return Array.isArray(value) ? value.filter(isObject) : [];
-  };
-  for (const entry of tables('IgnoredVulns')) {
-    const note = (commentsOf.get(entry) ?? []).map((c) => /^package:\s*(.+)$/i.exec(c)?.[1]?.trim()).find(Boolean);
-    check('IgnoredVulns', entry, typeof entry.id === 'string' ? entry.id : '', note ?? '');
-  }
-  for (const entry of tables('PackageOverrides')) {
-    const ignores = entry.ignore === true || (isObject(entry.vulnerability) && entry.vulnerability.ignore === true);
-    if (!ignores) continue;
-    const name = typeof entry.name === 'string' ? entry.name : '(no name)';
-    // An exception names one advisory; a package-wide ignore would hide every future one.
-    problems.push({ file, message: `PackageOverrides ${name}: ignores every advisory of the package; list each advisory under [[IgnoredVulns]]` });
-  }
-  return { problems, exceptions };
-}
-
