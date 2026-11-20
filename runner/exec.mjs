@@ -260,15 +260,19 @@ export function isAlive(pid) {
   } catch (e) {
     return /** @type {NodeJS.ErrnoException} */ (e).code === 'EPERM';
   }
-  return !isZombie(pid);
+  return !hasExited(pid);
 }
 
-/** @param {number} pid */
-function isZombie(pid) {
+/**
+ * Whether /proc shows the process as a zombie, or no longer lists it: reaped after signal 0 reached it.
+ * @param {number} pid
+ */
+function hasExited(pid) {
   try {
     return /\) [ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return false; // no /proc (Windows, macOS), or the process is gone
+  } catch (e) {
+    // Without /proc (Windows, macOS) signal 0 is the only probe.
+    return /** @type {NodeJS.ErrnoException} */ (e).code === 'ENOENT' && existsSync('/proc/self');
   }
 }
 
