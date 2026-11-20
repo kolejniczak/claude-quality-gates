@@ -126,6 +126,10 @@ const primitive = (kind, is) => ({
 export const string = primitive('string', (v) => typeof v === 'string');
 /** @type {Decoder<number>} */
 export const number = primitive('number', (v) => typeof v === 'number');
+/** @type {Decoder<boolean>} */
+export const boolean = primitive('boolean', (v) => typeof v === 'boolean');
+/** @type {Decoder<null>} */
+const nullValue = primitive('null', (v) => v === null);
 /** @type {Decoder<unknown>} any value, present */
 export const unknown = { description: 'any value', kind: null, run: (value) => ({ ok: true, value }) };
 
@@ -260,6 +264,14 @@ export const oneOf = (...decoders) => {
     },
   };
 };
+
+/**
+ * Null, or what `decoder` accepts.
+ * @template T
+ * @param {Decoder<T>} decoder
+ * @returns {Decoder<T | null>}
+ */
+export const nullable = (decoder) => oneOf(decoder, nullValue);
 
 /**
  * @template T

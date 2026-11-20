@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { decode, decodeOrThrow, formatFailure, listOf, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown } from '../runner/decode.mjs';
+import {
+  boolean, decode, decodeOrThrow, formatFailure, listOf, nullable, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown,
+} from '../runner/decode.mjs';
 
 describe('decode', () => {
   const point = shape({ file: string, start: shape({ line: number }) });
@@ -56,6 +58,18 @@ describe('decode', () => {
       const either = oneOf(shape({ a: string }), shape({ b: string }));
       expect(decode(either, {})).toMatchObject({ pointer: '', message: 'must be object or object' });
     });
+  });
+
+  test('a boolean is true or false, nothing else', () => {
+    expect(decode(boolean, false)).toEqual({ ok: true, value: false });
+    expect(decode(boolean, 'true')).toEqual({ ok: false, pointer: '', message: 'must be boolean', snippet: '"true"' });
+  });
+
+  test('a nullable value is null, or what its decoder accepts, which reports its own failure', () => {
+    const score = shape({ score: nullable(number), at: nullable(shape({ line: number })) });
+    expect(decode(score, { score: null, at: null }).ok).toBe(true);
+    expect(decode(score, { score: '9', at: null })).toEqual({ ok: false, pointer: '/score', message: 'must be number or null', snippet: '"9"' });
+    expect(decode(score, { score: 9, at: {} })).toEqual({ ok: false, pointer: '/at/line', message: 'is missing', snippet: '{}' });
   });
 
   test('unknown accepts any value, but a required unknown field must be present', () => {
