@@ -14,7 +14,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-const { KILL_GRACE_MS, isAlive, runTool, waitForExit } = await import('../runner/exec.mjs');
+const { KILL_GRACE_MS, runTool } = await import('../runner/exec.mjs');
+const { isAlive, killProcessTree, systemOs } = await import('../runner/process-tree.mjs');
 const { spawn } = await import('node:child_process');
 
 const forever = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
@@ -30,13 +31,25 @@ const withGrandchild = [
 
 afterEach(() => vi.restoreAllMocks());
 
-describe('waitForExit', () => {
-  test('waits for a process that exits within the time, and reports one that does not', async () => {
+describe('killProcessTree on real processes', () => {
+  /** The real system, except that every kill is refused and the tree is the root alone. @type {import('../runner/process-tree.mjs').ProcessOs} */
+  const refusingKills = {
+    ...systemOs,
+    table: () => [],
+    killTree: () => false,
+    signal: (pid, signal) => {
+      if (signal !== 0) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      systemOs.signal(pid, 0);
+    },
+  };
+
+  test('waits for a process that exits within the settle time, and reports one that does not', async () => {
     const brief = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)']);
     const stays = spawn(forever[0], forever.slice(1));
-    const survivors = await waitForExit([Number(brief.pid), Number(stays.pid)], 3000);
+    const [exited, survived] = await Promise.all([brief, stays].map((c) => killProcessTree(c.pid, refusingKills).settled()));
     stays.kill('SIGKILL');
-    expect(survivors).toEqual([stays.pid]);
+    expect(exited).toEqual({ survivors: [], notes: [] });
+    expect(survived).toEqual({ survivors: [stays.pid], notes: [`still running after the kill: pid ${stays.pid}`] });
   }, 15000);
 });
 

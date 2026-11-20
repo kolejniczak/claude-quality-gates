@@ -38,17 +38,36 @@ const jscpdDir = (root) => {
 };
 
 describe('jscpd check: every way it ends in ERROR', () => {
-  const SHAPE = 'jscpd report has no duplicates list or no statistics.total.newClones';
-  const BAD = 'jscpd report has a duplicate without lines, or files with name, start and end: ';
+  const BAD = 'jscpd report is malformed: ';
   test.each([
-    { name: 'a report that is not an object', text: 'null', error: SHAPE },
-    { name: 'a report without statistics', text: JSON.stringify({ duplicates: [] }), error: SHAPE },
-    { name: 'a report without a duplicates list', text: JSON.stringify({ statistics: { total: { sources: 4, newClones: 0 } } }), error: SHAPE },
-    { name: 'a report without newClones', text: report([], { sources: 4 }), error: SHAPE },
-    { name: 'sources that is not a number', text: report([], { sources: '4', newClones: 0 }), error: 'jscpd report has a statistics.total.sources that is not a number' },
+    { name: 'a report that is not an object', text: 'null', error: `${BAD}(root): must be object in null` },
+    { name: 'a report without statistics', text: JSON.stringify({ duplicates: [] }), error: `${BAD}/statistics: is missing in {"duplicates":[]}` },
+    {
+      name: 'a report without a duplicates list',
+      text: JSON.stringify({ statistics: { total: { sources: 4, newClones: 0 } } }),
+      error: `${BAD}/duplicates: is missing in {"statistics":{"total":{"sources":4,"newClones":0}}}`,
+    },
+    { name: 'a report without newClones', text: report([], { sources: 4 }), error: `${BAD}/statistics/total/newClones: is missing in {"sources":4}` },
+    { name: 'sources that is not a number', text: report([], { sources: '4', newClones: 0 }), error: `${BAD}/statistics/total/sources: must be number in "4"` },
     { name: 'a report without sources', text: report([], { newClones: 0 }), error: 'jscpd analysed no files under app' },
-    { name: 'a bad duplicate after a good one', text: report([clone(true), { lines: 9, isNew: true }], { sources: 4, newClones: 2 }), error: `${BAD}{"lines":9,"isNew":true}` },
-    { name: 'a bad duplicate, cut to 200 characters', text: report([{ lines: 9, firstFile: { name: 'x'.repeat(300) } }], { sources: 4, newClones: 0 }), error: `${BAD}{"lines":9,"firstFile":{"name":"${'x'.repeat(168)}` },
+    {
+      name: 'a bad duplicate after a good one',
+      text: report([clone(true), { lines: 9, isNew: true }], { sources: 4, newClones: 2 }),
+      error: `${BAD}/duplicates/1/firstFile: is missing in {"lines":9,"isNew":true}`,
+    },
+    { name: 'a statistics.total that is not an object', text: JSON.stringify({ duplicates: [], statistics: { total: 5 } }), error: `${BAD}/statistics/total: must be object in 5` },
+    { name: 'a duplicate that is not an object', text: report([5], { sources: 4, newClones: 0 }), error: `${BAD}/duplicates/0: must be object in 5` },
+    { name: 'an isNew that is not a boolean', text: report([{ ...clone(true), isNew: 'yes' }], { sources: 4, newClones: 1 }), error: `${BAD}/duplicates/0/isNew: must be boolean in "yes"` },
+    {
+      name: 'a second file whose start is not a number',
+      text: report([{ ...clone(true), secondFile: { name: 'b', start: '3', end: 14 } }], { sources: 4, newClones: 1 }),
+      error: `${BAD}/duplicates/0/secondFile/start: must be number in "3"`,
+    },
+    {
+      name: 'a bad duplicate, its snippet cut to 200 characters',
+      text: report([{ lines: 9, firstFile: { name: 'x'.repeat(300) } }], { sources: 4, newClones: 0 }),
+      error: `${BAD}/duplicates/0/firstFile/start: is missing in {"name":"${'x'.repeat(191)}`,
+    },
     { name: 'an exit code other than 0 or 1', code: 2, stderr: 'boom\n', error: 'jscpd exited 2: boom' },
     { name: 'a report that is not JSON', text: 'not json', stderr: 'warn\n', error: `jscpd report cannot be read (exit 0): Unexpected token 'o', "not json" is not valid JSON. warn` },
     { name: 'counts that disagree', text: report([clone(true)], { sources: 4, newClones: 0 }), error: 'jscpd counts 0 new clone(s) but marks 1 duplicate(s) isNew' },

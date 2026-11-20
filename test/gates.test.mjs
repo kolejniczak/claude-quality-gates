@@ -99,7 +99,7 @@ describe('result contract', () => {
     const repo = gateRepo({ tools: { gitleaks: GITLEAKS.noFile } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: a leak without RuleID, File or StartLine/) });
+    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: \/0\/File: is missing in /) });
   });
 
   test('--report-only exits 0 even when a required check blocks', async () => {
@@ -347,7 +347,7 @@ ignore = true
     const report = { results: [{ source: { path: 'packages.lock.json' }, packages: [{ package: { name: 'P' }, vulnerabilities: [{ summary: 'no id' }] }] }] };
     const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ report, code: 1 }) } });
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
-    expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: a result with a malformed/) });
+    expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: 'osv-scanner report cannot be read: /results/0/packages/0/vulnerabilities/0/id: is missing in {"summary":"no id"}' });
   });
 
   test('a config it cannot read is ERROR', async () => {
@@ -416,7 +416,7 @@ describe('jscpd', () => {
     const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
-    expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: matching(/jscpd report has a duplicate without lines, or files/) });
+    expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: 'jscpd report is malformed: /duplicates/0/firstFile: is missing in {"lines":12,"isNew":true}' });
   });
 });
 

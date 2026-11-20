@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
-import { killTree, listProcessTree } from './process-tree.mjs';
+import { KILL_SETTLE_MS, killProcessTree } from './process-tree.mjs';
 
 /**
  * Global tools the plugin pins, with how to install the pinned version. The runner never
@@ -89,8 +89,7 @@ function isFile(p) {
 /** How long a timed-out run waits for its process to close after the kill before giving up on it. */
 export const KILL_GRACE_MS = 3000;
 
-/** How long a killed process may take to exit before it is reported as a survivor. */
-export const KILL_SETTLE_MS = 1000;
+export { KILL_SETTLE_MS };
 
 /**
  * Run a command with a timeout. A timeout kills the whole process tree, and when the tree kill
@@ -109,15 +108,14 @@ export function runTool(command, args, options) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     /** @type {RunState} */
-    const run = { child: spawnTool(exe, all, commandLine, options), stdout: '', stderr: '', timedOut: false, settled: false, tree: [] };
+    const run = { child: spawnTool(exe, all, commandLine, options), stdout: '', stderr: '', timedOut: false, settled: false };
     run.child.stdout?.setEncoding('utf8').on('data', (d) => (run.stdout += d));
     run.child.stderr?.setEncoding('utf8').on('data', (d) => (run.stderr += d));
     /** @param {number | null} code */
     const finish = (code) => {
       if (!settle(run)) return;
-      // A kill lands asynchronously: give the killed processes a moment to exit before reporting them.
-      void waitForExit(run.tree, KILL_SETTLE_MS).then((survivors) => {
-        if (survivors.length) run.stderr += `\n[quality-gates] still running after the kill: pid ${survivors.join(', ')}`;
+      void killOutcome(run).then(({ survivors, notes }) => {
+        addNotes(run, notes);
         const { stdout, stderr, timedOut } = run;
         resolve({ exitCode: code, stdout, stderr, timedOut, survivors, durationMs: Date.now() - started, commandLine });
       });
@@ -138,7 +136,7 @@ export function runTool(command, args, options) {
  *   stderr: string,
  *   timedOut: boolean,
  *   settled: boolean,
- *   tree: number[], // the timed-out process and its descendants
+ *   kill?: import('./process-tree.mjs').TreeKill, // the kill of the timed-out process tree
  *   timer?: NodeJS.Timeout,
  *   grace?: NodeJS.Timeout,
  * }} RunState
@@ -176,38 +174,25 @@ function settle(run) {
  */
 function onTimeout(run, finish) {
   run.timedOut = true;
-  // Listed before the kill: once the root dies, POSIX reparents its descendants out of reach.
-  run.tree = treeToKill(run);
-  killTimedOutTree(run);
+  run.kill = killProcessTree(run.child.pid);
+  addNotes(run, run.kill.notes);
   run.grace = setTimeout(() => abandon(run, finish), KILL_GRACE_MS);
 }
 
 /**
- * The timed-out process and its descendants, or only the process when the table cannot be read
- * (and then a note on stderr that its descendants may survive).
+ * The survivors of the run's kill once it settled, and the notes about them; none without a timeout.
  * @param {RunState} run
- * @returns {number[]}
+ * @returns {Promise<import('./process-tree.mjs').KillOutcome>}
  */
-function treeToKill(run) {
-  const { pid } = run.child;
-  const listed = listProcessTree(pid);
-  if (listed) return listed;
-  run.stderr += `\n[quality-gates] could not list the descendants of pid ${pid}; they may outlive the kill unreported`;
-  return pid ? [pid] : [];
-}
+const killOutcome = async (run) => (run.kill ? run.kill.settled() : { survivors: [], notes: [] });
 
 /**
- * Kill the tree, and the root itself when the tree kill fails, then each descendant.
+ * Add notes to the run's stderr, each on a line of its own.
  * @param {RunState} run
+ * @param {string[]} notes
  */
-function killTimedOutTree(run) {
-  const { pid } = run.child;
-  if (!killTree(pid)) {
-    run.stderr += `\n[quality-gates] could not kill the process tree of pid ${pid}; killing its ${run.tree.length} processes one by one`;
-    if (pid) killPid(pid);
-  }
-  // Also after a tree kill that worked: a descendant that left the POSIX process group survives it.
-  for (const p of run.tree.slice(1)) killPid(p);
+function addNotes(run, notes) {
+  for (const note of notes) run.stderr += `\n[quality-gates] ${note}`;
 }
 
 /**
@@ -217,63 +202,11 @@ function killTimedOutTree(run) {
  */
 function abandon(run, finish) {
   const { child } = run;
-  run.stderr += `\n[quality-gates] pid ${child.pid} did not close ${KILL_GRACE_MS}ms after the kill; abandoned`;
+  addNotes(run, [`pid ${child.pid} did not close ${KILL_GRACE_MS}ms after the kill; abandoned`]);
   child.stdout?.destroy();
   child.stderr?.destroy();
   child.unref();
   finish(null);
-}
-
-/** @param {number} pid */
-function killPid(pid) {
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    // Already gone, or not ours to kill: isAlive reports it if it is still running.
-  }
-}
-
-/**
- * The processes among `pids` still running after up to `ms` of waiting for them to exit.
- * @param {number[]} pids
- * @param {number} ms
- * @returns {Promise<number[]>}
- */
-export async function waitForExit(pids, ms) {
-  const deadline = Date.now() + ms;
-  let alive = pids.filter(isAlive);
-  while (alive.length > 0 && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 20));
-    alive = alive.filter(isAlive);
-  }
-  return alive;
-}
-
-/**
- * Whether a process is still running. A killed process stays in the Linux process table as a
- * zombie until its parent reaps it, and signal 0 still reaches it, but it runs nothing.
- * @param {number} pid
- */
-export function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-  } catch (e) {
-    return /** @type {NodeJS.ErrnoException} */ (e).code === 'EPERM';
-  }
-  return !hasExited(pid);
-}
-
-/**
- * Whether /proc shows the process as a zombie, or no longer lists it: reaped after signal 0 reached it.
- * @param {number} pid
- */
-function hasExited(pid) {
-  try {
-    return /\) [ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch (e) {
-    // Without /proc (Windows, macOS) signal 0 is the only probe.
-    return /** @type {NodeJS.ErrnoException} */ (e).code === 'ENOENT' && existsSync('/proc/self');
-  }
 }
 
 /** @param {string} arg */
