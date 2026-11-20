@@ -537,35 +537,18 @@ process.exit(1);`,
     expect(runs(repo)).toEqual([]);
   });
 
-  test('a package with nothing to mutate is left out, and the one that ran gives the details', async () => {
-    const repo = packagesRepo({ stryker: KILLED }, { packages: ['web', 'api'], changes: ['web/src/app.ts'] });
-    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({
-      status: 'PASS',
-      toolVersion: TOOL_VERSION,
-      findings: [],
-      details: { target: SCOPE, ...ranDetails('web', { killed: 1 }) },
-    });
-    expect(runs(repo)).toEqual([{ folder: 'web', mutate: ['src/app.ts'] }]);
-  });
-
-  test('several packages combine into one outcome with each package in the details', async () => {
-    const repo = packagesRepo({ stryker: KILLED }, { packages: ['web', 'api'] });
-    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({
-      status: 'PASS',
-      toolVersion: TOOL_VERSION,
-      findings: [],
-      details: {
-        target: SCOPE,
-        packages: [
-          { status: 'PASS', ...ranDetails('web', { killed: 1 }) },
-          { status: 'PASS', ...ranDetails('api', { killed: 1 }) },
-        ],
-      },
-    });
-    expect(runs(repo)).toEqual([
-      { folder: 'web', mutate: ['src/app.ts'] },
-      { folder: 'api', mutate: ['src/app.ts'] },
-    ]);
+  test.each([
+    ['a package with nothing to mutate is left out, and the one that ran gives the details', ['web/src/app.ts'], ['web'], ranDetails('web', { killed: 1 })],
+    [
+      'several packages combine into one outcome with each package in the details',
+      undefined,
+      ['web', 'api'],
+      { packages: [{ status: 'PASS', ...ranDetails('web', { killed: 1 }) }, { status: 'PASS', ...ranDetails('api', { killed: 1 }) }] },
+    ],
+  ])('%s', async (_, changes, ran, details) => {
+    const repo = packagesRepo({ stryker: KILLED }, { packages: ['web', 'api'], changes });
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({ status: 'PASS', toolVersion: TOOL_VERSION, findings: [], details: { target: SCOPE, ...details } });
+    expect(runs(repo)).toEqual(ran.map((folder) => ({ folder, mutate: ['src/app.ts'] })));
   });
 
   test.each([
