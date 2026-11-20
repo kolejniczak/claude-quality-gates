@@ -8,7 +8,7 @@ import { anyOf, matching } from './support/match.mjs';
  * @param {{ results?: unknown[], errors?: unknown[], scanned?: unknown, paths?: false, exit?: number, version?: string }} o
  */
 const semgrep = (o = {}) => `if (args[0] === '--version') { console.log('${o.version ?? '1.185.0'}'); process.exit(0); }
-const files = args.filter((a, i) => i > 0 && !a.startsWith('--') && !args[i - 1].startsWith('--'));
+const files = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
 const report = { version: '1.185.0', results: ${JSON.stringify(o.results ?? [])}, errors: ${JSON.stringify(o.errors ?? [])},
   paths: ${o.paths === false ? 'undefined' : `{ scanned: ${JSON.stringify(o.scanned ?? null)} ?? files }`} };
 fs.writeFileSync(arg('--output'), JSON.stringify(report));
@@ -58,7 +58,18 @@ describe('semgrep', () => {
       details: { files: ['web/src/app.ts'], onUnchangedLines: 1 },
     });
     const args = repo.calls('semgrep').at(-1);
-    expect(args).toEqual(['scan', '--config', 'p/typescript', '--config', 'p/react', '--config', 'p/javascript', '--metrics=off', '--disable-version-check', '--json', '--output', anyOf(String), 'web/src/app.ts']);
+    expect(args).toEqual(['scan', '--config', 'p/typescript', '--config', 'p/react', '--config', 'p/javascript', '--metrics=off', '--disable-version-check', '--json', '--output', anyOf(String), '--', 'web/src/app.ts']);
+  });
+
+  test('a changed file named -… goes to semgrep as a path, and its finding FAILs', async () => {
+    const repo = gateRepo({ tools: { semgrep: semgrep({ results: [{ ...finding(2), path: '-app.ts' }] }) }, config: { stacks: { typescript: { paths: ['.'] } } } });
+    repo.write('-app.ts', 'a\nb\n');
+    repo.commitAll('root file');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('-app.ts', 'a\nCHANGED\n');
+    repo.commitAll('change');
+    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'FAIL', findings: [{ file: '-app.ts', line: 2 }] });
+    expect(repo.calls('semgrep').at(-1)?.slice(-2)).toEqual(['--', '-app.ts']);
   });
 
   test('passes with no finding on a changed line', async () => {

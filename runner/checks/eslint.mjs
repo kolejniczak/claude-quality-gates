@@ -111,7 +111,8 @@ async function recipeProblems(ctx, pkg, command) {
   const sample = pkg.changed.find(own) ?? trackedFiles(ctx.repoRoot).find((f) => underPath(pkg.path, f) && own(f));
   if (!sample) return `${pkg.path}: no TypeScript source file to read the ESLint config for`;
   const file = relative(pkg.dir, join(ctx.repoRoot, sample)).replaceAll('\\', '/');
-  const run = await ctx.exec(command, ['--print-config', file], { cwd: pkg.dir });
+  // `./` keeps a file named -… from being read as a flag; eslint takes no `--` here.
+  const run = await ctx.exec(command, ['--print-config', `./${file}`], { cwd: pkg.dir });
   /** @type {Record<string, unknown>} */
   let rules;
   try {

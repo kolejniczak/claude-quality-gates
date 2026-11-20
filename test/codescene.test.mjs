@@ -40,7 +40,10 @@ if (args[0] === 'delta') {
 }
 if (args[0] === 'review') {
   const scores = ${JSON.stringify(o.review ?? {})};
-  const s = args.at(-1) in scores ? scores[args.at(-1)] : 10;
+  const last = args.at(-1) ?? '';
+  if (!last.startsWith('./')) { console.error('cs review wants ./<file>, got ' + last); process.exit(1); }
+  const file = last.slice(2);
+  const s = file in scores ? scores[file] : 10;
   if (printed(s)) answer(s);
   if (s && s.hang) setTimeout(() => {}, 60000);
   else { out(s !== null && typeof s === 'object' ? s.raw : { score: s, review: [] }); process.exit(0); }
@@ -138,7 +141,7 @@ describe('codescene', () => {
     const repo = csRepo({ cs: result({ metadata: { status: 'no-issues-found' }, results: [] }, { 'app/src/Demo.Core/Money.cs': 8.5 }) });
     const { result: r } = await repo.gate(only);
     expect(r('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 8.5 < 10' }] });
-    expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+    expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', './app/src/Demo.Core/Money.cs']);
   });
 
   test('a changed file cs cannot score is ERROR naming it, not a pass', async () => {
@@ -200,8 +203,17 @@ describe('codescene', () => {
       error: matching(/could not run \(.*\); cs review stopped; not scored: app\/src\/Demo\.Core\/Money\.cs$/),
       findings: [],
     });
-    expect(repo.calls('cs')).not.toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+    expect(repo.calls('cs')).not.toContainEqual(['review', '--output-format', 'json', './app/src/Demo.Core/Money.cs']);
   }, 15000);
+
+  test('a changed file named -… goes to cs review as ./-…, and is named plainly in the finding', async () => {
+    const repo = gateRepo({ tools: { cs: result(noIssues, { '-app.ts': 8.5 }) }, config: { stacks: { typescript: { paths: ['.'] } } } });
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('-app.ts', 'export const a = 1;\n');
+    repo.commitAll('root file');
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: '-app.ts', message: 'Code Health 8.5 < 10' }] });
+    expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', './-app.ts']);
+  });
 
   test('a licence failure during cs review is still a whole-check SKIP', async () => {
     const repo = csRepo({ cs: result(noIssues, { 'app/src/Demo.Core/Calc.cs': 8.5, 'app/src/Demo.Core/Money.cs': { stderr: 'License check failed: [403] Trial expired.', exit: 1 } }) });
@@ -212,14 +224,14 @@ describe('codescene', () => {
     const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'old-score': 9.8, findings: [] }] };
     const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Money.cs': 8.5 }) });
     expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'FAIL', findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 8.5 < 10' }] });
-    expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+    expect(repo.calls('cs')).toContainEqual(['review', '--output-format', 'json', './app/src/Demo.Core/Money.cs']);
   });
 
   test('an explicit new-score null in delta is unscored, not sent to cs review', async () => {
     const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': null, findings: [] }] };
     const repo = csRepo({ cs: result(delta) });
     expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: 'cs gave no Code Health score for app/src/Demo.Core/Money.cs' });
-    expect(repo.calls('cs')).not.toContainEqual(['review', '--output-format', 'json', 'app/src/Demo.Core/Money.cs']);
+    expect(repo.calls('cs')).not.toContainEqual(['review', '--output-format', 'json', './app/src/Demo.Core/Money.cs']);
   });
 
   test('cs review output {"score":null,"review":[]} is unscored, not malformed', async () => {

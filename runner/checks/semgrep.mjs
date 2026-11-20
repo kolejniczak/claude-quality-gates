@@ -68,6 +68,8 @@ export const semgrep = {
         '--json',
         '--output',
         reportFile,
+        // `--` ends the options: a file named -… is a path, not a flag.
+        '--',
         ...files,
       ],
       // Semgrep on Windows needs UTF-8 mode.

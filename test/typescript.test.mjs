@@ -153,7 +153,8 @@ const RECIPE_RULES = { '@typescript-eslint/no-floating-promises': ['error'], 're
 const eslintTool = (report, code, rules = RECIPE_RULES) =>
   fake(
     'v9.17.0',
-    `if (args.includes('--print-config')) { console.log(JSON.stringify({ rules: ${JSON.stringify(rules)} })); process.exit(0); }
+    `if (args.includes('--print-config') && !arg('--print-config').startsWith('./')) { console.error("Value for 'print-config' of type 'path::String' required."); process.exit(2); }
+if (args.includes('--print-config')) { console.log(JSON.stringify({ rules: ${JSON.stringify(rules)} })); process.exit(0); }
 fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}.replaceAll('{PKG}', process.cwd().replaceAll(path.sep, '/'))); process.exit(${code});`,
   );
 
@@ -192,7 +193,7 @@ describe('eslint', () => {
       status: 'FAIL',
       findings: [{ file: 'web/package.json', message: matching(/recommendedTypeChecked.*no-floating-promises is off/) }],
     });
-    expect(plain.calls('eslint')).toContainEqual(['--print-config', 'src/app.ts']);
+    expect(plain.calls('eslint')).toContainEqual(['--print-config', './src/app.ts']);
 
     const react = tsRepo({ eslint: eslintTool([lintResult([])], 0, { '@typescript-eslint/no-floating-promises': [2] }) }, { locked: { ...LOCKED, react: '18.3.1' } });
     expect((await react.gate(only('eslint'))).result('eslint')).toMatchObject({
@@ -209,7 +210,18 @@ describe('eslint', () => {
     repo.write('src/app.test.ts', 'export const checked = true;\n');
     repo.commitAll('change a test');
     expect((await repo.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'PASS', details: { package: '.' } });
-    expect(repo.calls('eslint')).toContainEqual(['--print-config', 'src/app.ts']);
+    expect(repo.calls('eslint')).toContainEqual(['--print-config', './src/app.ts']);
+  });
+
+  test('reads the config from a changed source file named -… as ./-…', async () => {
+    const repo = gateRepo({ tools: { eslint: eslintTool([lintResult([])], 0) }, config: { stacks: { typescript: { paths: ['.'] } } } });
+    tsPackage(repo, '.', LOCKED);
+    repo.commitAll('root package');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('-app.ts', 'export const a = 1;\n');
+    repo.commitAll('add -app.ts');
+    expect((await repo.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'PASS', details: { package: '.' } });
+    expect(repo.calls('eslint')).toContainEqual(['--print-config', './-app.ts']);
   });
 
   test('passes when every linted file is clean', async () => {
