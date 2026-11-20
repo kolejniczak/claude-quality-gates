@@ -93,9 +93,9 @@ function parseCli(argv, cwd) {
  * @typedef {object} Request
  * @property {boolean} mutate
  * @property {string[]} positionals the ones after `mutate`, when it is there
- * @property {{ mode?: string, base?: string, repo?: string, only?: string, require?: string, all?: boolean }} values the flags
- * @property {string | undefined} mode
- * @property {string[] | undefined} only
+ * @property {{ mode?: string, base?: string, repo?: string, only?: string, require?: string, all?: boolean }} values the flags as given
+ * @property {string | undefined} mode the mode the run would use: --mode, or manual for mutate
+ * @property {string[] | undefined} only the checks the run would select: --only, or the mutation checks for mutate
  * @property {string[] | undefined} required
  */
 
@@ -107,22 +107,55 @@ function readRequest({ values, positionals }) {
 }
 
 /**
- * The rules an argument list must keep, each with the usage error it gives when broken. The first
- * broken rule gives the error, so the order is part of the behaviour. A typo in --only or
- * --require must not become a run of no checks that passes, nor a requirement of nothing, nor of a
- * check that will never run.
- * @type {{ broken: (r: Request) => boolean, usage: (r: Request) => string }[]}
+ * The rules an argument list must keep: each one's name, when it is broken, and the usage error it
+ * then gives. The first broken rule gives the error, so the order is part of the behaviour. A typo
+ * in --only or --require must not become a run of no checks that passes, nor a requirement of
+ * nothing, nor of a check that will never run.
+ * @type {{ name: string, broken: (r: Request) => boolean, usage: (r: Request) => string }[]}
  */
 const RULES = [
-  { broken: (r) => !r.mutate && r.positionals.length > 0, usage: (r) => `unexpected argument: ${r.positionals[0]}` },
-  { broken: (r) => r.mutate && Boolean(r.values.mode || r.values.only), usage: () => 'mutate takes no --mode or --only' },
-  { broken: (r) => r.mutate && mutateTargets(r) > 1, usage: () => 'mutate takes one path or --all, not both' },
-  { broken: (r) => !r.mutate && Boolean(r.values.all), usage: () => '--all applies to mutate only' },
-  { broken: (r) => !MODES.includes(r.mode ?? ''), usage: () => '--mode must be commit, push or manual' },
-  { broken: (r) => r.values.base !== undefined && r.mode !== 'manual', usage: () => '--base applies to --mode manual only' },
-  { broken: (r) => checkNamesProblem(r.only) !== undefined, usage: (r) => `unknown check: ${checkNamesProblem(r.only)}` },
-  { broken: (r) => checkNamesProblem(r.required) !== undefined, usage: (r) => `unknown check in --require: ${checkNamesProblem(r.required)}` },
   {
+    name: 'no stray argument',
+    broken: (r) => !r.mutate && r.positionals.length > 0,
+    usage: (r) => `unexpected argument: ${r.positionals[0]}`,
+  },
+  {
+    name: 'mutate has no --mode or --only',
+    broken: (r) => r.mutate && Boolean(r.values.mode || r.values.only),
+    usage: () => 'mutate takes no --mode or --only',
+  },
+  {
+    name: 'mutate has at most one target',
+    broken: (r) => r.mutate && mutateTargets(r) > 1,
+    usage: () => 'mutate takes one path or --all, not both',
+  },
+  {
+    name: '--all only with mutate',
+    broken: (r) => !r.mutate && Boolean(r.values.all),
+    usage: () => '--all applies to mutate only',
+  },
+  {
+    name: 'a known --mode',
+    broken: (r) => !MODES.includes(r.mode ?? ''),
+    usage: () => '--mode must be commit, push or manual',
+  },
+  {
+    name: '--base only in manual mode',
+    broken: (r) => r.values.base !== undefined && r.mode !== 'manual',
+    usage: () => '--base applies to --mode manual only',
+  },
+  {
+    name: 'known --only checks',
+    broken: (r) => checkNamesProblem(r.only) !== undefined,
+    usage: (r) => `unknown check: ${checkNamesProblem(r.only)}`,
+  },
+  {
+    name: 'known --require checks',
+    broken: (r) => checkNamesProblem(r.required) !== undefined,
+    usage: (r) => `unknown check in --require: ${checkNamesProblem(r.required)}`,
+  },
+  {
+    name: '--require within --only',
     broken: (r) => unselected(r).length > 0,
     usage: (r) => `--require ${unselected(r).join(', ')} is outside the checks this run selects: ${r.only?.join(', ')}`,
   },
