@@ -29,7 +29,8 @@ import { join } from 'node:path';
 import { TimeoutError, ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
 import { git } from '../git.mjs';
-import { hasArrays, isNumber, isObject, listOf, nullable, optional, optionalString, parseJson } from '../json.mjs';
+import { decodeOrThrow, listOf, nullable, number, optional, shape, string, unknown } from '../decode.mjs';
+import { isObject, parseJson } from '../json.mjs';
 
 const NOT_CHECKED = 'Code Health not checked';
 const LICENCE = /License check failed: \[\d+\][^\r\n]*/;
@@ -420,34 +421,29 @@ function waive(ctx, noScore) {
   return { files, notes, errors, unlisted };
 }
 
+const optionalScore = optional(nullable(number));
+
+/** A file in `cs delta` output: the part the check reads. */
+const deltaResult = shape({
+  name: string,
+  'new-score': optionalScore,
+  'old-score': optionalScore,
+  findings: optional(listOf(shape({ category: optional(string) }))),
+});
+
+/** @typedef {import('../decode.mjs').Infer<typeof deltaResult>} DeltaResult */
+
+/** `cs delta` output: the results list and each file's name, scores and finding categories. */
+const deltaOutput = shape({ results: listOf(deltaResult) });
+
 /**
- * A file in `cs delta` output: the part the check reads.
- * @typedef {{ name: string, 'new-score'?: number | null, 'old-score'?: number | null, findings?: { category?: string }[] }} DeltaResult
- */
-
-const optionalScore = optional(nullable(isNumber));
-
-/** @param {unknown} r */
-const isDeltaResult = (r) =>
-  isObject(r) &&
-  typeof r.name === 'string' &&
-  optionalScore(r['new-score']) &&
-  optionalScore(r['old-score']) &&
-  optional(listOf((f) => isObject(f) && optionalString(f.category)))(r.findings);
-
-/**
- * `cs delta` output, checked: the results list and each file's name, scores and finding categories.
+ * `cs delta` output, checked.
  * @param {string} text
  * @returns {DeltaResult[]}
  */
-function readDelta(text) {
-  const raw = parseJson(text);
-  if (!hasArrays(raw, ['results'])) throw new Error('no results list');
-  for (const r of raw.results) {
-    if (!isDeltaResult(r)) throw new Error(`a result without a name, or with a malformed score or finding: ${JSON.stringify(r).slice(0, 200)}`);
-  }
-  return /** @type {DeltaResult[]} */ (raw.results);
-}
+const readDelta = (text) => decodeOrThrow(deltaOutput, parseJson(text)).results;
+
+const reviewOutput = shape({ score: nullable(number), review: listOf(unknown) });
 
 /**
  * The score in `cs review` output (`{ score, review }`, as cs 1.0.58 prints it), checked. A null
@@ -456,11 +452,7 @@ function readDelta(text) {
  * @param {string} text
  * @returns {number | null}
  */
-function reviewScore(text) {
-  const raw = parseJson(text);
-  if (!hasArrays(raw, ['review']) || !nullable(isNumber)(raw.score)) throw new Error('not { score, review }');
-  return /** @type {number | null} */ (raw.score);
-}
+const reviewScore = (text) => decodeOrThrow(reviewOutput, parseJson(text)).score;
 
 /**
  * The SKIP for an invalid or expired licence, when cs output says so.

@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { parse } from '@typescript-eslint/typescript-estree';
 import { describe, expect, test } from 'vitest';
-import { readCoverage, scoreTsCrap } from '../runner/checks/ts-crap.mjs';
+import { fileCoverage, scoreTsCrap } from '../runner/checks/ts-crap.mjs';
+import { decodeOrThrow } from '../runner/decode.mjs';
 import { isObject, parseJson } from '../runner/json.mjs';
 import { matching } from './support/match.mjs';
 
@@ -44,9 +45,7 @@ describe.each(FIXTURES)('%s coverage', (transform) => {
   /** The fixture's coverage, checked by the runner's own reader and fresh for each test. */
   const coverage = () => {
     const all = parseJson(readFileSync(new URL(`coverage-final.${transform}.json`, dir), 'utf8'));
-    const cov = readCoverage(isObject(all) ? all['src/fixture.tsx'] : undefined);
-    if (typeof cov === 'string') throw new Error(`the ${transform} fixture is not Istanbul coverage: ${cov}`);
-    return structuredClone(cov);
+    return structuredClone(decodeOrThrow(fileCoverage, isObject(all) ? all['src/fixture.tsx'] : undefined));
   };
   /** @param {Partial<Parameters<typeof scoreTsCrap>[0]>} [o] */
   const score = (o = {}) => scoreTsCrap({ file: 'web/src/fixture.tsx', source, coverage: coverage(), parse, changes: 'all', limit: 10, ...o });
@@ -119,26 +118,28 @@ describe('a missing or ambiguous mapping is ERROR, never a score', () => {
     expect(score({ coverage: undefined })).toMatchObject({ status: 'ERROR', error: matching(/web\/src\/fixture\.tsx: no Istanbul coverage for this file/) });
   });
 
-  test('coverage that is not Istanbul file coverage', () => {
-    expect(score({ coverage: { path: 'src/fixture.tsx' } })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: no statementMap, s, fnMap or f/) });
-  });
-
-  test('a statement without a start line', () => {
-    const cov = coverage();
-    const malformed = { ...cov, statementMap: { ...cov.statementMap, 0: { start: { column: 17 }, end: { line: 2, column: null } } } };
-    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: statement 0 has no start and end line/) });
-  });
-
-  test('a function without a location', () => {
-    const cov = coverage();
-    const malformed = { ...cov, fnMap: { ...cov.fnMap, 1: { name: cov.fnMap['1'].name, decl: cov.fnMap['1'].decl } } };
-    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: function 1 has no name or location/) });
-  });
-
-  test('a hit count that is not a number', () => {
-    const cov = coverage();
-    const malformed = { ...cov, s: { ...cov.s, 0: '1' } };
-    expect(score({ coverage: malformed })).toMatchObject({ status: 'ERROR', error: matching(/malformed Istanbul coverage: s\["0"\] is not a count/) });
+  /** @typedef {ReturnType<typeof coverage>} Cov */
+  test.each([
+    ['coverage that is not Istanbul file coverage', () => ({ path: 'src/fixture.tsx' }), '/statementMap: is missing in {"path":"src/fixture.tsx"}'],
+    [
+      'a statement without a start line',
+      (/** @type {Cov} */ cov) => ({ ...cov, statementMap: { ...cov.statementMap, 0: { start: { column: 17 }, end: { line: 2, column: null } } } }),
+      '/statementMap/0/start/line: is missing in {"column":17}',
+    ],
+    [
+      'a function without a location',
+      (/** @type {Cov} */ cov) => ({ ...cov, fnMap: { ...cov.fnMap, 1: { name: 'Badge' } } }),
+      '/fnMap/1/loc: is missing in {"name":"Badge"}',
+    ],
+    ['a hit count that is not a number', (/** @type {Cov} */ cov) => ({ ...cov, s: { ...cov.s, 0: '1' } }), '/s/0: must be number in "1"'],
+  ])('%s is malformed Istanbul coverage', (_, malformed, reason) => {
+    expect(score({ coverage: malformed(coverage()) })).toEqual({
+      status: 'ERROR',
+      functions: [],
+      findings: [],
+      synthetic: [],
+      error: `web/src/fixture.tsx: malformed Istanbul coverage: ${reason}`,
+    });
   });
 
   test('a parser that returns no syntax tree', () => {

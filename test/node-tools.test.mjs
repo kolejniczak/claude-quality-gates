@@ -36,16 +36,11 @@ describe('findLock', () => {
     expect(() => findLock(dir, dir)).toThrow(/is lockfileVersion 1; the runner reads version 2 or 3/);
   });
 
-  test('a lock entry of the wrong shape is a NodeToolError', () => {
-    // It used to be read as is: a numeric version only failed later, as a version mismatch.
-    const dir = pkgDir({ lockfileVersion: 3, packages: { '': {}, 'node_modules/foo': { version: 1 } } });
-    expect(() => findLock(dir, dir)).toThrow(NodeToolError);
-    expect(() => findLock(dir, dir)).toThrow('packages["node_modules/foo"] is not a valid entry');
-  });
-
+  // A lock entry of the wrong shape used to be read as is: a numeric version only failed later, as a version mismatch.
   test.each([
-    ['not a JSON object', [1], 'not a JSON object'],
-    ['packages that is not an object', { lockfileVersion: 3, packages: 'x' }, '"packages" is not an object'],
+    ['not a JSON object', [1], '(root): must be object in [1]'],
+    ['packages that is not an object', { lockfileVersion: 3, packages: 'x' }, '/packages: must be object in "x"'],
+    ['an entry of the wrong shape', { lockfileVersion: 3, packages: { '': {}, 'node_modules/foo': { version: 1 } } }, '/packages/node_modules~1foo/version: must be string in 1'],
   ])('a lock that is %s cannot be read', (_, lock, reason) => {
     const dir = pkgDir(lock);
     expect(() => findLock(dir, dir)).toThrow(nodeToolError(`${join(dir, 'package-lock.json')} cannot be read: ${reason}`));
@@ -94,7 +89,9 @@ describe('lockedPackage', () => {
 
   test('an installed package.json that is not a JSON object is a NodeToolError', () => {
     const dir = pkgDir(lockOf({ foo: '1.2.3' }), { foo: ['1.2.3'] });
-    expect(() => lockedPackage(dir, dir, 'foo')).toThrow(nodeToolError(`${join(dir, 'node_modules', 'foo', 'package.json')} is not a JSON object`));
+    expect(() => lockedPackage(dir, dir, 'foo')).toThrow(
+      nodeToolError(`${join(dir, 'node_modules', 'foo', 'package.json')} cannot be read: (root): must be object in ["1.2.3"]`),
+    );
   });
 
   test('a package below the lock file uses the copy in a parent node_modules', () => {

@@ -240,16 +240,16 @@ describe('codescene', () => {
   });
 
   test.each([
-    ['without a score key', { review: [] }],
-    ['that is not an object', [{ score: 9 }]],
-    ['with a string score', { score: '9.5', review: [] }],
-    ['without a review list', { score: 9.5 }],
-  ])('cs review output %s is ERROR naming the file, and other files are still scored', async (_, raw) => {
+    ['without a score key', { review: [] }, '/score: is missing in {"review":[]}'],
+    ['that is not an object', [{ score: 9 }], '(root): must be object in [{"score":9}]'],
+    ['with a string score', { score: '9.5', review: [] }, '/score: must be number or null in "9.5"'],
+    ['without a review list', { score: 9.5 }, '/review: is missing in {"score":9.5}'],
+  ])('cs review output %s is ERROR naming the file, and other files are still scored', async (_, raw, failure) => {
     const delta = { metadata: { status: 'issues-found' }, results: [{ name: 'app/src/Demo.Core/Money.cs', 'new-score': 9.1 }] };
     const repo = csRepo({ cs: result(delta, { 'app/src/Demo.Core/Calc.cs': { raw } }) });
     expect((await repo.gate(only)).result('codescene')).toMatchObject({
       status: 'ERROR',
-      error: matching(/^cs review app\/src\/Demo\.Core\/Calc\.cs output cannot be read/),
+      error: `cs review app/src/Demo.Core/Calc.cs output cannot be read (${failure}): ${JSON.stringify(raw)}`,
       findings: [{ file: 'app/src/Demo.Core/Money.cs', message: 'Code Health 9.1 < 10' }],
     });
   });
@@ -503,7 +503,12 @@ describe('codescene', () => {
 
   test('a delta result without a name is ERROR, not silently replaced by cs review', async () => {
     const repo = csRepo({ cs: result({ metadata: { status: 'issues-found' }, results: [{ 'new-score': 7.2, findings: [] }] }) });
-    expect((await repo.gate(only)).result('codescene')).toMatchObject({ status: 'ERROR', error: matching(/cs delta output cannot be read \(a result without a name/) });
+    expect((await repo.gate(only)).result('codescene')).toMatchObject({
+      status: 'ERROR',
+      error:
+        'cs delta output cannot be read (/results/0/name: is missing in {"new-score":7.2,"findings":[]}): ' +
+        '{"metadata":{"status":"issues-found"},"results":[{"new-score":7.2,"findings":[]}]}',
+    });
   });
 
   test('a cs at a version other than the pinned one is ERROR', async () => {
@@ -532,7 +537,7 @@ describe('codescene', () => {
 
   test.each([
     ['cs delta exiting with only stdout', { stdout: 'delta broke on stdout', exit: 2 }, {}, 'cs delta exited 2: delta broke on stdout'],
-    ['cs delta output without a results list', { metadata: {} }, {}, 'cs delta output cannot be read (no results list): {"metadata":{}}'],
+    ['cs delta output without a results list', { metadata: {} }, {}, 'cs delta output cannot be read (/results: is missing in {"metadata":{}}): {"metadata":{}}'],
     ['cs review exiting with only stdout', noIssues, { 'app/src/Demo.Core/Calc.cs': { stdout: 'review broke on stdout', exit: 2 } }, 'cs review app/src/Demo.Core/Calc.cs exited 2: review broke on stdout'],
   ])('%s is ERROR', async (_, delta, review, error) => {
     const repo = csRepo({ cs: result(delta, review) });
