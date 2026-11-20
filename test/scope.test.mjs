@@ -296,24 +296,33 @@ describe('manual scope', () => {
   });
 });
 
-// Characterisation: how the patch walk treats a `+++` line whose name is not in the name list.
-// git ends a name that contains a space with a tab, so it does not match and the file stays wholly
-// changed; a non-ASCII name matches, since git runs with core.quotePath=false. An added line
-// starting `++ ` reads as a `+++` header: naming another file it is ignored; naming its own file
-// it drops the lines collected so far.
-describe('changed lines when a +++ line does not name a listed file', () => {
-  test.each([
-    { name: 'a non-ASCII name, which git does not quote', file: 'app/é.cs', edit: replaceLine(lines(10), 3, 'x'), expected: [3] },
-    { name: 'a name with a space, which git ends with a tab', file: 'app/s p.cs', edit: replaceLine(lines(10), 3, 'x'), expected: 'all' },
-    { name: 'an added line reading as a header for another file', file: 'app/n.cs', edit: replaceLine(replaceLine(lines(10), 2, 'x'), 9, '++ other.cs'), expected: [2, 9] },
-    { name: 'an added line reading as a header for its own file', file: 'app/n.cs', edit: replaceLine(replaceLine(lines(10), 2, 'x'), 9, '++ app/n.cs'), expected: [] },
-  ])('$name', ({ file, edit, expected }) => {
+// How the patch walk reads a file's `+++` header. git ends a name that contains a space with a
+// tab, which the walk strips; a non-ASCII name matches, since git runs with core.quotePath=false.
+// An added line starting `++ ` also starts `+++ ` in the patch, but it comes after the header, so
+// it names no file, whichever file its text names.
+describe('changed lines and the +++ header', () => {
+  const lines2And9 = (/** @type {string} */ two, /** @type {string} */ nine) => replaceLine(replaceLine(lines(10), 2, two), 9, nine);
+  /** @type {{ name: string, edits: Record<string, string>, expected: Record<string, number[]> }[]} */
+  const rows = [
+    { name: 'a non-ASCII name, which git does not quote', edits: { 'app/é.cs': replaceLine(lines(10), 3, 'x') }, expected: { 'app/é.cs': [3] } },
+    { name: 'a name with a space, which git ends with a tab', edits: { 'app/s p.cs': replaceLine(lines(10), 3, 'x') }, expected: { 'app/s p.cs': [3] } },
+    { name: 'an added line naming a file not in the diff', edits: { 'app/n.cs': lines2And9('x', '++ other.cs') }, expected: { 'app/n.cs': [2, 9] } },
+    { name: 'an added line naming its own file', edits: { 'app/n.cs': lines2And9('x', '++ app/n.cs') }, expected: { 'app/n.cs': [2, 9] } },
+    {
+      name: 'an added line naming another listed file',
+      edits: { 'app/n.cs': lines2And9('++ app/o.cs', 'y'), 'app/o.cs': replaceLine(lines(10), 5, 'z') },
+      expected: { 'app/n.cs': [2, 9], 'app/o.cs': [5] },
+    },
+  ];
+  test.each(rows)('$name', ({ edits, expected }) => {
     const repo = baseRepo();
-    repo.write(file, lines(10)).commitAll('add');
+    for (const file of Object.keys(edits)) repo.write(file, lines(10));
+    repo.commitAll('add');
     repo.git('checkout', '-q', '-b', 'feature');
-    repo.write(file, edit).commitAll('edit');
+    for (const [file, edit] of Object.entries(edits)) repo.write(file, edit);
+    repo.commitAll('edit');
     const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
-    expect(scope.changes).toEqual({ [file]: expected });
+    expect(scope.changes).toEqual(expected);
   });
 });
 

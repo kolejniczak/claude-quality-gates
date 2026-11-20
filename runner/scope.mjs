@@ -236,21 +236,33 @@ function diffChanges(repoRoot, diffArgs) {
 }
 
 /**
- * Walks a -U0 patch: a `+++` line naming a listed file starts its line list (a name that matches
- * no listed file, as when git ends a name that contains a space with a tab, leaves the file wholly
- * changed), and each hunk header after it adds the hunk's new-side lines.
+ * Walks a -U0 patch. A file block's `+++` header comes before its first hunk; only there does a
+ * `+++` line name the file (later, it is an added line whose text starts `++ `). A header naming a
+ * listed file starts its line list (a name that matches no listed file, as when git quotes it,
+ * leaves the file wholly changed), and each hunk header after it adds the hunk's new-side lines.
  * @param {string} patch
  * @param {Record<string, FileChange>} changes updated in place
  */
 function collectHunkLines(patch, changes) {
   /** @type {number[] | null} */
   let current = null;
+  let inHeader = false;
   for (const line of patch.split('\n')) {
-    if (line.startsWith('diff --git ')) current = null;
-    else if (line.startsWith('+++ ')) current = startLineList(changes, line.slice(4).replace(/^b\//, '')) ?? current;
-    else if (current && line.startsWith('@@')) addHunkLines(current, line);
+    if (line.startsWith('diff --git ')) {
+      current = null;
+      inHeader = true;
+    } else if (inHeader && line.startsWith('+++ ')) {
+      current = startLineList(changes, headerName(line));
+      inHeader = false;
+    } else if (current && line.startsWith('@@')) addHunkLines(current, line);
   }
 }
+
+/**
+ * The name in a `+++ b/<name>` line; git ends a name that contains a space with a tab.
+ * @param {string} line
+ */
+const headerName = (line) => line.slice(4).replace(/^b\//, '').replace(/\t$/, '');
 
 /**
  * @param {Record<string, FileChange>} changes
