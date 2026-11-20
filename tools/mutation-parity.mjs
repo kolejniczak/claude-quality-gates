@@ -11,7 +11,8 @@
 //     by location and mutator.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isObject, parseJson } from '../runner/json.mjs';
 import { countMutants, isMutant } from '../runner/mutation/report.mjs';
 
@@ -21,16 +22,18 @@ import { countMutants, isMutant } from '../runner/mutation/report.mjs';
  * @typedef {{ source: string, mutants: Mutant[] }} MutantFile
  */
 
-const [mode, a, b] = process.argv.slice(2);
-if (mode === 'logs' && a) logs(a);
-else if (mode === 'runs' && a && b) runs(a, b);
-else {
-  console.error('usage: mutation-parity.mjs logs <metricsDir> | runs <oldReport.json> <newReport.json>');
-  process.exit(2);
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [mode, a, b] = process.argv.slice(2);
+  if (mode === 'logs' && a) logs(a);
+  else if (mode === 'runs' && a && b) runs(a, b);
+  else {
+    console.error('usage: mutation-parity.mjs logs <metricsDir> | runs <oldReport.json> <newReport.json>');
+    process.exit(2);
+  }
 }
 
 /** @param {string} dir */
-function logs(dir) {
+export function logs(dir) {
   let same = 0;
   let different = 0;
   for (const log of readdirSync(dir).filter((f) => /^stryker-.+\.log$/.test(f)).sort()) {
@@ -80,7 +83,7 @@ function logs(dir) {
 }
 
 /** @param {string} oldFile @param {string} newFile */
-function runs(oldFile, newFile) {
+export function runs(oldFile, newFile) {
   // Runs may come from different worktrees: match files by their path from src/ (or tests/) on.
   const byTail = (/** @type {Record<string, MutantFile>} */ files) =>
     Object.fromEntries(Object.entries(files).map(([p, f]) => [p.replaceAll('\\', '/').replace(/^.*\/(src|tests)\/(?=[^/]+\/)/, '$1/'), f]));
@@ -119,7 +122,7 @@ function runs(oldFile, newFile) {
  * @param {string} file
  * @returns {Record<string, MutantFile>}
  */
-function readReport(file) {
+export function readReport(file) {
   const raw = parseJson(readFileSync(file, 'utf8'));
   if (!isObject(raw) || !isObject(raw.files)) throw new Error(`${file}: the report has no files`);
   for (const [path, f] of Object.entries(raw.files)) {
