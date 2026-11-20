@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { findOnPath } from '../runner/exec.mjs';
@@ -203,9 +204,21 @@ describe('stryker-net', () => {
   });
 });
 
+/**
+ * A folder holding git and nothing else. Git's own folder can hold a real dotnet (/usr/bin on the
+ * Ubuntu runner), so on POSIX git is reached through a wrapper in an empty temp folder.
+ */
+function gitOnlyDir() {
+  const git = /** @type {string} */ (findOnPath('git'));
+  if (process.platform === 'win32') return dirname(git);
+  const dir = mkdtempSync(join(tmpdir(), 'qg-git-only-'));
+  writeFileSync(join(dir, 'git'), `#!/bin/sh\nexec '${git}' "$@"\n`, { mode: 0o755 });
+  return dir;
+}
+
 describe('stryker-net without a configured tool', () => {
   // PATH holds git (the gate needs it) and a folder that may hold a fake dotnet.
-  const gitDir = dirname(/** @type {string} */ (findOnPath('git')));
+  const gitDir = gitOnlyDir();
   afterEach(() => vi.unstubAllEnvs());
 
   /**
