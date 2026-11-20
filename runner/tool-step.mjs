@@ -13,13 +13,18 @@ import { parseJson } from './json.mjs';
 /**
  * @typedef {import('./run.mjs').Outcome} Outcome
  * @typedef {Pick<import('./run.mjs').CheckContext, 'tool' | 'exec' | 'outDir' | 'rel'>} ToolContext
- * @typedef {{ exitCodes: readonly number[], env?: NodeJS.ProcessEnv, cwd?: string }} ExecOptions
- *   exitCodes: the codes the check reads a result from; any other is ERROR
+ * @typedef {{ exitCodes?: readonly number[], env?: NodeJS.ProcessEnv, cwd?: string }} ExecOptions
+ *   exitCodes: the codes the check reads a result from; any other is ERROR. Left out, every run is
+ *   handed back and the check reads its exit code itself.
+ * @typedef {{ label: string, command: string[], toolVersion: string }} ResolvedTool a tool the
+ *   check resolves itself (not a pinned one): label names it in the ERRORs the step writes
  * @typedef {object} ToolStep
  * @property {(file: string) => string} reportAt the report's path in the check's output folder;
  *   from here on, every outcome carries it as reportPath
  * @property {(args: string[], options: ExecOptions) => Promise<import('./exec.mjs').ToolRun>} exec
  *   runs the tool; an exit code outside `exitCodes` ends the check with ERROR
+ * @property {(run: import('./exec.mjs').ToolRun) => string} quote what an ERROR quotes from the
+ *   run, for a check that writes its own message
  * @property {<T>(decoder: import('./decode.mjs').Decoder<T>) => T} readReport the report at
  *   reportAt, decoded; one that cannot be read or decoded ends the check with ERROR
  */
@@ -34,18 +39,19 @@ class Stop extends Error {
 }
 
 /**
- * The outcome of `body`, run with the resolved tool `name`, with `toolVersion` and (once reportAt
- * named it) `reportPath` on it. A failed step's ERROR is the outcome; anything else thrown,
- * a missing tool included, is thrown on.
+ * The outcome of `body`, run with the resolved tool, with `toolVersion` and (once reportAt named
+ * it) `reportPath` on it. A failed step's ERROR is the outcome; anything else thrown, a missing
+ * tool included, is thrown on.
  * @param {ToolContext} ctx
- * @param {keyof typeof import('./exec.mjs').PINNED} name
+ * @param {keyof typeof import('./exec.mjs').PINNED | (() => Promise<ResolvedTool>)} which a pinned
+ *   tool's name, or how the check resolves its own tool
  * @param {(step: ToolStep) => Promise<Outcome>} body
  * @returns {Promise<Outcome>}
  */
-export async function toolStep(ctx, name, body) {
-  const tool = await ctx.tool(name);
+export async function toolStep(ctx, which, body) {
+  const { label, command, toolVersion } = await resolved(ctx, which);
   /** @type {{ toolVersion: string, reportPath?: string }} */
-  const base = { toolVersion: `${name} ${tool.version}` };
+  const base = { toolVersion };
   /** @type {string | undefined} */
   let reportFile;
   /** @type {ToolStep} */
@@ -56,16 +62,28 @@ export async function toolStep(ctx, name, body) {
       return reportFile;
     },
     async exec(args, { exitCodes, ...options }) {
-      const run = await ctx.exec(tool.command, args, options);
-      if (run.exitCode === null || !exitCodes.includes(run.exitCode)) throw new Stop(`${name} exited ${run.exitCode}: ${outputTail(run)}`);
+      const run = await ctx.exec(command, args, options);
+      if (exitCodes && (run.exitCode === null || !exitCodes.includes(run.exitCode))) throw new Stop(`${label} exited ${run.exitCode}: ${outputTail(run)}`);
       return run;
     },
+    quote: outputTail,
     readReport(decoder) {
-      if (reportFile === undefined) throw new Error(`${name}: readReport before reportAt`);
-      return readDecoded(name, reportFile, decoder);
+      if (reportFile === undefined) throw new Error(`${label}: readReport before reportAt`);
+      return readDecoded(label, reportFile, decoder);
     },
   };
   return { ...(await outcomeOf(body, step)), ...base };
+}
+
+/**
+ * The tool `which` names, resolved: a pinned tool is labelled by its name.
+ * @param {ToolContext} ctx @param {Parameters<typeof toolStep>[1]} which
+ * @returns {Promise<ResolvedTool>}
+ */
+async function resolved(ctx, which) {
+  if (typeof which === 'function') return which();
+  const tool = await ctx.tool(which);
+  return { label: which, command: tool.command, toolVersion: `${which} ${tool.version}` };
 }
 
 /**
@@ -84,14 +102,14 @@ async function outcomeOf(body, step) {
 /**
  * The report in `file`, decoded; one that cannot be read stops the check.
  * @template T
- * @param {string} name @param {string} file @param {import('./decode.mjs').Decoder<T>} decoder
+ * @param {string} label @param {string} file @param {import('./decode.mjs').Decoder<T>} decoder
  * @returns {T}
  */
-function readDecoded(name, file, decoder) {
+function readDecoded(label, file, decoder) {
   try {
     return decodeOrThrow(decoder, parseJson(readFileSync(file, 'utf8')));
   } catch (e) {
-    throw new Stop(`${name} report cannot be read: ${errorMessage(e)}`);
+    throw new Stop(`${label} report cannot be read: ${errorMessage(e)}`);
   }
 }
 
