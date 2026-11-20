@@ -299,12 +299,10 @@ describe('manual scope', () => {
 // How the patch walk reads a file's `+++` header. git ends a name that contains a space with a
 // tab, which the walk strips; a non-ASCII name matches, since git runs with core.quotePath=false.
 // An added line starting `++ ` also starts `+++ ` in the patch, but it comes after the header, so
-// it names no file, whichever file its text names. A header that names no listed file, as with a
-// diff.dstPrefix the runner does not override, leaves that file wholly changed. That row sets the
-// prefix in the test repo, with diff.noprefix and diff.mnemonicPrefix off, which would otherwise win.
+// it names no file, whichever file its text names.
 describe('changed lines and the +++ header', () => {
   const lines2And9 = (/** @type {string} */ two, /** @type {string} */ nine) => replaceLine(replaceLine(lines(10), 2, two), 9, nine);
-  /** @type {{ name: string, config?: Record<string, string>, edits: Record<string, string>, expected: Record<string, number[] | 'all'> }[]} */
+  /** @type {{ name: string, edits: Record<string, string>, expected: Record<string, number[]> }[]} */
   const rows = [
     { name: 'a non-ASCII name, which git does not quote', edits: { 'app/é.cs': replaceLine(lines(10), 3, 'x') }, expected: { 'app/é.cs': [3] } },
     { name: 'a name with a space, which git ends with a tab', edits: { 'app/s p.cs': replaceLine(lines(10), 3, 'x') }, expected: { 'app/s p.cs': [3] } },
@@ -315,16 +313,9 @@ describe('changed lines and the +++ header', () => {
       edits: { 'app/n.cs': lines2And9('++ app/o.cs', 'y'), 'app/o.cs': replaceLine(lines(10), 5, 'z') },
       expected: { 'app/n.cs': [2, 9], 'app/o.cs': [5] },
     },
-    {
-      name: 'a header naming no listed file, under a diff.dstPrefix',
-      config: { 'diff.noprefix': 'false', 'diff.mnemonicPrefix': 'false', 'diff.dstPrefix': 'new/' },
-      edits: { 'app/n.cs': lines2And9('x', 'y') },
-      expected: { 'app/n.cs': 'all' },
-    },
   ];
-  test.each(rows)('$name', ({ config = {}, edits, expected }) => {
+  test.each(rows)('$name', ({ edits, expected }) => {
     const repo = baseRepo();
-    for (const [key, value] of Object.entries(config)) repo.git('config', key, value);
     for (const file of Object.keys(edits)) repo.write(file, lines(10));
     repo.commitAll('add');
     repo.git('checkout', '-q', '-b', 'feature');
@@ -332,6 +323,47 @@ describe('changed lines and the +++ header', () => {
     repo.commitAll('edit');
     const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
     expect(scope.changes).toEqual(expected);
+  });
+});
+
+// The user's diff prefix settings change the `+++` headers git prints. The runner asks for git's
+// default a/ and b/ prefixes, so the changed lines are the same whatever the config says. The
+// setting goes in the test repo's own config, which a -c on git's command line overrides as it
+// does the global one.
+describe('diff prefix settings', () => {
+  /** How each mode sees an edit to line 4 of app/a.cs: staged, committed on a branch, or left in the working tree. */
+  const edits = {
+    commit: (/** @type {ReturnType<typeof baseRepo>} */ repo) => repo.git('add', 'app/a.cs'),
+    push: (/** @type {ReturnType<typeof baseRepo>} */ repo) => repo.commitAll('edit'),
+    manual: () => {},
+  };
+  // diff.mnemonicPrefix prints i/ and w/ only when the index or the working tree is a side, so a
+  // push (two commits) is not in the table. diff.noprefix leaves `+++ app/a.cs`, which matches
+  // without the strip; it changes the dirty hash, tested below.
+  /** @type {{ setting: string, value: string, mode: 'commit' | 'push' | 'manual' }[]} */
+  const rows = [
+    { setting: 'diff.mnemonicPrefix', value: 'true', mode: 'commit' },
+    { setting: 'diff.mnemonicPrefix', value: 'true', mode: 'manual' },
+    { setting: 'diff.dstPrefix', value: 'new/', mode: 'commit' },
+    { setting: 'diff.dstPrefix', value: 'new/', mode: 'push' },
+    { setting: 'diff.dstPrefix', value: 'new/', mode: 'manual' },
+  ];
+  test.each(rows)('$setting=$value in $mode mode keeps the changed lines', ({ setting, value, mode }) => {
+    const repo = baseRepo();
+    repo.git('config', setting, value);
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('app/a.cs', replaceLine(lines(10), 4, 'changed'));
+    edits[mode](repo);
+    const scope = resolveScope({ repoRoot: repo.root, mode, gatedPaths: GATED });
+    expect(scope.changes).toEqual({ 'app/a.cs': [4] });
+  });
+
+  test('diff.noprefix leaves the dirty state id as it is without it', () => {
+    const repo = baseRepo();
+    repo.write('app/a.cs', replaceLine(lines(10), 4, 'changed'));
+    const without = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED }).stateId;
+    repo.git('config', 'diff.noprefix', 'true');
+    expect(resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED }).stateId).toBe(without);
   });
 });
 
