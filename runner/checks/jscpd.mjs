@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
 import { PINNED, tail, errorMessage } from '../exec.mjs';
-import { isBoolean, isNumber, isObject, isString, optional, parseJson } from '../json.mjs';
+import { hasArrays, isBoolean, isNumber, isObject, isString, optional, parseJson } from '../json.mjs';
 
 /**
  * The part of jscpd's JSON report the check reads.
@@ -21,9 +21,6 @@ const isFile = shaped({ name: isString, start: isNumber, end: isNumber });
 
 const isDuplicate = shaped({ lines: isNumber, isNew: optional(isBoolean), firstFile: isFile, secondFile: isFile });
 
-/** @param {unknown} raw @returns {raw is { duplicates: unknown[] }} */
-const hasDuplicatesList = (raw) => isObject(raw) && Array.isArray(raw.duplicates);
-
 /** The report's statistics.total, when it has one. @param {unknown} raw */
 const reportTotal = (raw) => {
   const statistics = isObject(raw) ? raw.statistics : undefined;
@@ -38,7 +35,7 @@ const reportTotal = (raw) => {
  */
 function readReport(raw) {
   const total = reportTotal(raw);
-  if (!hasDuplicatesList(raw) || typeof total?.newClones !== 'number') {
+  if (!hasArrays(raw, ['duplicates']) || typeof total?.newClones !== 'number') {
     throw new Error('has no duplicates list or no statistics.total.newClones');
   }
   if (!optional(isNumber)(total.sources)) throw new Error('has a statistics.total.sources that is not a number');
@@ -72,7 +69,7 @@ const jscpdArgs = (policy, outDir, baseRef) => [
 ];
 
 /** The end of what jscpd printed, stderr first. @param {import('../exec.mjs').ToolRun} run */
-const output = (run) => tail(run.stderr || run.stdout);
+const toolOutput = (run) => tail(run.stderr || run.stdout);
 
 /**
  * The report jscpd wrote, read and checked, or the error that stops the check: an exit code other
@@ -82,12 +79,12 @@ const output = (run) => tail(run.stderr || run.stdout);
  * @returns {{ report: JscpdReport } | { error: string }}
  */
 function loadReport(reportFile, run) {
-  if (run.exitCode !== 0 && run.exitCode !== 1) return { error: `jscpd exited ${run.exitCode}: ${output(run)}` };
+  if (run.exitCode !== 0 && run.exitCode !== 1) return { error: `jscpd exited ${run.exitCode}: ${toolOutput(run)}` };
   let raw;
   try {
     raw = parseJson(readFileSync(reportFile, 'utf8'));
   } catch (e) {
-    return { error: `jscpd report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}. ${output(run)}` };
+    return { error: `jscpd report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}. ${toolOutput(run)}` };
   }
   try {
     return { report: readReport(raw) };
@@ -105,11 +102,11 @@ function loadReport(reportFile, run) {
  * @param {string[]} paths
  * @returns {string | undefined}
  */
-function untrusted(report, fresh, run, paths) {
+function trustProblem(report, fresh, run, paths) {
   const { newClones, sources } = report.statistics.total;
   if (!sources) return `jscpd analysed no files under ${paths.join(', ')}`;
   if (fresh.length !== newClones) return `jscpd counts ${newClones} new clone(s) but marks ${fresh.length} duplicate(s) isNew`;
-  if (run.exitCode === 1 && newClones === 0) return `jscpd exited 1 without a new clone: ${output(run)}`;
+  if (run.exitCode === 1 && newClones === 0) return `jscpd exited 1 without a new clone: ${toolOutput(run)}`;
   if (run.exitCode === 0 && newClones > 0) return `jscpd exited 0 with ${newClones} new clone(s)`;
   return undefined;
 }
@@ -155,7 +152,7 @@ export const jscpd = {
     if ('error' in loaded) return { ...base, status: 'ERROR', error: loaded.error };
     const { report } = loaded;
     const fresh = report.duplicates.filter((d) => d.isNew === true);
-    const error = untrusted(report, fresh, run, policy.paths);
+    const error = trustProblem(report, fresh, run, policy.paths);
     if (error) return { ...base, status: 'ERROR', error };
     const findings = fresh.map((d) => cloneFinding(d, ctx.repoRoot, policy.paths));
     const { newClones, sources } = report.statistics.total;

@@ -4,8 +4,8 @@ import { describe, expect, test } from 'vitest';
 import { EMPTY_TREE } from '../runner/git.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 
-// Characterisation tests for runner/checks/jscpd.mjs: each branch of the check, with the whole
-// result pinned. The happy paths are in gates.test.mjs.
+// Characterisation tests for runner/checks/jscpd.mjs: each branch of the check, with its status,
+// whole error text, tool version and report path pinned. The happy paths are in gates.test.mjs.
 
 const MANUAL = ['--mode', 'manual', '--only', 'jscpd'];
 
@@ -56,6 +56,7 @@ const jscpdDir = (root) => {
 
 describe('jscpd check: every way it ends in ERROR', () => {
   const SHAPE = 'jscpd report has no duplicates list or no statistics.total.newClones';
+  const BAD = 'jscpd report has a duplicate without lines, or files with name, start and end: ';
   test.each([
     { name: 'a report that is not an object', text: 'null', error: SHAPE },
     { name: 'a report without statistics', text: JSON.stringify({ duplicates: [] }), error: SHAPE },
@@ -63,6 +64,8 @@ describe('jscpd check: every way it ends in ERROR', () => {
     { name: 'a report without newClones', text: report([], { sources: 4 }), error: SHAPE },
     { name: 'sources that is not a number', text: report([], { sources: '4', newClones: 0 }), error: 'jscpd report has a statistics.total.sources that is not a number' },
     { name: 'a report without sources', text: report([], { newClones: 0 }), error: 'jscpd analysed no files under app' },
+    { name: 'a bad duplicate after a good one', text: report([duplicate(true), { lines: 9, isNew: true }], { sources: 4, newClones: 2 }), error: `${BAD}{"lines":9,"isNew":true}` },
+    { name: 'a bad duplicate, cut to 200 characters', text: report([{ lines: 9, firstFile: { name: 'x'.repeat(300) } }], { sources: 4, newClones: 0 }), error: `${BAD}{"lines":9,"firstFile":{"name":"${'x'.repeat(168)}` },
     { name: 'an exit code other than 0 or 1', code: 2, stderr: 'boom\n', error: 'jscpd exited 2: boom' },
     { name: 'a report that is not JSON', text: 'not json', stderr: 'warn\n', error: `jscpd report cannot be read (exit 0): Unexpected token 'o', "not json" is not valid JSON. warn` },
     { name: 'counts that disagree', text: report([duplicate(true)], { sources: 4, newClones: 0 }), error: 'jscpd counts 0 new clone(s) but marks 1 duplicate(s) isNew' },
