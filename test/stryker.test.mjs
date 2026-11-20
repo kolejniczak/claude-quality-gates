@@ -619,42 +619,15 @@ describe('stryker-js', () => {
     });
   });
 
-  const TWO_FILES = ['web/src/app.ts', 'web/src/other.ts'];
-  test.each([
-    {
-      name: 'is SKIP, counting the files and listing the new suppressions',
-      instrumented: 2,
-      app: '// Stryker disable next-line ArrowFunction: the factory runs once\nexport const one = () => 1;\n',
-      expected: {
-        status: 'SKIP',
-        findings: [],
-        skipReason: '2 files in scope, but StrykerJS instrumented 0 mutants (0 evaluated)',
-        details: { target: SCOPE, package: 'web', files: TWO_FILES, newSuppressions: ['web/src/app.ts:1 ArrowFunction: the factory runs once'] },
-      },
-    },
-    {
-      name: 'is FAIL when the suppression audit finds a problem',
-      instrumented: 2,
-      app: '// Stryker disable next-line all: lazy\nexport type T = string;\n',
-      expected: {
-        status: 'FAIL',
-        findings: [{ file: 'web/src/app.ts', line: 1, message: 'Stryker suppression disables all mutators; name the ones that cannot be killed' }],
-        details: { target: SCOPE, package: 'web', files: TWO_FILES, newSuppressions: [] },
-      },
-    },
-    {
-      name: 'over fewer files than planned is ERROR: the selection missed some',
-      instrumented: 1,
-      app: undefined,
-      expected: { status: 'ERROR', findings: [], error: 'web: StrykerJS instrumented 1 of 2 planned files: the mutate selection missed some', details: { target: SCOPE } },
-    },
-  ])('a report-less run with zero mutants $name', async ({ instrumented, app, expected }) => {
-    const repo = packagesRepo({ stryker: ZERO_MUTANTS(instrumented) }, { changes: TWO_FILES });
-    if (app !== undefined) {
-      repo.write('web/src/app.ts', app);
-      repo.commitAll('suppress');
-    }
-    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({ toolVersion: TOOL_VERSION, ...expected });
+  test('a report-less run passes the instrumented file count on to the mutation module, which judges it', async () => {
+    const repo = packagesRepo({ stryker: ZERO_MUTANTS(1) }, { changes: ['web/src/app.ts', 'web/src/other.ts'] });
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({
+      status: 'ERROR',
+      toolVersion: TOOL_VERSION,
+      findings: [],
+      error: 'StrykerJS instrumented 1 of 2 planned files: the mutate selection missed some',
+      details: { target: SCOPE, package: 'web', widened: null },
+    });
   });
 
   test.each([
