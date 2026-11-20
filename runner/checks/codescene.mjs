@@ -210,7 +210,6 @@ async function reviewFile(cs, file) {
   /** @type {import('../exec.mjs').ToolRun} */
   let review;
   try {
-    // cs takes `--` as "read stdin", so `./` keeps a file named -… from being read as a flag.
     review = await cs.run(['review', '--output-format', 'json', `./${file}`]);
   } catch (e) {
     if (!couldNotRun(e)) throw e;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { gateRepo } from './support/gate-repo.mjs';
+import { gateRepo, TS_AT_ROOT } from './support/gate-repo.mjs';
 import { anyOf, matching } from './support/match.mjs';
 
 /**
@@ -62,14 +62,14 @@ describe('semgrep', () => {
   });
 
   test('a changed file named -… goes to semgrep as a path, and its finding FAILs', async () => {
-    const repo = gateRepo({ tools: { semgrep: semgrep({ results: [{ ...finding(2), path: '-app.ts' }] }) }, config: { stacks: { typescript: { paths: ['.'] } } } });
+    const repo = gateRepo({ tools: { semgrep: semgrep({ results: [{ ...finding(2), path: '-app.ts' }] }) }, config: TS_AT_ROOT });
     repo.write('-app.ts', 'a\nb\n');
     repo.commitAll('root file');
     repo.git('checkout', '-q', '-b', 'feature');
     repo.write('-app.ts', 'a\nCHANGED\n');
     repo.commitAll('change');
     expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'FAIL', findings: [{ file: '-app.ts', line: 2 }] });
-    expect(repo.calls('semgrep').at(-1)?.slice(-2)).toEqual(['--', '-app.ts']);
+    expect(repo.lastCall('semgrep').slice(-2)).toEqual(['--', '-app.ts']);
   });
 
   test('passes with no finding on a changed line', async () => {

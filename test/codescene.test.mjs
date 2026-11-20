@@ -1,7 +1,7 @@
 import { symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { gateRepo } from './support/gate-repo.mjs';
+import { gateRepo, TS_AT_ROOT } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
 import { canSymlink } from './support/symlinks.mjs';
 
@@ -207,7 +207,7 @@ describe('codescene', () => {
   }, 15000);
 
   test('a changed file named -… goes to cs review as ./-…, and is named plainly in the finding', async () => {
-    const repo = gateRepo({ tools: { cs: result(noIssues, { '-app.ts': 8.5 }) }, config: { stacks: { typescript: { paths: ['.'] } } } });
+    const repo = gateRepo({ tools: { cs: result(noIssues, { '-app.ts': 8.5 }) }, config: TS_AT_ROOT });
     repo.git('checkout', '-q', '-b', 'feature');
     repo.write('-app.ts', 'export const a = 1;\n');
     repo.commitAll('root file');
