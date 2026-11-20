@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { onPlatform, restorePlatform } from './support/platform.mjs';
 
 // Tests for runner/process-tree.mjs, split out of runner/exec.mjs: listing a process tree and
 // killing it, on Windows and on POSIX. spawnSync and the platform are faked, so the POSIX branches
@@ -18,15 +19,11 @@ const POWERSHELL = join(ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershe
 const TASKKILL = join(ROOT, 'System32', 'taskkill.exe');
 const CIM = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToFileTimeUtc())" }';
 
-const realPlatform = process.platform;
-/** Run as if on `platform`. @param {NodeJS.Platform} platform */
-const onPlatform = (platform) => Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-
 beforeEach(() => {
   vi.stubEnv('SystemRoot', ROOT);
 });
 afterEach(() => {
-  onPlatform(realPlatform);
+  restorePlatform();
   spawnSync.mockReset();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();

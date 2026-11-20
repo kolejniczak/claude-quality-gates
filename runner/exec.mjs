@@ -138,11 +138,10 @@ export function runTool(command, args, options) {
  *   stderr: string,
  *   timedOut: boolean,
  *   settled: boolean,
- *   tree: number[],
+ *   tree: number[], // the timed-out process and its descendants
  *   timer?: NodeJS.Timeout,
  *   grace?: NodeJS.Timeout,
  * }} RunState
- * tree: the timed-out process and its descendants.
  */
 
 /**
@@ -179,12 +178,13 @@ function onTimeout(run, finish) {
   run.timedOut = true;
   // Listed before the kill: once the root dies, POSIX reparents its descendants out of reach.
   run.tree = treeToKill(run);
-  killAll(run);
+  killTimedOutTree(run);
   run.grace = setTimeout(() => abandon(run, finish), KILL_GRACE_MS);
 }
 
 /**
- * The timed-out process and its descendants, or only the process when the table cannot be read.
+ * The timed-out process and its descendants, or only the process when the table cannot be read
+ * (and then a note on stderr that its descendants may survive).
  * @param {RunState} run
  * @returns {number[]}
  */
@@ -197,10 +197,10 @@ function treeToKill(run) {
 }
 
 /**
- * Kill the tree, and the root itself when the tree kill fails.
+ * Kill the tree, and the root itself when the tree kill fails, then each descendant.
  * @param {RunState} run
  */
-function killAll(run) {
+function killTimedOutTree(run) {
   const { pid } = run.child;
   if (!killTree(pid)) {
     run.stderr += `\n[quality-gates] could not kill the process tree of pid ${pid}; killing its ${run.tree.length} processes one by one`;

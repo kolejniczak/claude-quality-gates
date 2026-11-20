@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { onPlatform, restorePlatform } from './support/platform.mjs';
 
 // Tests for runner/exec.mjs with spawn, the process tree and the platform faked: the PATH lookup on
 // each platform, and every path through runTool without a real process. test/exec.test.mjs runs the
@@ -18,12 +19,8 @@ vi.mock('../runner/process-tree.mjs', () => tree);
 
 const { KILL_GRACE_MS, findOnPath, runTool } = await import('../runner/exec.mjs');
 
-const realPlatform = process.platform;
-/** Run as if on `platform`. @param {NodeJS.Platform} platform */
-const onPlatform = (platform) => Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-
 afterEach(() => {
-  onPlatform(realPlatform);
+  restorePlatform();
   vi.useRealTimers();
   vi.resetAllMocks();
   vi.restoreAllMocks();
@@ -93,11 +90,13 @@ const OPTIONS = { cwd: 'C:\\work', timeoutMs: 1000, env: { A: '1' } };
 
 /**
  * Start runTool against a fake child, on fake timers.
- * @param {{ pid?: number, command?: string[], platform?: NodeJS.Platform }} [setup]
+ * @param {{ pid?: number, command?: string[], platform?: NodeJS.Platform }} [setup] an explicit
+ *   `pid: undefined` is a child with no pid, as when the spawn failed
  */
-function start({ pid = 42, command = ['C:\\bin\\tool.exe', '--lead'], platform = 'win32' } = {}) {
+function start(setup = {}) {
+  const { command = ['C:\\bin\\tool.exe', '--lead'], platform = 'win32' } = setup;
   onPlatform(platform);
-  const child = new FakeChild(pid);
+  const child = new FakeChild('pid' in setup ? setup.pid : 42);
   spawn.mockReturnValue(child);
   const run = runTool(command, ['a b', 'c'], OPTIONS);
   return { child, run };
@@ -215,7 +214,7 @@ describe('runTool, faked', () => {
   test('a timeout without a pid has an empty tree and kills nothing itself', async () => {
     tree.listProcessTree.mockReturnValue(null);
     tree.killTree.mockReturnValue(false);
-    const { child, run } = start({ pid: 0 });
+    const { child, run } = start({ pid: undefined });
     await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs);
     child.emit('close', null);
     expect(await run).toEqual(
@@ -224,11 +223,11 @@ describe('runTool, faked', () => {
         timedOut: true,
         durationMs: 1000,
         stderr:
-          '\n[quality-gates] could not list the descendants of pid 0; they may outlive the kill unreported' +
-          '\n[quality-gates] could not kill the process tree of pid 0; killing its 0 processes one by one',
+          '\n[quality-gates] could not list the descendants of pid undefined; they may outlive the kill unreported' +
+          '\n[quality-gates] could not kill the process tree of pid undefined; killing its 0 processes one by one',
       }),
     );
-    expect(tree.killTree.mock.calls).toEqual([[0]]);
+    expect(tree.killTree.mock.calls).toEqual([[undefined]]);
     expect(kill).not.toHaveBeenCalled();
   });
 
