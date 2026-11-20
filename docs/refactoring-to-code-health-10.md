@@ -85,4 +85,4 @@ These are process costs, not code issues. Fix them before the next series:
 - The recipe changed mid-series (`main` → integration branch, per-ticket mutation → one final run), but the tickets kept the old criteria. Each change cost a review round. When the recipe changes, update every open ticket in one pass.
 - The recipe and tickets live in an ignored `.scratch/` folder, so the ticket notes are local-only. Make that choice on purpose.
 - The checks were run by hand, every ticket: typecheck, lint, tests, and the gate on two bases. One `npm run check` would have run them all.
-- Since fixed: `npm run check` runs typecheck, lint and tests in one command, CI runs it on every push and PR into `main` and the integration branch, and the gate's `--require codescene` blocks on a skipped CodeScene check.
+- Since fixed: `npm run check` runs typecheck, lint and tests in one command, the pre-push hook (`.githooks/pre-push`) runs it before every push, CI runs it on every push and PR into `main` and the integration branch, and the gate's `--require codescene` blocks on a skipped CodeScene check.
