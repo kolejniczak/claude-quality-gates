@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { decode, decodeOrThrow, formatFailure, listOf, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown } from '../runner/decode.mjs';
+import { boolean, decode, decodeOrThrow, formatFailure, listOf, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown } from '../runner/decode.mjs';
 
 describe('decode', () => {
   const point = shape({ file: string, start: shape({ line: number }) });
@@ -20,6 +20,8 @@ describe('decode', () => {
       ok: false, pointer: '/file', message: 'must be string', snippet: '7',
     });
     expect(decode(point, [])).toEqual({ ok: false, pointer: '', message: 'must be object', snippet: '[]' });
+    expect(decode(boolean, false)).toEqual({ ok: true, value: false });
+    expect(decode(boolean, 'yes')).toEqual({ ok: false, pointer: '', message: 'must be boolean', snippet: '"yes"' });
   });
 
   test('an optional field may be absent, but must be valid when present', () => {

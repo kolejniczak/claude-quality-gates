@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
-import { isObject, listOf, optional, optionalString, parseJson } from '../json.mjs';
+import { decodeOrThrow, listOf, optional, shape, string } from '../decode.mjs';
+import { parseJson } from '../json.mjs';
 import { auditExceptions } from './osv-exceptions.mjs';
 
 const VULNS_FOUND = 1;
@@ -100,47 +101,29 @@ export const osvScanner = {
   },
 };
 
+/** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
+
+// The part of OSV-Scanner's JSON report the check reads.
+const osvPackageInfo = shape({ name: optional(string), version: optional(string), ecosystem: optional(string) });
+const osvPackage = shape({
+  package: optional(osvPackageInfo),
+  groups: optional(listOf(shape({ ids: optional(listOf(string)) }))),
+  vulnerabilities: optional(listOf(shape({ id: string }))),
+});
+const osvResult = shape({ source: optional(shape({ path: optional(string) })), packages: optional(listOf(osvPackage)) });
+const osvReport = shape({ results: listOf(osvResult) });
+
 /**
- * The part of OSV-Scanner's JSON report the check reads.
- * @typedef {{ name?: string, version?: string, ecosystem?: string }} OsvPackageInfo
- * @typedef {{ package?: OsvPackageInfo, groups?: { ids?: string[] }[], vulnerabilities?: { id: string }[] }} OsvPackage
- * @typedef {{ source?: { path?: string }, packages?: OsvPackage[] }} OsvResult
- * @typedef {{ results: OsvResult[] }} OsvReport
+ * @typedef {Infer<typeof osvPackageInfo>} OsvPackageInfo
+ * @typedef {Infer<typeof osvPackage>} OsvPackage
+ * @typedef {Infer<typeof osvResult>} OsvResult
  */
 
-/** @param {unknown} v */
-const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
-/** An optional list whose every item passes the test. @param {unknown} v @param {(item: unknown) => boolean} test */
-const optionalList = (/** @type {unknown} */ v, /** @type {import('../json.mjs').Check} */ test) => optional(listOf(test))(v);
-
-/** @param {unknown} info */
-const isPackageInfo = (info) => isObject(info) && optionalString(info.name) && optionalString(info.version) && optionalString(info.ecosystem);
-
-/** @param {unknown} p */
-const isPackage = (p) =>
-  isObject(p) &&
-  (p.package === undefined || isPackageInfo(p.package)) &&
-  optionalList(p.groups, (g) => isObject(g) && (g.ids === undefined || isStringArray(g.ids))) &&
-  optionalList(p.vulnerabilities, (v) => isObject(v) && typeof v.id === 'string');
-
-/** @param {unknown} r */
-const isResult = (r) =>
-  isObject(r) && (r.source === undefined || (isObject(r.source) && optionalString(r.source.path))) && optionalList(r.packages, isPackage);
-
 /**
- * OSV-Scanner's report, checked: the results list and, in each result, the source path, the
- * packages' name/version/ecosystem, group ids and vulnerability ids.
+ * OSV-Scanner's report, checked field by field; a malformed one throws, naming the first bad field.
  * @param {string} text
- * @returns {OsvReport}
  */
-function readReport(text) {
-  const raw = parseJson(text);
-  if (!isObject(raw) || !Array.isArray(raw.results)) throw new Error('no results array');
-  for (const r of raw.results) {
-    if (!isResult(r)) throw new Error(`a result with a malformed source, package, group or vulnerability: ${JSON.stringify(r).slice(0, 200)}`);
-  }
-  return /** @type {OsvReport} */ (raw);
-}
+const readReport = (text) => decodeOrThrow(osvReport, parseJson(text));
 
 /**
  * The advisories a package is vulnerable to: one per group (its aliases joined by `/`), or,

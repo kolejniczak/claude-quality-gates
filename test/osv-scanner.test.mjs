@@ -30,7 +30,9 @@ const lockReport = (...packages) => ({ results: [{ source: { path: 'packages.loc
 
 const NEWTONSOFT = { name: 'Newtonsoft.Json', version: '12.0.1', ecosystem: 'NuGet' };
 
-describe('osv-scanner check: exit codes', () => {
+describe('osv-scanner check: exit codes, and reports it cannot read', () => {
+  const CANNOT = 'osv-scanner report cannot be read: ';
+  const PACKAGE = `${CANNOT}/results/0/packages/0`;
   test.each([
     { name: 'an unknown exit code, with stderr', code: 2, stderr: 'boom\n', stdout: 'ignored\n', error: 'osv-scanner exited 2: boom' },
     { name: 'an unknown exit code, falling back to stdout', code: 3, stdout: 'out\n', error: 'osv-scanner exited 3: out' },
@@ -39,6 +41,20 @@ describe('osv-scanner check: exit codes', () => {
       name: 'exit 0 with a vulnerable package',
       report: lockReport({ package: NEWTONSOFT, groups: [{ ids: ['GHSA-1'] }] }),
       error: 'osv-scanner exited 0 but its report lists 1 vulnerable package(s)',
+    },
+    { name: 'a report that is not JSON', text: 'not json', error: `${CANNOT}Unexpected token 'o', "not json" is not valid JSON` },
+    { name: 'a report that is not an object', text: 'null', error: `${CANNOT}(root): must be object in null` },
+    { name: 'a report without results', report: {}, error: `${CANNOT}/results: is missing in {}` },
+    { name: 'results that is not a list', report: { results: {} }, error: `${CANNOT}/results: must be array in {}` },
+    { name: 'a source path that is not a string', report: { results: [{ source: { path: 5 } }] }, error: `${CANNOT}/results/0/source/path: must be string in 5` },
+    { name: 'packages that is not a list', report: { results: [{ packages: {} }] }, error: `${CANNOT}/results/0/packages: must be array in {}` },
+    { name: 'a package name that is not a string', report: lockReport({ package: { name: 1 } }), error: `${PACKAGE}/package/name: must be string in 1` },
+    { name: 'group ids that are not strings', report: lockReport({ groups: [{ ids: [1] }] }), error: `${PACKAGE}/groups/0/ids/0: must be string in 1` },
+    { name: 'a vulnerability without an id', report: lockReport({ vulnerabilities: [{}] }), error: `${PACKAGE}/vulnerabilities/0/id: is missing in {}` },
+    {
+      name: 'a bad result after a good one, its snippet cut to 200 characters',
+      report: { results: [{}, { packages: [{ vulnerabilities: [{ note: 'x'.repeat(300) }] }] }] },
+      error: `${CANNOT}/results/1/packages/0/vulnerabilities/0/id: is missing in {"note":"${'x'.repeat(191)}`,
     },
   ])('$name is ERROR', async ({ error, ...options }) => {
     const { result, reportPath } = await runOsv(options);
@@ -91,31 +107,6 @@ describe('osv-scanner check: reading the report', () => {
       },
       { file: 'a/packages.lock.json', message: '? ? ?:  (not in osv-scanner.toml)', advisories: [''] },
     ]);
-  });
-});
-
-describe('osv-scanner check: a report it cannot read', () => {
-  const CANNOT = 'osv-scanner report cannot be read: ';
-  const BAD = `${CANNOT}a result with a malformed source, package, group or vulnerability: `;
-  const long = 'x'.repeat(300);
-  test.each([
-    { name: 'a report that is not JSON', text: 'not json', error: `${CANNOT}Unexpected token 'o', "not json" is not valid JSON` },
-    { name: 'a report that is not an object', text: 'null', error: `${CANNOT}no results array` },
-    { name: 'a report without results', report: {}, error: `${CANNOT}no results array` },
-    { name: 'results that is not a list', report: { results: {} }, error: `${CANNOT}no results array` },
-    { name: 'a source path that is not a string', report: { results: [{ source: { path: 5 } }] }, error: `${BAD}{"source":{"path":5}}` },
-    { name: 'packages that is not a list', report: { results: [{ packages: {} }] }, error: `${BAD}{"packages":{}}` },
-    { name: 'a package name that is not a string', report: lockReport({ package: { name: 1 } }), error: `${BAD}{"source":{"path":"packages.lock.json"},"packages":[{"package":{"name":1}}]}` },
-    { name: 'group ids that are not strings', report: lockReport({ groups: [{ ids: [1] }] }), error: `${BAD}{"source":{"path":"packages.lock.json"},"packages":[{"groups":[{"ids":[1]}]}]}` },
-    { name: 'a vulnerability without an id', report: lockReport({ vulnerabilities: [{}] }), error: `${BAD}{"source":{"path":"packages.lock.json"},"packages":[{"vulnerabilities":[{}]}]}` },
-    {
-      name: 'a bad result after a good one, cut to 200 characters',
-      report: { results: [{}, { packages: [{ package: { name: long, version: 1 } }] }] },
-      error: `${BAD}{"packages":[{"package":{"name":"${'x'.repeat(167)}`,
-    },
-  ])('$name is ERROR', async ({ error, ...options }) => {
-    const { result, reportPath } = await runOsv(options);
-    expect(result).toMatchObject({ status: 'ERROR', error, toolVersion: 'osv-scanner 2.7.1', reportPath, details: { config: null, exceptions: [] }, findings: [] });
   });
 });
 

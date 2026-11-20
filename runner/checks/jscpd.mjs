@@ -2,47 +2,23 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
 import { PINNED, tail, errorMessage } from '../exec.mjs';
-import { hasArrays, isBoolean, isNumber, isObject, isString, optional, parseJson } from '../json.mjs';
+import { boolean, decode, formatFailure, listOf, number, optional, shape, string } from '../decode.mjs';
+import { parseJson } from '../json.mjs';
+
+/** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
+
+// The part of jscpd's JSON report the check reads.
+const jscpdFile = shape({ name: string, start: number, end: number });
+const jscpdDuplicate = shape({ lines: number, isNew: optional(boolean), firstFile: jscpdFile, secondFile: jscpdFile });
+const jscpdReport = shape({
+  duplicates: listOf(jscpdDuplicate),
+  statistics: shape({ total: shape({ newClones: number, sources: optional(number) }) }),
+});
 
 /**
- * The part of jscpd's JSON report the check reads.
- * @typedef {{ name: string, start: number, end: number }} JscpdFile
- * @typedef {{ lines: number, isNew?: boolean, firstFile: JscpdFile, secondFile: JscpdFile }} JscpdDuplicate
- * @typedef {{ duplicates: JscpdDuplicate[], statistics: { total: { newClones: number, sources?: number } } }} JscpdReport
+ * @typedef {Infer<typeof jscpdDuplicate>} JscpdDuplicate
+ * @typedef {Infer<typeof jscpdReport>} JscpdReport
  */
-
-/**
- * A check that a value is an object whose fields each pass their own check.
- * @param {Record<string, (value: unknown) => boolean>} fields
- */
-const shaped = (fields) => (/** @type {unknown} */ value) => isObject(value) && Object.entries(fields).every(([key, check]) => check(value[key]));
-
-const isFile = shaped({ name: isString, start: isNumber, end: isNumber });
-
-const isDuplicate = shaped({ lines: isNumber, isNew: optional(isBoolean), firstFile: isFile, secondFile: isFile });
-
-/** The report's statistics.total, when it has one. @param {unknown} raw */
-const reportTotal = (raw) => {
-  const statistics = isObject(raw) ? raw.statistics : undefined;
-  return isObject(statistics) && isObject(statistics.total) ? statistics.total : undefined;
-};
-
-/**
- * jscpd's report, checked: the duplicates list, statistics.total.newClones and sources, and each
- * duplicate's lines, isNew and both files' name, start and end. The error completes "jscpd report …".
- * @param {unknown} raw
- * @returns {JscpdReport}
- */
-function readReport(raw) {
-  const total = reportTotal(raw);
-  if (!hasArrays(raw, ['duplicates']) || typeof total?.newClones !== 'number') {
-    throw new Error('has no duplicates list or no statistics.total.newClones');
-  }
-  if (!optional(isNumber)(total.sources)) throw new Error('has a statistics.total.sources that is not a number');
-  const bad = raw.duplicates.findIndex((d) => !isDuplicate(d));
-  if (bad >= 0) throw new Error(`has a duplicate without lines, or files with name, start and end: ${JSON.stringify(raw.duplicates[bad]).slice(0, 200)}`);
-  return /** @type {JscpdReport} */ (raw);
-}
 
 /** An option and its value, or nothing when the value is empty, 0 or unset. @param {string} name @param {string | number | undefined} value */
 const flag = (name, value) => (value ? [name, String(value)] : []);
@@ -86,11 +62,8 @@ function loadReport(reportFile, run) {
   } catch (e) {
     return { error: `jscpd report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}. ${toolOutput(run)}` };
   }
-  try {
-    return { report: readReport(raw) };
-  } catch (e) {
-    return { error: `jscpd report ${errorMessage(e)}` };
-  }
+  const result = decode(jscpdReport, raw);
+  return result.ok ? { report: result.value } : { error: `jscpd report is malformed: ${formatFailure(result)}` };
 }
 
 /**
