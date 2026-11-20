@@ -7,7 +7,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { ConfigError, gatedPaths, loadConfig } from './config.mjs';
 import { PINNED, TimeoutError, ToolMissingError, findOnPath, parseVersion, runTool, errorMessage } from './exec.mjs';
-import { git } from './git.mjs';
+import { git, trackedFiles } from './git.mjs';
 import { ScopeError, resolveScope } from './scope.mjs';
 import { crapCheck } from './checks/crap-check.mjs';
 import { dotnetTests } from './checks/dotnet-tests.mjs';
@@ -25,7 +25,6 @@ import { codescene } from './checks/codescene.mjs';
 import { semgrep } from './checks/semgrep.mjs';
 import { isStackSource } from './file-kinds.mjs';
 import { globMatch } from './glob.mjs';
-import { trackedFiles } from './mutation/common.mjs';
 
 /**
  * An Outcome's `coverage` is the run-local handoff to a CRAP check: kept only on PASS, never in the result.
