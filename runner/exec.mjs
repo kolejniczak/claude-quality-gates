@@ -78,14 +78,17 @@ function isFile(p) {
 /** How long a timed-out run waits for its process to close after the kill before giving up on it. */
 export const KILL_GRACE_MS = 3000;
 
+/** How long a killed process may take to exit before it is reported as a survivor. */
+export const KILL_SETTLE_MS = 1000;
+
 /** How long taskkill or a process-table listing may take before it counts as failed. */
 const TOOL_TIMEOUT_MS = 10000;
 
 /**
  * Run a command with a timeout. A timeout kills the whole process tree, and when the tree kill
  * fails, each process in it one by one. The run settles at the timeout plus at most KILL_GRACE_MS
- * (plus the time to list the tree) even when a process survives every kill; the processes still
- * running then are reported in `survivors`.
+ * and KILL_SETTLE_MS (plus the time to list the tree) even when a process survives every kill; the
+ * processes still running then are reported in `survivors`.
  * @param {string[]} command executable (resolved) and its leading arguments
  * @param {string[]} args
  * @param {{ cwd: string, timeoutMs: number, env?: NodeJS.ProcessEnv }} options
@@ -117,9 +120,11 @@ export function runTool(command, args, options) {
       settled = true;
       clearTimeout(timer);
       clearTimeout(grace);
-      const survivors = tree.filter(isAlive);
-      if (survivors.length) stderr += `\n[quality-gates] still running after the kill: pid ${survivors.join(', ')}`;
-      resolve({ exitCode: code, stdout, stderr, timedOut, survivors, durationMs: Date.now() - started, commandLine });
+      // A kill lands asynchronously: give the killed processes a moment to exit before reporting them.
+      void waitForExit(tree, KILL_SETTLE_MS).then((survivors) => {
+        if (survivors.length) stderr += `\n[quality-gates] still running after the kill: pid ${survivors.join(', ')}`;
+        resolve({ exitCode: code, stdout, stderr, timedOut, survivors, durationMs: Date.now() - started, commandLine });
+      });
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -224,6 +229,22 @@ function killPid(pid) {
   } catch {
     // Already gone, or not ours to kill: isAlive reports it if it is still running.
   }
+}
+
+/**
+ * The processes among `pids` still running after up to `ms` of waiting for them to exit.
+ * @param {number[]} pids
+ * @param {number} ms
+ * @returns {Promise<number[]>}
+ */
+export async function waitForExit(pids, ms) {
+  const deadline = Date.now() + ms;
+  let alive = pids.filter(isAlive);
+  while (alive.length > 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+    alive = alive.filter(isAlive);
+  }
+  return alive;
 }
 
 /**

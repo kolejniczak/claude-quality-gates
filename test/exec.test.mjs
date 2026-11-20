@@ -14,7 +14,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-const { KILL_GRACE_MS, isAlive, runTool } = await import('../runner/exec.mjs');
+const { KILL_GRACE_MS, isAlive, runTool, waitForExit } = await import('../runner/exec.mjs');
+const { spawn } = await import('node:child_process');
 
 const forever = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
 
@@ -27,8 +28,17 @@ const withGrandchild = [
    setInterval(() => {}, 1000);`,
 ];
 
-
 afterEach(() => vi.restoreAllMocks());
+
+describe('waitForExit', () => {
+  test('waits for a process that exits within the time, and reports one that does not', async () => {
+    const brief = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)']);
+    const stays = spawn(forever[0], forever.slice(1));
+    const survivors = await waitForExit([Number(brief.pid), Number(stays.pid)], 3000);
+    stays.kill('SIGKILL');
+    expect(survivors).toEqual([stays.pid]);
+  }, 15000);
+});
 
 /** The tree kill fails: taskkill via the mock above on Windows, the process-group kill elsewhere. */
 function failTreeKill() {
