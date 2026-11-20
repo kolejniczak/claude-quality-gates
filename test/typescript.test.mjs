@@ -563,21 +563,22 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
           },
         }),
       'vitest,ts-crap',
-      PARSER_VERSION,
-      'web/src/other.ts: no Istanbul coverage for this file; was it excluded from coverage, or not under test?',
+      { toolVersion: PARSER_VERSION, error: 'web/src/other.ts: no Istanbul coverage for this file; was it excluded from coverage, or not under test?' },
     ],
     [
       'a coverage file that is not an object of files is ERROR',
       () => crapRepo({ vitest: vitestWritingCoverage("'null'") }),
       'vitest,ts-crap',
-      PARSER_VERSION,
-      matching(/^\.metrics\/quality-gates\/[\d_-]+-manual\/vitest\/web\/coverage\/coverage-final\.json is not Istanbul coverage \(no object of files\)$/),
+      {
+        toolVersion: PARSER_VERSION,
+        error: matching(/^\.metrics\/quality-gates\/[\d_-]+-manual\/vitest\/web\/coverage\/coverage-final\.json is not Istanbul coverage \(no object of files\)$/),
+      },
     ],
-    ['without typescript-estree installed in the package it is ERROR', () => crapRepo({ linkParser: false }), 'vitest,ts-crap', null, `@typescript-eslint/typescript-estree ${estree} is in the lock file but not installed in web. Run: npm ci`],
-    ['is ERROR when vitest did not run in this run, so there is no coverage', () => crapRepo(), 'ts-crap', PARSER_VERSION, 'the vitest check did not run in this run, so there is no coverage'],
-  ])('%s', async (_name, makeRepo, checks, toolVersion, error) => {
+    ['without typescript-estree installed in the package it is ERROR', () => crapRepo({ linkParser: false }), 'vitest,ts-crap', { toolVersion: null, error: `@typescript-eslint/typescript-estree ${estree} is in the lock file but not installed in web. Run: npm ci` }],
+    ['is ERROR when vitest did not run in this run, so there is no coverage', () => crapRepo(), 'ts-crap', { toolVersion: PARSER_VERSION, error: 'the vitest check did not run in this run, so there is no coverage' }],
+  ])('%s', async (_name, makeRepo, checks, expected) => {
     const { result } = await makeRepo().gate(only(checks));
-    expect(outcome(result('ts-crap'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion, error }));
+    expect(outcome(result('ts-crap'))).toEqual(wholeOutcome({ status: 'ERROR', ...expected }));
   });
 
   // The run folder is named by the run's start time, which the --now option does not set.
