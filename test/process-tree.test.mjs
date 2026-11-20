@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-// Characterisation tests for the process-tree half of runner/exec.mjs: listing a process tree and
+// Tests for runner/process-tree.mjs, split out of runner/exec.mjs: listing a process tree and
 // killing it, on Windows and on POSIX. spawnSync and the platform are faked, so the POSIX branches
 // run on a Windows machine too; the live POSIX kill of a process group still never runs here.
 
@@ -11,7 +11,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawnSync,
 }));
 
-const { killTree, processTree } = await import('../runner/exec.mjs');
+const { killTree, listProcessTree, parseProcessTable, processTree } = await import('../runner/process-tree.mjs');
 
 const ROOT = 'C:\\Win';
 const POWERSHELL = join(ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -35,9 +35,9 @@ afterEach(() => {
 /** spawnSync answers every call with this result. @param {{ status?: number | null, error?: Error, stdout?: string }} result */
 const listing = (result) => spawnSync.mockReturnValue({ status: 0, error: undefined, stdout: '', ...result });
 
-describe('processTree', () => {
+describe('listProcessTree', () => {
   test('an undefined root is an empty tree, without listing the table', () => {
-    expect(processTree(undefined)).toEqual([]);
+    expect(listProcessTree(undefined)).toEqual([]);
     expect(spawnSync).not.toHaveBeenCalled();
   });
 
@@ -49,7 +49,7 @@ describe('processTree', () => {
   ])('a table it cannot list is null: $name', ({ platform, result }) => {
     onPlatform(/** @type {NodeJS.Platform} */ (platform));
     listing(result);
-    expect(processTree(10)).toBeNull();
+    expect(listProcessTree(10)).toBeNull();
   });
 
   test('Windows: lists with PowerShell; a child is no older than its parent; self-parented and repeated rows are skipped', () => {
@@ -66,7 +66,7 @@ describe('processTree', () => {
       '',
     ];
     listing({ stdout: rows.join('\r\n') });
-    expect(processTree(10)).toEqual([10, 11, 13]);
+    expect(listProcessTree(10)).toEqual([10, 11, 13]);
     expect(spawnSync.mock.calls).toEqual([
       [POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', CIM], { windowsHide: true, timeout: 10000, encoding: 'utf8' }],
     ]);
@@ -75,13 +75,13 @@ describe('processTree', () => {
   test('a root missing from the table still collects its children, as if created at 0', () => {
     onPlatform('win32');
     listing({ stdout: '11 10 600\n12 11 0\n' });
-    expect(processTree(10)).toEqual([10, 11]);
+    expect(listProcessTree(10)).toEqual([10, 11]);
   });
 
   test('POSIX: lists with ps, whose rows have no created column', () => {
     onPlatform('linux');
     listing({ stdout: '    1     0\n   10     1\n   11    10\n   12    11\n   20     1\n' });
-    expect(processTree(10)).toEqual([10, 11, 12]);
+    expect(listProcessTree(10)).toEqual([10, 11, 12]);
     expect(spawnSync.mock.calls).toEqual([['ps', ['-A', '-o', 'pid=,ppid='], { timeout: 10000, encoding: 'utf8' }]]);
   });
 });
@@ -119,5 +119,46 @@ describe('killTree', () => {
     expect(killTree(42)).toBe(killed);
     expect(kill.mock.calls).toEqual([[-42, 'SIGKILL']]);
     expect(spawnSync).not.toHaveBeenCalled();
+  });
+});
+
+describe('parseProcessTable', () => {
+  test('Windows rows: pid, ppid and creation time', () => {
+    expect(parseProcessTable('10 1 133000000000000000\r\n11 10 x\r\nnot a row\r\n\r\n')).toEqual([
+      { pid: 10, ppid: 1, created: 133000000000000000 },
+      { pid: 11, ppid: 10, created: 0 },
+    ]);
+  });
+
+  test('POSIX ps rows: padded pid and ppid, no creation time', () => {
+    expect(parseProcessTable('    1     0\n   10     1\n 1.5   1\n')).toEqual([
+      { pid: 1, ppid: 0, created: 0 },
+      { pid: 10, ppid: 1, created: 0 },
+    ]);
+  });
+});
+
+describe('processTree over a given table', () => {
+  /** @param {[number, number, number][]} rows pid, ppid, created */
+  const table = (rows) => rows.map(([pid, ppid, created]) => ({ pid, ppid, created }));
+
+  test('collects descendants breadth first, each once', () => {
+    const rows = table([
+      [11, 10, 5],
+      [12, 10, 5],
+      [13, 11, 6],
+      [14, 12, 6],
+      [13, 11, 6],
+      [10, 1, 1],
+    ]);
+    expect(processTree(10, rows)).toEqual([10, 11, 12, 13, 14]);
+  });
+
+  test('a root with no children is a tree of one', () => {
+    expect(processTree(10, [])).toEqual([10]);
+  });
+
+  test('a child older than its parent is not adopted; one created at the same time is', () => {
+    expect(processTree(10, table([[10, 1, 5], [11, 10, 4], [12, 10, 5]]))).toEqual([10, 12]);
   });
 });
