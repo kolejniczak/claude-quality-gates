@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { USAGE } from '../runner/cli.mjs';
 import { changeCalcLine } from './support/change-calc.mjs';
-import { GITLEAKS, osvTool } from './support/fake-tools.mjs';
+import { GITLEAKS, clone, jscpdTool, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { anyOf, arrayContaining, matching, objectContaining } from './support/match.mjs';
 
@@ -22,18 +22,6 @@ const VULNERABLE = {
     },
   ],
 };
-
-/** @param {object} report @param {number} code */
-const jscpdTool = (report, code) => `if (args[0] === '--version') { console.log('jscpd 5.4.2'); process.exit(0); }
-fs.mkdirSync(arg('--output'), { recursive: true });
-fs.writeFileSync(path.join(arg('--output'), 'jscpd-report.json'), ${JSON.stringify(JSON.stringify(report))}); process.exit(${code});`;
-
-const clone = (/** @type {boolean} */ isNew) => ({
-  lines: 12,
-  isNew,
-  firstFile: { name: 'app/src/Demo.Core/Calc.cs', start: 10, end: 21 },
-  secondFile: { name: 'app/src/Demo.Core/Other.cs', start: 3, end: 14 },
-});
 
 const COBERTURA = fileURLToPath(new URL('./fixtures/crap/core.cobertura.xml', import.meta.url));
 /** A fake `dotnet` whose test run writes the hand-calculated fixture for <repo>/app. */
@@ -367,7 +355,7 @@ ignore = true
 describe('jscpd', () => {
   test('fails on a clone that is new against the merge-base', async () => {
     const report = { duplicates: [clone(true), clone(false)], statistics: { total: { sources: 4, newClones: 1 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     const base = repo.git('rev-parse', 'HEAD');
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
@@ -385,7 +373,7 @@ describe('jscpd', () => {
   test('names files relative to the repo, though jscpd names them relative to the path it scanned', async () => {
     const relativeToPath = { ...clone(true), firstFile: { name: 'src\\Demo.Core\\Calc.cs', start: 10, end: 21 }, secondFile: { name: 'src\\Demo.Core\\Calc.cs', start: 40, end: 51 } };
     const report = { duplicates: [relativeToPath], statistics: { total: { sources: 4, newClones: 1 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd').findings).toEqual([
@@ -395,7 +383,7 @@ describe('jscpd', () => {
 
   test('passes when every clone already existed at the base', async () => {
     const report = { duplicates: [clone(false)], statistics: { total: { sources: 4, newClones: 0 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 0) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 0 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd')).toMatchObject({ status: 'PASS', details: objectContaining({ clones: 1, newClones: 0 }) });
@@ -403,7 +391,7 @@ describe('jscpd', () => {
 
   test('a scan that analysed no files is ERROR', async () => {
     const report = { duplicates: [], statistics: { total: { sources: 0, newClones: 0 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: matching(/analysed no files/) });
@@ -411,7 +399,7 @@ describe('jscpd', () => {
 
   test('a report whose counts disagree is ERROR', async () => {
     const report = { duplicates: [clone(true)], statistics: { total: { sources: 4, newClones: 0 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 0) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 0 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd').status).toBe('ERROR');
@@ -419,7 +407,7 @@ describe('jscpd', () => {
 
   test('a new clone without its files is ERROR, not a finding about "undefined"', async () => {
     const report = { duplicates: [{ lines: 12, isNew: true }], statistics: { total: { sources: 4, newClones: 1 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: matching(/jscpd report has a duplicate without lines, or files/) });
