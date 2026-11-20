@@ -1,12 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { git } from '../git.mjs';
 import { auditSuppressions } from './suppressions.mjs';
-
-/** Files git knows of or would add (tracked plus untracked, not ignored). @param {string} repoRoot */
-export function trackedFiles(repoRoot) {
-  return git(repoRoot, ['ls-files', '-co', '--exclude-standard', '-z']).stdout.split('\0').filter(Boolean);
-}
 
 /**
  * Suppression audit over the files to mutate; suppressions on changed lines are new.
