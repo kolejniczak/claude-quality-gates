@@ -1,0 +1,165 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { describe, expect, test } from 'vitest';
+import { listOf, number, shape } from '../runner/decode.mjs';
+import { toolStep } from '../runner/tool-step.mjs';
+
+const report = shape({ counts: listOf(number) });
+
+/**
+ * A check context whose tool is semgrep 1.2.3 and whose exec is a fake run: it records each call
+ * and answers with `run`, after `write` (if given) has written the report.
+ * @param {{ exitCode?: number | null, stdout?: string, stderr?: string }} [run]
+ * @param {(call: { command: string[], args: string[] }) => void} [write]
+ */
+function fakeContext(run = {}, write) {
+  const outDir = mkdtempSync(join(tmpdir(), 'qg-tool-step-'));
+  /** @type {{ command: string[], args: string[], options: unknown }[]} */
+  const calls = [];
+  const ctx = {
+    outDir,
+    rel: (/** @type {string} */ p) => relative(outDir, p).replaceAll('\\', '/'),
+    tool: (/** @type {string} */ name) => Promise.resolve({ command: [`/bin/${name}`, '--lead'], version: '1.2.3' }),
+    /** @param {string[]} command @param {string[]} args @param {unknown} [options] */
+    exec: (command, args, options) => {
+      calls.push({ command, args, options });
+      write?.({ command, args });
+      return Promise.resolve({ exitCode: 0, stdout: '', stderr: '', timedOut: false, survivors: [], durationMs: 1, commandLine: 'x', ...run });
+    },
+  };
+  return { ctx, calls, outDir };
+}
+
+/** A fake exec's report writer: writes `text` to the path after --output. @param {string} text */
+const writes = (text) => (/** @type {{ args: string[] }} */ { args }) => writeFileSync(args[args.indexOf('--output') + 1], text);
+
+describe('toolStep', () => {
+  test("an outcome carries the tool's version; one returned before reportAt has no reportPath", async () => {
+    const { ctx, calls } = fakeContext();
+    const outcome = await toolStep(ctx, 'semgrep', () => Promise.resolve({ status: 'SKIP', skipReason: 'nothing to scan' }));
+    expect(outcome).toEqual({ status: 'SKIP', skipReason: 'nothing to scan', toolVersion: 'semgrep 1.2.3' });
+    expect(calls).toEqual([]);
+  });
+
+  test('reportAt names a file in the output folder, and every outcome after it carries its path', async () => {
+    const { ctx, outDir } = fakeContext();
+    /** @type {string[]} */
+    const files = [];
+    const outcome = await toolStep(ctx, 'semgrep', (step) => {
+      files.push(step.reportAt('semgrep.json'));
+      return Promise.resolve({ status: 'PASS' });
+    });
+    expect(files).toEqual([join(outDir, 'semgrep.json')]);
+    expect(outcome).toEqual({ status: 'PASS', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+  });
+
+  test("exec runs the tool's command with the args and options, and hands back a run whose exit code is in the table", async () => {
+    const { ctx, calls } = fakeContext({ exitCode: 1, stdout: 'out' });
+    /** @type {unknown[]} */
+    const seen = [];
+    await toolStep(ctx, 'semgrep', async (step) => {
+      const run = await step.exec(['scan', '--', 'a.ts'], { exitCodes: [0, 1], env: { X: '1' }, cwd: '/work' });
+      seen.push(run.exitCode, run.stdout);
+      return { status: 'PASS' };
+    });
+    expect(seen).toEqual([1, 'out']);
+    expect(calls).toEqual([{ command: ['/bin/semgrep', '--lead'], args: ['scan', '--', 'a.ts'], options: { env: { X: '1' }, cwd: '/work' } }]);
+  });
+
+  test.each([
+    { name: 'stdout, then stderr', run: { stdout: 'scanning\n', stderr: 'fatal: bad config\n' }, error: 'semgrep exited 7: scanning\nfatal: bad config' },
+    { name: 'stdout alone', run: { stdout: 'out of memory\n' }, error: 'semgrep exited 7: out of memory' },
+    { name: 'stderr alone', run: { stderr: '\nfatal\n' }, error: 'semgrep exited 7: fatal' },
+    { name: 'nothing', run: {}, error: 'semgrep exited 7: ' },
+    {
+      name: 'the last 15 lines',
+      run: { stdout: Array.from({ length: 10 }, (_, i) => `out ${i}`).join('\n'), stderr: Array.from({ length: 10 }, (_, i) => `err ${i}`).join('\n') },
+      error: `semgrep exited 7: out 5\nout 6\nout 7\nout 8\nout 9\nerr 0\nerr 1\nerr 2\nerr 3\nerr 4\nerr 5\nerr 6\nerr 7\nerr 8\nerr 9`,
+    },
+  ])('an exit code not in the table is ERROR quoting $name, and the check stops there', async ({ run, error }) => {
+    const { ctx } = fakeContext({ exitCode: 7, ...run });
+    let continued = false;
+    const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+      step.reportAt('semgrep.json');
+      await step.exec([], { exitCodes: [0, 1] });
+      continued = true;
+      return { status: 'PASS' };
+    });
+    expect(outcome).toEqual({ status: 'ERROR', error, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+    expect(continued).toBe(false);
+  });
+
+  test('a run killed by a signal (no exit code) is ERROR', async () => {
+    const { ctx } = fakeContext({ exitCode: null });
+    const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+      await step.exec([], { exitCodes: [0] });
+      return { status: 'PASS' };
+    });
+    expect(outcome).toEqual({ status: 'ERROR', error: 'semgrep exited null: ', toolVersion: 'semgrep 1.2.3' });
+  });
+
+  test('readReport decodes the report the run wrote', async () => {
+    const { ctx } = fakeContext({}, writes('{"counts":[1,2]}'));
+    const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+      const file = step.reportAt('semgrep.json');
+      await step.exec(['--output', file], { exitCodes: [0] });
+      return { status: 'PASS', details: step.readReport(report) };
+    });
+    expect(outcome).toEqual({ status: 'PASS', details: { counts: [1, 2] }, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+  });
+
+  test.each([
+    { name: 'is not JSON', text: 'not json', error: `semgrep report cannot be read: Unexpected token 'o', "not json" is not valid JSON` },
+    { name: 'has the wrong shape', text: '{"counts":["x"]}', error: 'semgrep report cannot be read: /counts/0: must be number in "x"' },
+  ])('a report that $name is ERROR, and the check stops there', async ({ text, error }) => {
+    const { ctx } = fakeContext({}, writes(text));
+    const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+      const file = step.reportAt('semgrep.json');
+      await step.exec(['--output', file], { exitCodes: [0] });
+      step.readReport(report);
+      return { status: 'PASS' };
+    });
+    expect(outcome).toEqual({ status: 'ERROR', error, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+  });
+
+  test('a report the run did not write is ERROR naming the file', async () => {
+    const { ctx, outDir } = fakeContext();
+    const outcome = await toolStep(ctx, 'semgrep', (step) => {
+      step.reportAt('semgrep.json');
+      return Promise.resolve({ status: 'PASS', details: step.readReport(report) });
+    });
+    expect(outcome).toEqual({
+      status: 'ERROR',
+      error: `semgrep report cannot be read: ENOENT: no such file or directory, open '${join(outDir, 'semgrep.json')}'`,
+      toolVersion: 'semgrep 1.2.3',
+      reportPath: 'semgrep.json',
+    });
+  });
+
+  test('readReport before reportAt is a mistake in the check, and throws', async () => {
+    const { ctx } = fakeContext();
+    await expect(toolStep(ctx, 'semgrep', (step) => Promise.resolve({ status: 'PASS', details: step.readReport(report) }))).rejects.toThrow(
+      new Error('semgrep: readReport before reportAt'),
+    );
+  });
+
+  test("the tool is resolved before the check's own code, and a failure to resolve it throws", async () => {
+    const { ctx } = fakeContext();
+    const missing = new Error('semgrep is not installed');
+    ctx.tool = () => Promise.reject(missing);
+    let ran = false;
+    const run = toolStep(ctx, 'semgrep', () => {
+      ran = true;
+      return Promise.resolve({ status: 'SKIP', skipReason: 'nothing to scan' });
+    });
+    await expect(run).rejects.toBe(missing);
+    expect(ran).toBe(false);
+  });
+
+  test("an error the check's own code throws is not turned into an outcome", async () => {
+    const { ctx } = fakeContext();
+    const bug = new Error('bug');
+    await expect(toolStep(ctx, 'semgrep', () => Promise.reject(bug))).rejects.toBe(bug);
+  });
+});
