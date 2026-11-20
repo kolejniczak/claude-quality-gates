@@ -3,7 +3,7 @@ import { isObject } from '../json.mjs';
 
 /**
  * @typedef {{ kind: 'IgnoredVulns' | 'PackageOverrides', id: string, package: string, reason: string, effectiveUntil: string }} Exception
- * @typedef {(label: string, message: string) => void} Report
+ * @typedef {(label: string, message: string) => void} AddProblem
  */
 
 const NO_PACKAGE = 'names no affected package (add a "# package: <name>" comment to the entry)';
@@ -57,12 +57,12 @@ function toException(entry, id, pkg) {
 
 /**
  * The tables of an array-of-tables key; anything else in it is reported, not skipped.
- * @param {Record<string, unknown>} data @param {string} key @param {Report} report
+ * @param {Record<string, unknown>} data @param {string} key @param {AddProblem} addProblem
  */
-function tables(data, key, report) {
+function tables(data, key, addProblem) {
   const value = data[key];
   if (value === undefined) return [];
-  if (!Array.isArray(value) || !value.every(isObject)) report(key, `an entry is not a table (write each one as [[${key}]])`);
+  if (!Array.isArray(value) || !value.every(isObject)) addProblem(key, `an entry is not a table (write each one as [[${key}]])`);
   return Array.isArray(value) ? value.filter(isObject) : [];
 }
 
@@ -83,20 +83,20 @@ export function auditExceptions(text, file, today) {
   const problems = [];
   /** @type {Exception[]} */
   const exceptions = [];
-  /** @type {Report} */
-  const report = (label, message) => {
+  /** @type {AddProblem} */
+  const addProblem = (label, message) => {
     problems.push({ file, message: `${label}: ${message}` });
   };
   const midnight = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
 
-  for (const entry of tables(data, 'IgnoredVulns', report)) {
+  for (const entry of tables(data, 'IgnoredVulns', addProblem)) {
     const id = stringOr(entry.id, '');
     const pkg = packageNote(parsed.commentsOf.get(entry) ?? []);
-    for (const message of ignoredVulnProblems(entry, id, pkg, midnight)) report(`IgnoredVulns ${id || '(no id)'}`, message);
+    for (const message of ignoredVulnProblems(entry, id, pkg, midnight)) addProblem(`IgnoredVulns ${id || '(no id)'}`, message);
     exceptions.push(toException(entry, id, pkg));
   }
-  for (const entry of tables(data, 'PackageOverrides', report).filter(ignoresAll)) {
-    report(`PackageOverrides ${stringOr(entry.name, '(no name)')}`, PACKAGE_WIDE);
+  for (const entry of tables(data, 'PackageOverrides', addProblem).filter(ignoresAll)) {
+    addProblem(`PackageOverrides ${stringOr(entry.name, '(no name)')}`, PACKAGE_WIDE);
   }
   return { problems, exceptions };
 }

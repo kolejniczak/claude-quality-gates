@@ -4,8 +4,6 @@ import { tail, errorMessage } from '../exec.mjs';
 import { isObject, listOf, optional, optionalString, parseJson } from '../json.mjs';
 import { auditExceptions } from './osv-exceptions.mjs';
 
-export { auditExceptions };
-
 const VULNS_FOUND = 1;
 const NO_PACKAGES = 128;
 
@@ -49,11 +47,11 @@ async function scan(ctx, policy, configFile) {
 
 /**
  * The ERROR an exit code means before the report is read, if any.
- * @param {import('../exec.mjs').ToolRun} run @param {OsvPolicy} policy
+ * @param {import('../exec.mjs').ToolRun} run @param {string[]} paths
  */
-function exitCodeError(run, policy) {
+function exitCodeError(run, paths) {
   if (run.exitCode === NO_PACKAGES) {
-    return `osv-scanner found no packages under ${policy.paths.join(', ')}: commit lock files (e.g. RestorePackagesWithLockFile) so it can see them`;
+    return `osv-scanner found no packages under ${paths.join(', ')}: commit lock files (e.g. RestorePackagesWithLockFile) so it can see them`;
   }
   if (run.exitCode !== 0 && run.exitCode !== VULNS_FOUND) return `osv-scanner exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}`;
   return undefined;
@@ -66,7 +64,7 @@ function exitCodeError(run, policy) {
  * @returns {Outcome}
  */
 function outcome(run, reportFile, policy, problems) {
-  const exitError = exitCodeError(run, policy);
+  const exitError = exitCodeError(run, policy.paths);
   if (exitError) return { status: 'ERROR', error: exitError };
   let vulns;
   try {

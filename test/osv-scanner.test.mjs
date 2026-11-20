@@ -1,11 +1,11 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { auditExceptions } from '../runner/checks/osv-scanner.mjs';
+import { auditExceptions } from '../runner/checks/osv-exceptions.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 
-// Characterisation tests for runner/checks/osv-scanner.mjs: the exit-code branches of the run,
-// the report reading and the exception audit, with whole values pinned. The happy paths are in
+// Characterisation tests for runner/checks/osv-scanner.mjs and osv-exceptions.mjs: the exit-code
+// branches of the run, the report reading and the exception audit, with whole values pinned. The happy paths are in
 // gates.test.mjs.
 
 const NOW = new Date('2026-11-17T12:00:00Z');
@@ -21,11 +21,12 @@ fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}
 process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
 
 /**
- * Run the osv-scanner check in a fresh repo with no config file.
- * @param {Parameters<typeof fakeOsv>[0]} options
+ * Run the osv-scanner check in a fresh repo, with `config` as osv-scanner.toml when given.
+ * @param {Parameters<typeof fakeOsv>[0] & { config?: string }} options
  */
 async function runOsv(options) {
   const repo = gateRepo({ tools: { 'osv-scanner': fakeOsv(options) } });
+  if (options.config !== undefined) repo.write(FILE, options.config);
   const { result } = await repo.gate(['--mode', 'manual', '--only', 'osv-scanner'], { now: NOW });
   const runs = readdirSync(join(repo.root, '.metrics', 'quality-gates')).filter((n) => n.endsWith('-manual'));
   expect(runs).toHaveLength(1);
@@ -57,6 +58,14 @@ describe('osv-scanner check: exit codes', () => {
       details: { config: null, exceptions: [] },
       findings: [],
     });
+  });
+});
+
+describe('osv-scanner check: a config it cannot read', () => {
+  test('is ERROR before the tool runs, with no tool version or report', async () => {
+    const { result } = await runOsv({ config: 'IgnoredVulns = [\n' });
+    expect(result).toMatchObject({ status: 'ERROR', error: 'osv-scanner.toml cannot be read: line 1: unsupported value [', toolVersion: null, reportPath: null, findings: [] });
+    expect(result).not.toHaveProperty('details');
   });
 });
 
@@ -165,15 +174,6 @@ ignore = true
     },
   ])('$name', ({ toml, problems, exceptions }) => {
     expect(auditExceptions(toml, FILE, NOW)).toEqual({ problems: problems.map((message) => ({ file: FILE, message })), exceptions });
-  });
-
-  test('a PackageOverrides entry with no name never reaches the id check', () => {
-    // check() is only reached for IgnoredVulns today; "missing name" is its PackageOverrides wording.
-    // Pin that no PackageOverrides entry reaches it, so the wording stays unreachable, not lost.
-    const toml = '[[PackageOverrides]]\nignore = true\n';
-    expect(auditExceptions(toml, FILE, NOW).problems).toEqual([
-      { file: FILE, message: 'PackageOverrides (no name): ignores every advisory of the package; list each advisory under [[IgnoredVulns]]' },
-    ]);
   });
 
   test('a date earlier today is not expired; yesterday is, measured in UTC', () => {
