@@ -164,7 +164,7 @@ export function runTool(command, args, options) {
  * @param {number | undefined} pid
  * @returns {boolean} whether the kill was delivered (or the process was already gone)
  */
-function killTree(pid) {
+export function killTree(pid) {
   if (!pid) return true;
   if (process.platform === 'win32') {
     const taskkill = join(systemRoot(), 'System32', 'taskkill.exe');
@@ -187,7 +187,7 @@ function killTree(pid) {
  * @param {number | undefined} root
  * @returns {number[] | null}
  */
-function processTree(root) {
+export function processTree(root) {
   if (!root) return [];
   const rows = processTable();
   if (!rows) return null;
