@@ -41,7 +41,10 @@ export function isStackSource(config, stacks, file) {
 export function fileKind(stack, file) {
   const r = RULES[stack];
   const any = (/** @type {RegExp[]} */ res) => res.some((re) => re.test(file));
-  if (any(r.notSource) && !any(r.dependency) && !any(r.config)) return 'other';
+  const isDependencyOrConfig = () => any(r.dependency) || any(r.config);
+  // Build output, generated code or installed packages; a dependency or config file there keeps its kind.
+  const isGenerated = () => any(r.notSource) && !isDependencyOrConfig();
+  if (isGenerated()) return 'other';
   if (any(r.test)) return 'test';
   if (any(r.dependency)) return 'dependency';
   if (any(r.config)) return 'config';

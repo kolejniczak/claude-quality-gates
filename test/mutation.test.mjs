@@ -54,6 +54,21 @@ describe('auditSuppressions: StrykerJS', () => {
   test('fails a blanket all and a missing reason', () => {
     expect(audit('// Stryker disable next-line all: x\n// Stryker disable next-line ConditionalExpression').problems.map((p) => p.line)).toEqual([1, 2]);
   });
+
+  test('each problem has its exact text; an unknown-mutator problem lists only the unknown names', () => {
+    const text = [
+      '// Stryker disable next-line all: x',
+      '// Stryker disable next-line ConditionalExpression',
+      '// Stryker disable next-line : nothing named',
+      '// Stryker disable next-line Arithmatic, BooleanLiteral Foo: typos',
+    ].join('\n');
+    expect(audit(text).problems).toEqual([
+      { file: 'web/src/a.ts', line: 1, message: 'Stryker suppression disables all mutators; name the ones that cannot be killed' },
+      { file: 'web/src/a.ts', line: 2, message: 'Stryker suppression gives no reason (// Stryker disable next-line <Mutator>: <reason>)' },
+      { file: 'web/src/a.ts', line: 3, message: 'Stryker suppression names no mutator' },
+      { file: 'web/src/a.ts', line: 4, message: 'Stryker suppression names an unknown mutator: Arithmatic, Foo' },
+    ]);
+  });
 });
 
 describe('planMutation', () => {
@@ -98,6 +113,30 @@ describe('planMutation', () => {
     expect(above('tools/Directory.Build.props')).toBeNull();
   });
 
+  /** @type {{ rule: string, input: Partial<Parameters<typeof planMutation>[0]>, widened: string | null }[]} */
+  const widening = [
+    {
+      rule: 'a change inside the stack names the widening before one above it, whatever the order',
+      input: { stackPaths: ['connector/src', 'connector/tests'], changed: ['Directory.Build.props', 'connector/tests/App.Core.Tests/CalcTests.cs'] },
+      widened: 'test file changed: connector/tests/App.Core.Tests/CalcTests.cs',
+    },
+    {
+      rule: 'among changes inside the stack, the first one names the widening',
+      input: { changed: ['connector/src/App.Core/App.Core.csproj', 'connector/tests/App.Core.Tests/CalcTests.cs'] },
+      widened: 'dependency file changed: connector/src/App.Core/App.Core.csproj',
+    },
+    { rule: 'a test file above the stack does not widen', input: { stackPaths: ['tests/Child'], changed: ['tests/Shared.cs'] }, widened: null },
+    { rule: 'TypeScript: a test file above the stack does not widen', input: { stack: 'typescript', stackPaths: ['web/app'], changed: ['web/a.test.ts'] }, widened: null },
+    {
+      rule: 'TypeScript: a dependency file beside it, above the stack, does widen',
+      input: { stack: 'typescript', stackPaths: ['web/app'], changed: ['web/package.json'] },
+      widened: 'dependency file changed: web/package.json',
+    },
+  ];
+  test.each(widening)('$rule', ({ input, widened }) => {
+    expect(plan(input).widened).toBe(widened);
+  });
+
   test('a docs change mutates nothing', () => {
     expect(plan({ changed: ['connector/README.md'] })).toEqual({ files: [], widened: null });
   });
@@ -126,11 +165,16 @@ describe('planMutation', () => {
   });
 });
 
+/**
+ * StrykerJS's outcome for a report, with an identity toRepo, break exit 1 and an empty audit.
+ * @param {unknown} report @param {string[]} requested @param {number} exitCode
+ */
+const evaluate = (report, requested = ['src/a.ts'], exitCode = 0) =>
+  evaluateMutation({ tool: 'StrykerJS', report, requested, toRepo: (k) => k, exitCode, breakExit: 1, audit: { suppressions: [], problems: [] } });
+const thresholds = { high: 100, low: 100 };
+
 describe('evaluateMutation: a malformed report', () => {
-  const evaluate = (/** @type {unknown} */ report) =>
-    evaluateMutation({ tool: 'StrykerJS', report, requested: ['src/a.ts'], toRepo: (k) => k, exitCode: 0, breakExit: 1, audit: { suppressions: [], problems: [] } });
   const position = { line: 1, column: 1 };
-  const thresholds = { high: 100, low: 100 };
 
   test('is ERROR naming the first bad field, with file keys escaped as JSON Pointer tokens', () => {
     const mutant = { id: '1', status: 'Survived', mutatorName: 'Equality', location: { start: position } };
@@ -143,5 +187,81 @@ describe('evaluateMutation: a malformed report', () => {
   test('is ERROR when it has no files or its thresholds are not numbers', () => {
     expect(evaluate({ thresholds })).toEqual({ status: 'ERROR', error: `StrykerJS's report is malformed: /files: is missing in {"thresholds":{"high":100,"low":100}}` });
     expect(evaluate({ thresholds: { high: '100' }, files: {} })).toEqual({ status: 'ERROR', error: `StrykerJS's report is malformed: /thresholds/high: must be number in "100"` });
+  });
+});
+
+describe('evaluateMutation: the outcome of a well-formed report', () => {
+  const zero = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
+  /** @param {string} id @param {string} status @param {number} line */
+  const mutant = (id, status, line) =>
+    ({ id, status, mutatorName: 'Equality', location: { start: { line, column: 7 }, end: { line, column: 9 } } });
+
+  test.each([
+    {
+      name: 'a report without thresholds is ERROR, as the configuration was not applied',
+      report: { files: { 'src/a.ts': { mutants: [] } } },
+      requested: ['src/a.ts'],
+      exitCode: 0,
+      expected: { status: 'ERROR', error: `StrykerJS's report has thresholds high undefined, low undefined, not 100/100: the gate's configuration was not applied` },
+    },
+    {
+      name: 'a file entry without mutants counts as no mutants, so one file is SKIP',
+      report: { thresholds, files: { 'src/a.ts': {} } },
+      requested: ['src/a.ts'],
+      exitCode: 0,
+      expected: {
+        status: 'SKIP',
+        skipReason: '1 file in scope, but StrykerJS produced no mutant to test (0 evaluated)',
+        details: { files: ['src/a.ts'], counts: zero, newSuppressions: [], suppressions: 0 },
+      },
+    },
+    {
+      name: 'two files with no mutant are SKIP, counted as "files"',
+      report: { thresholds, files: { 'src/a.ts': { mutants: [] }, 'src/b.ts': { mutants: [] } } },
+      requested: ['src/a.ts', 'src/b.ts'],
+      exitCode: 0,
+      expected: {
+        status: 'SKIP',
+        skipReason: '2 files in scope, but StrykerJS produced no mutant to test (0 evaluated)',
+        details: { files: ['src/a.ts', 'src/b.ts'], counts: zero, newSuppressions: [], suppressions: 0 },
+      },
+    },
+    {
+      name: 'a mutant with a status the schema does not know is ERROR',
+      report: { thresholds, files: { 'src/a.ts': { mutants: [mutant('1', 'Killed', 1), mutant('2', 'Exploded', 2)] } } },
+      requested: ['src/a.ts'],
+      exitCode: 0,
+      expected: { status: 'ERROR', error: 'mutant 2 has unknown status Exploded' },
+    },
+    {
+      name: 'a pending mutant is ERROR, as the run did not finish',
+      report: { thresholds, files: { 'src/a.ts': { mutants: [mutant('1', 'Survived', 1), mutant('2', 'Pending', 2)] } } },
+      requested: ['src/a.ts'],
+      exitCode: 1,
+      expected: { status: 'ERROR', error: 'StrykerJS left 1 mutant(s) pending: the run did not finish' },
+    },
+    {
+      name: 'findings in two files are FAIL, sorted by file and then by line',
+      report: {
+        thresholds,
+        files: {
+          'src/b.ts': { mutants: [mutant('1', 'Survived', 2)] },
+          'src/a.ts': { mutants: [mutant('2', 'NoCoverage', 9), mutant('3', 'Killed', 1), mutant('4', 'Survived', 3)] },
+        },
+      },
+      requested: ['src/b.ts', 'src/a.ts'],
+      exitCode: 1,
+      expected: {
+        status: 'FAIL',
+        findings: [
+          { file: 'src/a.ts', line: 3, mutator: 'Equality', message: 'Survived: Equality mutant at 3:7' },
+          { file: 'src/a.ts', line: 9, mutator: 'Equality', message: 'NoCoverage: Equality mutant at 9:7' },
+          { file: 'src/b.ts', line: 2, mutator: 'Equality', message: 'Survived: Equality mutant at 2:7' },
+        ],
+        details: { files: ['src/b.ts', 'src/a.ts'], counts: { ...zero, killed: 1, survived: 2, noCoverage: 1 }, newSuppressions: [], suppressions: 0 },
+      },
+    },
+  ])('$name', ({ report, requested, exitCode, expected }) => {
+    expect(evaluate(report, requested, exitCode)).toEqual(expected);
   });
 });

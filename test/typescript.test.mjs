@@ -1,11 +1,12 @@
-import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { isObject, parseJson } from '../runner/json.mjs';
+import { tsCrapCheck } from '../runner/checks/ts-crap-check.mjs';
 import { runGates } from '../runner/run.mjs';
-import { gateRepo, tsPackage } from './support/gate-repo.mjs';
-import { arrayContaining, containing, matching } from './support/match.mjs';
+import { gateRepo, TS_AT_ROOT, tsPackage } from './support/gate-repo.mjs';
+import { anyOf, arrayContaining, containing, matching } from './support/match.mjs';
 
 const LOCKED = { typescript: '5.6.3', eslint: '9.17.0', vitest: '2.1.8', '@vitest/coverage-istanbul': '2.1.8' };
 const TS = { stacks: { typescript: { paths: ['web'] } } };
@@ -84,6 +85,29 @@ describe('tsc', () => {
     expect(result('tsc')).toMatchObject({ status: 'ERROR', error: containing('TS5058') });
   });
 
+  test('--showConfig output that is not JSON is ERROR with its exit code and output', async () => {
+    const repo = tsRepo({ tsc: fake('Version 5.6.3', `console.log('not json'); console.error('bad config'); process.exit(1);`) });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: 'web/tsconfig.json: tsc --showConfig exited 1: not json\nbad config' });
+  });
+
+  const TYPE_ERROR = 'src/app.ts(1,14): error TS2322: Bad.';
+  test.each([
+    ['diagnostics with exit 0', `console.log(${JSON.stringify(TYPE_ERROR)}); process.exit(0);`, `tsc exited 0 with 1 diagnostic(s): ${TYPE_ERROR}`],
+    ['a failing exit with no diagnostics', `console.log('crashed'); process.exit(2);`, 'tsc exited 2 with 0 diagnostic(s): crashed'],
+  ])('%s is ERROR: the exit code and the diagnostics disagree', async (_name, body, error) => {
+    const repo = tsRepo({ tsc: tscFake(body) });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: `web/tsconfig.json: ${error}` });
+  });
+
+  test('a diagnostic with no file (not TS5xxx/TS6xxx) is a finding without a file', async () => {
+    const repo = tsRepo({ tsc: tscFake(`console.log("error TS2688: Cannot find type definition file for 'node'."); process.exit(2);`) });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({ status: 'FAIL', details: { package: 'web', projects: ['tsconfig.json'] } });
+    expect(result('tsc').findings).toEqual([{ message: "TS2688: Cannot find type definition file for 'node'." }]);
+  });
+
   test('a tool the lock file does not list is ERROR naming the install command, even with nothing changed', async () => {
     const repo = tsRepo({}, { locked: { vitest: '2.1.8' } });
     repo.git('checkout', '-q', 'main');
@@ -129,7 +153,8 @@ const RECIPE_RULES = { '@typescript-eslint/no-floating-promises': ['error'], 're
 const eslintTool = (report, code, rules = RECIPE_RULES) =>
   fake(
     'v9.17.0',
-    `if (args.includes('--print-config')) { console.log(JSON.stringify({ rules: ${JSON.stringify(rules)} })); process.exit(0); }
+    `if (args.includes('--print-config') && !arg('--print-config').startsWith('./')) { console.error("Value for 'print-config' of type 'path::String' required."); process.exit(2); }
+if (args.includes('--print-config')) { console.log(JSON.stringify({ rules: ${JSON.stringify(rules)} })); process.exit(0); }
 fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}.replaceAll('{PKG}', process.cwd().replaceAll(path.sep, '/'))); process.exit(${code});`,
   );
 
@@ -168,7 +193,7 @@ describe('eslint', () => {
       status: 'FAIL',
       findings: [{ file: 'web/package.json', message: matching(/recommendedTypeChecked.*no-floating-promises is off/) }],
     });
-    expect(plain.calls('eslint')).toContainEqual(['--print-config', 'src/app.ts']);
+    expect(plain.calls('eslint')).toContainEqual(['--print-config', './src/app.ts']);
 
     const react = tsRepo({ eslint: eslintTool([lintResult([])], 0, { '@typescript-eslint/no-floating-promises': [2] }) }, { locked: { ...LOCKED, react: '18.3.1' } });
     expect((await react.gate(only('eslint'))).result('eslint')).toMatchObject({
@@ -177,15 +202,18 @@ describe('eslint', () => {
     });
   });
 
-  test('in a package at the repo root, reads the config from a tracked source file when only a test changed', async () => {
-    const repo = gateRepo({ tools: { eslint: eslintTool([lintResult([])], 0) }, config: { stacks: { typescript: { paths: ['.'] } } } });
+  test.each([
+    { from: 'a tracked source file when only a test changed', changed: 'src/app.test.ts', sample: './src/app.ts' },
+    { from: 'a changed source file named -… as ./-…', changed: '-app.ts', sample: './-app.ts' },
+  ])('in a package at the repo root, reads the config from $from', async ({ changed, sample }) => {
+    const repo = gateRepo({ tools: { eslint: eslintTool([lintResult([])], 0) }, config: TS_AT_ROOT });
     tsPackage(repo, '.', LOCKED);
     repo.commitAll('root package');
     repo.git('checkout', '-q', '-b', 'feature');
-    repo.write('src/app.test.ts', 'export const checked = true;\n');
-    repo.commitAll('change a test');
+    repo.write(changed, 'export const checked = true;\n');
+    repo.commitAll(`change ${changed}`);
     expect((await repo.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'PASS', details: { package: '.' } });
-    expect(repo.calls('eslint')).toContainEqual(['--print-config', 'src/app.ts']);
+    expect(repo.calls('eslint')).toContainEqual(['--print-config', sample]);
   });
 
   test('passes when every linted file is clean', async () => {
@@ -275,6 +303,15 @@ if (${r.coverage !== false}) {
 process.exit(${r.code ?? 0});`,
   );
 
+/** A fake vitest that writes `text` verbatim as its JSON results (no file when undefined) and exits `code`. */
+const vitestWrites = (/** @type {string | undefined} */ text, /** @type {number} */ code) =>
+  fake(
+    'vitest/2.1.8 win32-x64 node-v24.18.0',
+    `const text = ${JSON.stringify(text ?? null)};
+if (text !== null) fs.writeFileSync(args.find((a) => a.startsWith('--outputFile.json='))?.slice('--outputFile.json='.length), text);
+process.exit(${code});`,
+  );
+
 describe('vitest', () => {
   test('passes and keeps the Istanbul coverage for TS CRAP', async () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 3 }) });
@@ -342,6 +379,75 @@ process.exit(1);`,
     const { result } = await repo.gate(only('vitest'));
     expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/no Istanbul coverage/) });
   });
+
+  const noCounts = { status: 'ERROR', error: 'web: vitest results have no numTotalTests/numFailedTests' };
+  const json = (/** @type {unknown} */ v) => JSON.stringify(v);
+  test.each([
+    { name: 'results that are not an object', text: json([]), code: 1, expected: noCounts },
+    { name: 'results that are null', text: json(null), code: 1, expected: noCounts },
+    { name: 'results without numTotalTests', text: json({ numFailedTests: 0 }), code: 0, expected: noCounts },
+    { name: 'results without numFailedTests', text: json({ numTotalTests: 3 }), code: 1, expected: noCounts },
+    { name: 'a fractional numFailedTests', text: json({ numTotalTests: 3, numFailedTests: 1.5 }), code: 1, expected: noCounts },
+    { name: 'a numTotalTests given as a string', text: json({ numTotalTests: '3', numFailedTests: 0 }), code: 0, expected: noCounts },
+    {
+      name: 'results that are not JSON',
+      text: 'not json',
+      code: 1,
+      // The regex covers only V8's JSON.parse message, whose wording can change with Node.
+      expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: [^\n]+\. $/) },
+    },
+    {
+      name: 'no results file',
+      text: undefined,
+      code: 1,
+      // The regex covers only the file system's ENOENT message, whose path and wording differ by OS.
+      expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: ENOENT[^\n]+vitest\.json'\. $/) },
+    },
+    {
+      name: 'failed tests without testResults',
+      text: json({ numTotalTests: 2, numFailedTests: 1 }),
+      code: 1,
+      expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 1 failed test(s): ' }], details: { package: 'web', tests: 2, failed: 1 } },
+    },
+    {
+      name: 'failed tests in a file without assertionResults',
+      text: json({ numTotalTests: 2, numFailedTests: 1, testResults: [{ name: 'src/app.test.ts' }] }),
+      code: 1,
+      expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 1 failed test(s): ' }], details: { package: 'web', tests: 2, failed: 1 } },
+    },
+    {
+      name: 'a failed assertion without failureMessages',
+      text: json({ numTotalTests: 2, numFailedTests: 1, testResults: [{ name: 'src/app.test.ts', assertionResults: [{ fullName: 'adds', status: 'failed' }] }] }),
+      code: 1,
+      expected: { status: 'FAIL', findings: [{ file: 'src/app.test.ts', message: 'adds: ' }], details: { package: 'web', tests: 2, failed: 1 } },
+    },
+    {
+      name: 'a non-zero exit with every test passing',
+      text: json({ numTotalTests: 2, numFailedTests: 0, testResults: [] }),
+      code: 1,
+      expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 0 failed test(s): ' }], details: { package: 'web', tests: 2, failed: 0 } },
+    },
+  ])('$name', async ({ text, code, expected }) => {
+    const repo = tsRepo({ vitest: vitestWrites(text, code) });
+    const { result, ran } = await repo.gate(only('vitest'));
+    const run = ran();
+    expect(result('vitest')).toEqual({
+      check: 'vitest',
+      required: true,
+      kind: 'whole-area',
+      scope: run.scope,
+      stateId: `commit:${repo.git('rev-parse', 'HEAD')}`,
+      configHash: matching(/^[0-9a-f]{64}$/),
+      durationMs: anyOf(Number),
+      toolVersion: 'vitest 2.1.8, @vitest/coverage-istanbul 2.1.8',
+      findings: [],
+      notes: [],
+      skipReason: null,
+      error: null,
+      reportPath: String(run.reportPath).replace(/result\.json$/, 'vitest/web/vitest.json'),
+      ...expected,
+    });
+  });
 });
 
 describe('ts-crap', () => {
@@ -350,32 +456,47 @@ describe('ts-crap', () => {
   const fixtureSource = readFileSync(new URL('./fixtures/ts-crap/src/fixture.tsx', import.meta.url), 'utf8');
   const fixtureCoverage = readFileSync(new URL('./fixtures/ts-crap/coverage-final.esbuild.json', import.meta.url), 'utf8');
 
-  /** A vitest fake whose coverage is the fixture's real Istanbul output, placed at web/src/fixture.tsx. */
-  const coveringVitest = fake(
-    'vitest/2.1.8',
-    `const val = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
+  /**
+   * A passing vitest fake that writes `coverageJs` as its coverage-final.json. The expression sees
+   * `cov`, the fixture's real Istanbul entry, and `file`, the package's src/fixture.tsx.
+   * @param {string} coverageJs
+   */
+  const vitestWritingCoverage = (coverageJs) =>
+    fake(
+      'vitest/2.1.8',
+      `const val = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
 fs.writeFileSync(val('--outputFile.json'), JSON.stringify({ numTotalTests: 1, numFailedTests: 0, testResults: [] }));
 const cov = JSON.parse(${JSON.stringify(fixtureCoverage)})['src/fixture.tsx'];
 const file = path.join(process.cwd(), 'src', 'fixture.tsx');
 fs.mkdirSync(val('--coverage.reportsDirectory'), { recursive: true });
-fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), JSON.stringify({ [file]: { ...cov, path: file } }));`,
-  );
+fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), ${coverageJs});`,
+    );
+
+  /** A vitest fake whose coverage is the fixture's real Istanbul output, placed at web/src/fixture.tsx. */
+  const coveringVitest = vitestWritingCoverage('JSON.stringify({ [file]: { ...cov, path: file } })');
+  const oldSource = fixtureSource.replace('export function unused', 'export function unusedOld');
 
   /**
    * Packages (default `web`) whose fixture.tsx the feature branch changes.
-   * @param {{ linkParser?: boolean, change?: (repo: import('./support/gate-repo.mjs').GateRepo) => void, vitest?: string, packages?: string[] }} [o]
+   * `emptyParser` installs a typescript-estree with no parse function instead of the real one.
+   * @param {{ linkParser?: boolean, emptyParser?: boolean, limit?: number, change?: (repo: import('./support/gate-repo.mjs').GateRepo) => void, vitest?: string, packages?: string[] }} [o]
    */
   function crapRepo(o = {}) {
     const packages = o.packages ?? ['web'];
     const locked = { ...LOCKED, '@typescript-eslint/typescript-estree': estree };
-    const repo = gateRepo({ tools: { vitest: o.vitest ?? coveringVitest }, config: { stacks: { typescript: { paths: packages } } } });
+    const checks = o.limit === undefined ? {} : { checks: { 'ts-crap': { limit: o.limit } } };
+    const repo = gateRepo({ tools: { vitest: o.vitest ?? coveringVitest }, config: { stacks: { typescript: { paths: packages } }, ...checks } });
     for (const pkg of packages) {
       tsPackage(repo, pkg, locked, LOCKED);
-      if (o.linkParser !== false) {
+      const parserDir = `${pkg}/node_modules/@typescript-eslint/typescript-estree`;
+      if (o.emptyParser) {
+        repo.write(`${parserDir}/package.json`, JSON.stringify({ name: '@typescript-eslint/typescript-estree', version: estree, main: 'index.js' }));
+        repo.write(`${parserDir}/index.js`, 'module.exports = {};\n');
+      } else if (o.linkParser !== false) {
         mkdirSync(join(repo.root, `${pkg}/node_modules/@typescript-eslint`), { recursive: true });
-        symlinkSync(fileURLToPath(new URL('../node_modules/@typescript-eslint/typescript-estree', import.meta.url)), join(repo.root, `${pkg}/node_modules/@typescript-eslint/typescript-estree`), 'junction');
+        symlinkSync(fileURLToPath(new URL('../node_modules/@typescript-eslint/typescript-estree', import.meta.url)), join(repo.root, parserDir), 'junction');
       }
-      repo.write(`${pkg}/src/fixture.tsx`, fixtureSource.replace('export function unused', 'export function unusedOld'));
+      repo.write(`${pkg}/src/fixture.tsx`, oldSource);
     }
     repo.commitAll('packages');
     repo.git('checkout', '-q', '-b', 'feature');
@@ -423,13 +544,7 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
   });
 
   test('a coverage file that is not an object of files is ERROR', async () => {
-    const nullCoverage = fake(
-      'vitest/2.1.8',
-      `const val = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
-fs.writeFileSync(val('--outputFile.json'), JSON.stringify({ numTotalTests: 1, numFailedTests: 0, testResults: [] }));
-fs.mkdirSync(val('--coverage.reportsDirectory'), { recursive: true });
-fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.json'), 'null');`,
-    );
+    const nullCoverage = vitestWritingCoverage("'null'");
     const repo = crapRepo({ vitest: nullCoverage });
     const { result } = await repo.gate(only('vitest,ts-crap'));
     expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: matching(/coverage-final\.json is not Istanbul coverage/) });
@@ -445,5 +560,127 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
     const repo = crapRepo();
     const { result } = await repo.gate(only('ts-crap'));
     expect(result('ts-crap')).toMatchObject({ status: 'ERROR', error: matching(/vitest check did not run/) });
+  });
+
+  // The run folder is named by the run's start time, which the --now option does not set.
+  const REPORT = matching(/^\.metrics\/quality-gates\/[\d_-]+-manual\/ts-crap\/ts-crap\.json$/);
+  const SYNTHETIC = ['web/src/fixture.tsx:10 class field initializers (no constructor in the source)'];
+
+  /** Every function of the fixture as ts-crap.json records it, none of them changed. */
+  const FIXTURE_FUNCTIONS = [
+    ['h', 2, 2, 1, 1, 0, 0, 2],
+    ['Badge', 4, 8, 5, 4, 2, 0.5, 8.125],
+    ['Cart.add', 13, 16, 2, 3, 2, 2 / 3, 2.1481481481481484],
+    ['Cart.total', 18, 22, 2, 4, 0, 0, 6],
+    ['Cart.discount', 24, 24, 2, 1, 0, 0, 6],
+    ['outer', 27, 30, 3, 6, 6, 1, 3],
+    ['keep (in outer)', 28, 28, 2, 1, 1, 1, 2],
+    ['unused', 32, 32, 3, 1, 0, 0, 12],
+    ['noop', 34, 34, 1, 0, 0, 1, 1],
+    ['first', 36, 36, 2, 1, 1, 1, 2],
+  ].map(([name, startLine, endLine, complexity, statements, covered, coverage, crap]) => ({ name, startLine, endLine, complexity, statements, covered, coverage, crap, changed: false }));
+
+  /**
+   * ts-crap.json for a run that scored web/src/fixture.tsx, its `unused` function named `unusedAs`.
+   * @param {number} limit @param {string} unusedAs @param {boolean} unusedChanged
+   */
+  const fixtureReport = (limit, unusedAs, unusedChanged) => ({
+    limit,
+    files: [
+      {
+        file: 'web/src/fixture.tsx',
+        functions: FIXTURE_FUNCTIONS.map((f) => (f.name === 'unused' ? { ...f, name: unusedAs, changed: unusedChanged } : f)),
+        synthetic: [{ line: 10, reason: 'class field initializers (no constructor in the source)' }],
+      },
+    ],
+  });
+  const UNUSED = { file: 'web/src/fixture.tsx', line: 32, function: 'unused', crap: 12, message: 'unused: CRAP 12.00 >= 10 (complexity 3, coverage 0%)' };
+
+  /**
+   * What the check decided: its result without the run's bookkeeping (timing, scope, config hash).
+   * @param {import('./support/gate-repo.mjs').RunReport['results'][number]} r
+   */
+  const outcome = (r) => ({ status: r.status, toolVersion: r.toolVersion, findings: r.findings, notes: r.notes, skipReason: r.skipReason, error: r.error, reportPath: r.reportPath, details: r.details });
+
+  /** The check's outcome and its ts-crap.json, from a vitest,ts-crap run. @param {ReturnType<typeof crapRepo>} repo */
+  async function crapRun(repo) {
+    const { result } = await repo.gate(only('vitest,ts-crap'));
+    const r = result('ts-crap');
+    const report = r.reportPath ? parseJson(readFileSync(join(repo.root, r.reportPath), 'utf8')) : null;
+    return { outcome: outcome(r), report };
+  }
+
+  /** A run that scored the fixture's changed `unused` (CRAP 12) and nothing else, under a limit above 12. */
+  const SCORED = {
+    status: 'PASS',
+    toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
+    findings: [],
+    notes: [],
+    skipReason: null,
+    error: null,
+    reportPath: REPORT,
+    details: { functionsScored: 1, synthetic: SYNTHETIC, worst: ['12.00 unused (web/src/fixture.tsx:32)'] },
+  };
+  const FAILED = { ...SCORED, status: 'FAIL', findings: [UNUSED] };
+  const SKIPPED = { ...SCORED, status: 'SKIP', skipReason: 'no changed function in the TypeScript packages', details: undefined };
+
+  test.each([
+    [
+      'a package with no changed source file is not scored; the changed one is',
+      () => crapRepo({ packages: ['web', 'api'], change: (r) => r.write('web/src/fixture.tsx', fixtureSource) }),
+      FAILED,
+      fixtureReport(10, 'unused', true),
+    ],
+    [
+      'a coverage entry with no path is found by its key when the key is not under the repo root',
+      () => crapRepo({ vitest: vitestWritingCoverage("JSON.stringify({ 'web/src/fixture.tsx': { ...cov, path: undefined } })") }),
+      FAILED,
+      fixtureReport(10, 'unused', true),
+    ],
+    [
+      'a change outside every function is SKIP, and the scores are still written',
+      () => crapRepo({ change: (r) => r.write('web/src/fixture.tsx', `${oldSource}// the end\n`) }),
+      SKIPPED,
+      fixtureReport(10, 'unusedOld', false),
+    ],
+    ['changed functions all under the limit PASS', () => crapRepo({ limit: 13 }), SCORED, fixtureReport(13, 'unused', true)],
+  ])('%s', async (_, makeRepo, expected, report) => {
+    expect(await crapRun(makeRepo())).toEqual({ outcome: expected, report });
+  });
+
+  test('a typescript-estree with no parse function is ERROR', async () => {
+    const repo = crapRepo({ emptyParser: true });
+    const entry = join(repo.root, 'web/node_modules/@typescript-eslint/typescript-estree/index.js');
+    expect((await crapRun(repo)).outcome).toEqual({
+      status: 'ERROR',
+      toolVersion: null,
+      findings: [],
+      notes: [],
+      skipReason: null,
+      error: `@typescript-eslint/typescript-estree ${estree} has no parse function (${entry})`,
+      reportPath: null,
+      details: undefined,
+    });
+  });
+
+  // A full run cannot reach this: vitest runs, and hands on coverage for, every package with a change.
+  // So the check runs on its own, with a vitest handoff that leaves the package out.
+  test('a package with a changed source file but no vitest coverage is ERROR and writes no scores', async () => {
+    const repo = crapRepo();
+    const outDir = join(repo.root, 'out');
+    mkdirSync(outDir);
+    const ctx = /** @type {import('../runner/run.mjs').CheckContext} */ (
+      /** @type {unknown} */ ({
+        repoRoot: repo.root,
+        config: { stacks: { typescript: { paths: ['web'] } }, checks: { 'ts-crap': { limit: 10 } } },
+        scope: { changes: { 'web/src/fixture.tsx': {} }, deleted: [] },
+        outDir,
+        results: new Map([['vitest', { check: 'vitest', status: 'PASS' }]]),
+        handoffs: new Map([['vitest', []]]),
+        rel: (/** @type {string} */ p) => relative(repo.root, p).replaceAll('\\', '/'),
+      })
+    );
+    expect(await tsCrapCheck.run(ctx)).toEqual({ status: 'ERROR', toolVersion: `@typescript-eslint/typescript-estree ${estree}`, error: 'vitest produced no coverage for web' });
+    expect(readdirSync(outDir)).toEqual([]);
   });
 });

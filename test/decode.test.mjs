@@ -81,4 +81,24 @@ describe('decode', () => {
     const emoji = decode(number, 'x'.repeat(198) + '😀');
     expect(emoji.ok ? '' : emoji.snippet).toBe(`"${'x'.repeat(198)}`);
   });
+
+  const union = oneOf(string, shape({ a: string }));
+  const fn = () => 1;
+
+  test.each([
+    ['undefined is shown as written by String', string, undefined,
+      { ok: false, pointer: '', message: 'must be string', snippet: 'undefined' }],
+    ['a function is shown as its source', string, fn,
+      { ok: false, pointer: '', message: 'must be string', snippet: '() => 1' }],
+    ['an undefined field is shown as undefined inside its object', shape({ a: string, b: string }), { a: undefined },
+      { ok: false, pointer: '/a', message: 'is missing', snippet: '{"a":undefined}' }],
+    ['null is its own kind in a union, not an object', union, null,
+      { ok: false, pointer: '', message: 'must be string or object', snippet: 'null' }],
+    ['undefined matches no kind in a union', union, undefined,
+      { ok: false, pointer: '', message: 'must be string or object', snippet: 'undefined' }],
+    ['a function matches no kind in a union', union, fn,
+      { ok: false, pointer: '', message: 'must be string or object', snippet: '() => 1' }],
+  ])('%s', (_, decoder, value, expected) => {
+    expect(decode(decoder, value)).toEqual(expected);
+  });
 });

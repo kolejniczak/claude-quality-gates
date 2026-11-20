@@ -13,6 +13,7 @@ export class NodeToolError extends Error {}
  * The parts of package-lock.json (lockfileVersion 2 or 3) the runner reads.
  * @typedef {{ version?: string, optional?: boolean, link?: boolean, dev?: boolean }} LockEntry
  * @typedef {{ lockfileVersion?: unknown, packages: Record<string, LockEntry> }} Lock
+ * @typedef {{ path: string, dir: string, lock: Lock }} LockFile
  * The parts of an installed package's package.json the runner reads.
  * @typedef {{ import?: string, default?: string }} ExportConditions
  * @typedef {{
@@ -23,10 +24,55 @@ export class NodeToolError extends Error {}
  * }} PackageManifest
  */
 
+const NODE_MODULES = 'node_modules/';
+const OTHER_LOCKS = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock'];
+const LOCK_FLAGS = /** @type {const} */ (['optional', 'link', 'dev']);
+/** How many tree problems the error lists before counting the rest. */
+const SHOWN_PROBLEMS = 5;
+
 /** @param {[string, unknown]} entry @returns {entry is [string, string]} */
 const isStringEntry = (entry) => typeof entry[1] === 'string';
 
 const isFlag = optional(isBoolean);
+
+/**
+ * A lock entry whose version is a string and whose flags are booleans (or absent).
+ * @param {unknown} entry
+ */
+const isLockEntry = (entry) => isObject(entry) && optionalString(entry.version) && LOCK_FLAGS.every((flag) => isFlag(entry[flag]));
+
+/** @param {string} path @param {string} reason */
+const unreadable = (path, reason) => new NodeToolError(`${path} cannot be read: ${reason}`);
+
+/**
+ * Whether a walk up from a folder stops here: at `top`, or at the filesystem root.
+ * @param {string} dir
+ * @param {string} top
+ */
+const isTop = (dir, top) => resolve(dir) === resolve(top) || dirname(dir) === dir;
+
+/**
+ * The lock file key prefixes of the node_modules a package sees: its own (when it is not the
+ * lock file's folder), then the lock file folder's.
+ * @param {string} lockDir
+ * @param {string} pkgDir
+ */
+function nodeModulesPrefixes(lockDir, pkgDir) {
+  const rel = relative(lockDir, pkgDir).replaceAll('\\', '/');
+  return [...(rel ? [`${rel}/${NODE_MODULES}`] : []), NODE_MODULES];
+}
+
+/**
+ * The packages object of a parsed lock file.
+ * @param {Record<string, unknown>} lock
+ * @param {string} path
+ */
+function lockPackages(lock, path) {
+  const { packages } = lock;
+  if (!packages) throw new NodeToolError(`${path} is lockfileVersion ${String(lock.lockfileVersion)}; the runner reads version 2 or 3 (npm 7+).`);
+  if (!isObject(packages)) throw unreadable(path, '"packages" is not an object');
+  return packages;
+}
 
 /**
  * Check a parsed lock file once: packages is an object of entries whose version is a string and
@@ -36,16 +82,38 @@ const isFlag = optional(isBoolean);
  * @returns {Lock}
  */
 function asLock(lock, path) {
-  if (!isObject(lock)) throw new NodeToolError(`${path} cannot be read: not a JSON object`);
-  const { packages } = lock;
-  if (!packages) throw new NodeToolError(`${path} is lockfileVersion ${String(lock.lockfileVersion)}; the runner reads version 2 or 3 (npm 7+).`);
-  if (!isObject(packages)) throw new NodeToolError(`${path} cannot be read: "packages" is not an object`);
-  for (const [key, entry] of Object.entries(packages)) {
-    const valid = isObject(entry) && optionalString(entry.version)
-      && isFlag(entry.optional) && isFlag(entry.link) && isFlag(entry.dev);
-    if (!valid) throw new NodeToolError(`${path} cannot be read: packages["${key}"] is not a valid entry`);
-  }
+  if (!isObject(lock)) throw unreadable(path, 'not a JSON object');
+  const packages = lockPackages(lock, path);
+  const invalid = Object.keys(packages).find((key) => !isLockEntry(packages[key]));
+  if (invalid !== undefined) throw unreadable(path, `packages["${invalid}"] is not a valid entry`);
   return { lockfileVersion: lock.lockfileVersion, packages: /** @type {Record<string, LockEntry>} */ (packages) };
+}
+
+/** @param {unknown} v @returns {Record<string, string> | undefined} */
+const strings = (v) => (isObject(v) ? Object.fromEntries(Object.entries(v).filter(isStringEntry)) : undefined);
+
+/** @param {unknown} v @returns {string | ExportConditions | undefined} */
+const exportTarget = (v) => (typeof v === 'string' ? v : isObject(v) ? { import: asString(v.import), default: asString(v.default) } : undefined);
+
+/** @param {unknown} bin @returns {PackageManifest['bin']} */
+const readBin = (bin) => (typeof bin === 'string' ? bin : strings(bin));
+
+/**
+ * @param {readonly [string, string | ExportConditions | undefined]} entry
+ * @returns {entry is readonly [string, string | ExportConditions]}
+ */
+const hasTarget = (entry) => entry[1] !== undefined;
+
+/**
+ * The exports of a manifest, without the targets of an unexpected type.
+ * @param {unknown} exports
+ * @returns {PackageManifest['exports']}
+ */
+function readExports(exports) {
+  if (typeof exports === 'string') return exports;
+  if (!isObject(exports)) return undefined;
+  const targets = Object.entries(exports).map(([key, value]) => /** @type {const} */ ([key, exportTarget(value)]));
+  return Object.fromEntries(targets.filter(hasTarget));
 }
 
 /**
@@ -57,25 +125,38 @@ function asLock(lock, path) {
 function readManifest(path) {
   const raw = parseJson(readFileSync(path, 'utf8'));
   if (!isObject(raw)) throw new NodeToolError(`${path} is not a JSON object`);
-  /** @param {unknown} v @returns {Record<string, string> | undefined} */
-  const strings = (v) => (isObject(v) ? Object.fromEntries(Object.entries(v).filter(isStringEntry)) : undefined);
-  /** @param {unknown} v @returns {string | ExportConditions | undefined} */
-  const target = (v) => (typeof v === 'string' ? v : isObject(v) ? { import: asString(v.import), default: asString(v.default) } : undefined);
   /** @type {PackageManifest} */
   const manifest = { version: asString(raw.version), main: asString(raw.main) };
-  const bin = typeof raw.bin === 'string' ? raw.bin : strings(raw.bin);
+  const bin = readBin(raw.bin);
   if (bin !== undefined) manifest.bin = bin;
-  if (typeof raw.exports === 'string') manifest.exports = raw.exports;
-  else if (isObject(raw.exports)) {
-    /** @type {Record<string, string | ExportConditions>} */
-    const exports = {};
-    for (const [key, value] of Object.entries(raw.exports)) {
-      const t = target(value);
-      if (t !== undefined) exports[key] = t;
-    }
-    manifest.exports = exports;
-  }
+  const exports = readExports(raw.exports);
+  if (exports !== undefined) manifest.exports = exports;
   return manifest;
+}
+
+/** @param {string} path */
+function readLockJson(path) {
+  try {
+    return parseJson(readFileSync(path, 'utf8'));
+  } catch (e) {
+    throw unreadable(path, errorMessage(e));
+  }
+}
+
+/**
+ * The npm lock file in a folder, or null.
+ * @param {string} dir
+ * @returns {LockFile | null}
+ */
+function npmLockIn(dir) {
+  const path = join(dir, 'package-lock.json');
+  return existsSync(path) ? { path, dir, lock: asLock(readLockJson(path), path) } : null;
+}
+
+/** @param {string} dir */
+function refuseOtherLocks(dir) {
+  const other = OTHER_LOCKS.map((name) => join(dir, name)).find((path) => existsSync(path));
+  if (other) throw new NodeToolError(`${other}: only npm lock files (package-lock.json) are supported for now.`);
 }
 
 /**
@@ -83,24 +164,14 @@ function readManifest(path) {
  * to the repo root.
  * @param {string} repoRoot
  * @param {string} pkgDir absolute
- * @returns {{ path: string, dir: string, lock: Lock }}
+ * @returns {LockFile}
  */
 export function findLock(repoRoot, pkgDir) {
   for (let dir = pkgDir; ; dir = dirname(dir)) {
-    const npm = join(dir, 'package-lock.json');
-    if (existsSync(npm)) {
-      let parsed;
-      try {
-        parsed = parseJson(readFileSync(npm, 'utf8'));
-      } catch (e) {
-        throw new NodeToolError(`${npm} cannot be read: ${errorMessage(e)}`);
-      }
-      return { path: npm, dir, lock: asLock(parsed, npm) };
-    }
-    for (const other of ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock']) {
-      if (existsSync(join(dir, other))) throw new NodeToolError(`${join(dir, other)}: only npm lock files (package-lock.json) are supported for now.`);
-    }
-    if (resolve(dir) === resolve(repoRoot) || dirname(dir) === dir) break;
+    const lockFile = npmLockIn(dir);
+    if (lockFile) return lockFile;
+    refuseOtherLocks(dir);
+    if (isTop(dir, repoRoot)) break;
   }
   throw new NodeToolError(`No package-lock.json for ${pkgDir}; tool versions come from the lock file, so commit one (npm install).`);
 }
@@ -112,13 +183,8 @@ export function findLock(repoRoot, pkgDir) {
  * @param {string} name
  */
 export function lockedVersion(lockFile, pkgDir, name) {
-  const rel = relative(lockFile.dir, pkgDir).replaceAll('\\', '/');
-  const keys = [...(rel ? [`${rel}/node_modules/${name}`] : []), `node_modules/${name}`];
-  for (const key of keys) {
-    const entry = lockFile.lock.packages[key];
-    if (entry?.version) return entry.version;
-  }
-  return null;
+  const versions = nodeModulesPrefixes(lockFile.dir, pkgDir).map((prefix) => lockFile.lock.packages[prefix + name]?.version);
+  return versions.find(Boolean) ?? null;
 }
 
 /**
@@ -133,7 +199,7 @@ export function installedPackage(lockDir, pkgDir, name) {
   for (let dir = pkgDir; ; dir = dirname(dir)) {
     const manifest = join(dir, 'node_modules', name, 'package.json');
     if (existsSync(manifest)) return { dir: dirname(manifest), manifest: readManifest(manifest) };
-    if (resolve(dir) === resolve(lockDir) || dirname(dir) === dir) return null;
+    if (isTop(dir, lockDir)) return null;
   }
 }
 
@@ -162,35 +228,92 @@ export function lockedPackage(repoRoot, pkgDir, name) {
 const treeChecked = new Map();
 
 /**
+ * Whether the lock file installs this entry in one of these node_modules. Optional packages
+ * (platform-specific builds) may be absent; linked ones are not copies.
+ * @param {string} key lock file key: the package's folder, relative to the lock file
+ * @param {LockEntry} entry
+ * @param {string[]} prefixes
+ */
+const mustBeInstalled = (key, entry, prefixes) => prefixes.some((p) => key.startsWith(p)) && !entry.optional && !entry.link && Boolean(entry.version);
+
+/**
+ * What is wrong with the installed copy of a locked package, or null.
+ * @param {string} lockDir
+ * @param {string} key lock file key
+ * @param {string} locked version
+ */
+function installProblem(lockDir, key, locked) {
+  const manifest = join(lockDir, key, 'package.json');
+  const name = key.slice(key.lastIndexOf(NODE_MODULES) + NODE_MODULES.length);
+  if (!existsSync(manifest)) return `${name} ${locked} missing`;
+  const { version } = readManifest(manifest);
+  return version === locked ? null : `${name} ${version} installed, ${locked} locked`;
+}
+
+/**
+ * Every package the lock file installs for this package that is not in node_modules at its
+ * locked version.
+ * @param {LockFile} lockFile
+ * @param {string} pkgDir
+ * @returns {string[]}
+ */
+function treeProblems(lockFile, pkgDir) {
+  const prefixes = nodeModulesPrefixes(lockFile.dir, pkgDir);
+  return Object.entries(lockFile.lock.packages)
+    .filter(([key, entry]) => mustBeInstalled(key, entry, prefixes))
+    .map(([key, entry]) => installProblem(lockFile.dir, key, /** @type {string} */ (entry.version)))
+    .filter((problem) => problem !== null);
+}
+
+/** @param {string[]} problems */
+function formatProblems(problems) {
+  const more = problems.length - SHOWN_PROBLEMS;
+  return problems.slice(0, SHOWN_PROBLEMS).join(', ') + (more > 0 ? `, and ${more} more` : '');
+}
+
+/**
+ * The error for a node_modules that does not match the lock file, or null.
+ * @param {LockFile} lockFile
+ * @param {string} pkgDir
+ * @param {string} where
+ */
+function treeMismatchMessage(lockFile, pkgDir, where) {
+  const problems = treeProblems(lockFile, pkgDir);
+  return problems.length ? `node_modules in ${where} does not match package-lock.json: ${formatProblems(problems)}. Run: npm ci` : null;
+}
+
+/**
  * Every package the lock file installs for this package is in node_modules at its locked
  * version. A stale node_modules otherwise shows up as misleading type errors or test failures.
- * Optional packages (platform-specific builds) may be absent.
- * @param {{ path: string, dir: string, lock: Lock }} lockFile
+ * @param {LockFile} lockFile
  * @param {string} pkgDir
  * @param {string} where
  */
 function assertTreeMatchesLock(lockFile, pkgDir, where) {
   const key = `${lockFile.path}|${pkgDir}`;
-  if (!treeChecked.has(key)) {
-    const rel = relative(lockFile.dir, pkgDir).replaceAll('\\', '/');
-    const prefixes = [...(rel ? [`${rel}/node_modules/`] : []), 'node_modules/'];
-    /** @type {string[]} */
-    const problems = [];
-    for (const [path, e] of Object.entries(lockFile.lock.packages)) {
-      if (!prefixes.some((p) => path.startsWith(p)) || e.optional || e.link || !e.version) continue;
-      const manifest = join(lockFile.dir, path, 'package.json');
-      const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
-      if (!existsSync(manifest)) problems.push(`${name} ${e.version} missing`);
-      else {
-        const { version } = readManifest(manifest);
-        if (version !== e.version) problems.push(`${name} ${version} installed, ${e.version} locked`);
-      }
-    }
-    const shown = problems.slice(0, 5).join(', ') + (problems.length > 5 ? `, and ${problems.length - 5} more` : '');
-    treeChecked.set(key, problems.length ? `node_modules in ${where} does not match package-lock.json: ${shown}. Run: npm ci` : null);
-  }
+  if (!treeChecked.has(key)) treeChecked.set(key, treeMismatchMessage(lockFile, pkgDir, where));
   const problem = treeChecked.get(key);
   if (problem) throw new NodeToolError(problem);
+}
+
+/**
+ * A package's executables by name; a string `bin` is named after the package.
+ * @param {string} pkg
+ * @param {PackageManifest} manifest
+ * @returns {Record<string, string>}
+ */
+const binsOf = (pkg, manifest) => (typeof manifest.bin === 'string' ? { [pkg.split('/').pop() ?? pkg]: manifest.bin } : (manifest.bin ?? {}));
+
+/**
+ * The `tools.<bin>.command` override, once the version it reports matches the locked one.
+ * @param {string[]} override
+ * @param {{ pkgDir: string, pkg: string, bin: string, locked: string }} tool
+ */
+async function checkedOverride(override, { pkgDir, pkg, bin, locked }) {
+  const run = await runTool(override, ['--version'], { cwd: pkgDir, timeoutMs: 60_000 });
+  const version = parseVersion(`${run.stdout}\n${run.stderr}`);
+  if (version !== locked) throw new NodeToolError(`${bin} reports version ${version ?? '(none)'}, but the lock file pins ${pkg} ${locked}.`);
+  return { command: override, version };
 }
 
 /**
@@ -202,16 +325,8 @@ function assertTreeMatchesLock(lockFile, pkgDir, where) {
  */
 export async function resolveNodeTool({ repoRoot, pkgDir, pkg, bin, override }) {
   const locked = lockedPackage(repoRoot, pkgDir, pkg);
-  if (override) {
-    const run = await runTool(override, ['--version'], { cwd: pkgDir, timeoutMs: 60_000 });
-    const version = parseVersion(`${run.stdout}\n${run.stderr}`);
-    if (version !== locked.version) {
-      throw new NodeToolError(`${bin} reports version ${version ?? '(none)'}, but the lock file pins ${pkg} ${locked.version}.`);
-    }
-    return { command: override, version };
-  }
-  const bins = typeof locked.manifest.bin === 'string' ? { [pkg.split('/').pop() ?? pkg]: locked.manifest.bin } : (locked.manifest.bin ?? {});
-  const script = bins[bin];
+  if (override) return checkedOverride(override, { pkgDir, pkg, bin, locked: locked.version });
+  const script = binsOf(pkg, locked.manifest)[bin];
   if (!script) throw new NodeToolError(`${pkg} ${locked.version} has no "${bin}" executable.`);
   return { command: [process.execPath, join(locked.dir, script)], version: locked.version };
 }

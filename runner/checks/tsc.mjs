@@ -66,14 +66,28 @@ export function defaultProjects(pkgDir) {
   if (!existsSync(root)) throw new Error('no tsconfig.json; set checks.tsc.projects');
   const config = parseJsonc(readFileSync(root, 'utf8'));
   if (!isObject(config)) throw new Error('tsconfig.json is not a JSON object');
-  const solution = Array.isArray(config.files) && config.files.length === 0 && !config.include;
-  if (!solution) return ['tsconfig.json'];
-  const refs = referencePaths(config.references).map((path) => {
-    const p = join(pkgDir, path);
-    return existsSync(p) && statSync(p).isDirectory() ? `${path.replace(/\/$/, '')}/tsconfig.json` : path;
-  });
+  if (!isSolution(config)) return ['tsconfig.json'];
+  const refs = referencePaths(config.references).map((path) => referencedProject(pkgDir, path));
   if (refs.length === 0) throw new Error('tsconfig.json lists no files and references no projects, so tsc would check nothing');
-  return refs.map((r) => r.replace(/^\.\//, ''));
+  return refs;
+}
+
+/**
+ * A solution file lists no files and includes nothing: it only references other projects.
+ * @param {Record<string, unknown>} config
+ */
+const isSolution = (config) => Array.isArray(config.files) && config.files.length === 0 && !config.include;
+
+/**
+ * The project a reference points at, relative to the package: a directory means its
+ * tsconfig.json.
+ * @param {string} pkgDir
+ * @param {string} path
+ */
+function referencedProject(pkgDir, path) {
+  const full = join(pkgDir, path);
+  const project = existsSync(full) && statSync(full).isDirectory() ? `${path.replace(/\/$/, '')}/tsconfig.json` : path;
+  return project.replace(/^\.\//, '');
 }
 
 /**
@@ -116,20 +130,59 @@ function parseDiagnostics(output) {
  */
 export function parseJsonc(text) {
   let out = '';
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"') {
-      const start = i;
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
-      out += text.slice(start, i + 1);
-    } else if (c === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++;
-      out += '\n';
-    } else if (c === '/' && text[i + 1] === '*') {
-      i = text.indexOf('*/', i + 2);
-      if (i < 0) break;
-      i++;
-    } else out += c;
+  for (let i = 0; i < text.length; ) {
+    const [kept, next] = jsoncToken(text, i);
+    out += kept;
+    i = next;
   }
   return parseJson(out.replace(/,(\s*[}\]])/g, '$1'));
+}
+
+/** @typedef {[kept: string, next: number]} Token the text to keep, and the index after the token */
+
+/**
+ * The token at `i`: a string, a comment, or one other character.
+ * @param {string} text
+ * @param {number} i
+ * @returns {Token}
+ */
+function jsoncToken(text, i) {
+  if (text[i] === '"') return stringToken(text, i);
+  if (text.startsWith('//', i)) return lineComment(text, i);
+  if (text.startsWith('/*', i)) return blockComment(text, i);
+  return [text[i], i + 1];
+}
+
+/**
+ * A string, kept whole: a backslash escapes the next character, so `\"` does not end it.
+ * @param {string} text
+ * @param {number} start the opening quote
+ * @returns {Token}
+ */
+function stringToken(text, start) {
+  let i = start + 1;
+  while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+  return [text.slice(start, i + 1), i + 1];
+}
+
+/**
+ * A line comment, dropped up to its newline, which is kept.
+ * @param {string} text
+ * @param {number} start
+ * @returns {Token}
+ */
+function lineComment(text, start) {
+  const end = text.indexOf('\n', start);
+  return ['\n', end < 0 ? text.length : end + 1];
+}
+
+/**
+ * A block comment, dropped. One that is never closed drops the rest of the text.
+ * @param {string} text
+ * @param {number} start
+ * @returns {Token}
+ */
+function blockComment(text, start) {
+  const end = text.indexOf('*/', start + 2);
+  return ['', end < 0 ? text.length : end + 2];
 }

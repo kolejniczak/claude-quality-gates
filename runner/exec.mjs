@@ -1,6 +1,7 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { killTree, listProcessTree } from './process-tree.mjs';
 
 /**
  * Global tools the plugin pins, with how to install the pinned version. The runner never
@@ -50,14 +51,24 @@ export class ToolMissingError extends Error {
 export function findOnPath(name, env = process.env) {
   if (isAbsolute(name)) return isFile(name) ? name : null;
   const dirs = (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean);
-  const exts = process.platform === 'win32' ? ['', ...(env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')] : [''];
+  const exts = pathExtensions(env);
   for (const dir of dirs) {
     for (const ext of exts) {
       const candidate = join(dir, name + ext.toLowerCase());
-      if (isFile(candidate) && (process.platform !== 'win32' || ext !== '')) return candidate;
+      if (isFile(candidate)) return candidate;
     }
   }
   return null;
+}
+
+/**
+ * The extensions an executable on PATH may have: on Windows those in PATHEXT (a bare name is not
+ * executable there), elsewhere only the bare name.
+ * @param {NodeJS.ProcessEnv} env
+ */
+function pathExtensions(env) {
+  if (process.platform !== 'win32') return [''];
+  return (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
 }
 
 /** @param {string} p */
@@ -81,9 +92,6 @@ export const KILL_GRACE_MS = 3000;
 /** How long a killed process may take to exit before it is reported as a survivor. */
 export const KILL_SETTLE_MS = 1000;
 
-/** How long taskkill or a process-table listing may take before it counts as failed. */
-const TOOL_TIMEOUT_MS = 10000;
-
 /**
  * Run a command with a timeout. A timeout kills the whole process tree, and when the tree kill
  * fails, each process in it one by one. The run settles at the timeout plus at most KILL_GRACE_MS
@@ -97,129 +105,123 @@ const TOOL_TIMEOUT_MS = 10000;
 export function runTool(command, args, options) {
   const [exe, ...lead] = command;
   const all = [...lead, ...args];
-  const viaShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(exe);
   const commandLine = [exe, ...all].map(quote).join(' ');
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const child = viaShell
-      ? spawn(commandLine, { cwd: options.cwd, env: options.env, shell: true, windowsHide: true })
-      : spawn(exe, all, { cwd: options.cwd, env: options.env, windowsHide: true, detached: process.platform !== 'win32' });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    let settled = false;
-    /** @type {NodeJS.Timeout | undefined} */
-    let grace;
-    /** @type {number[]} the timed-out process and its descendants */
-    let tree = [];
-    child.stdout?.setEncoding('utf8').on('data', (d) => (stdout += d));
-    child.stderr?.setEncoding('utf8').on('data', (d) => (stderr += d));
+    /** @type {RunState} */
+    const run = { child: spawnTool(exe, all, commandLine, options), stdout: '', stderr: '', timedOut: false, settled: false, tree: [] };
+    run.child.stdout?.setEncoding('utf8').on('data', (d) => (run.stdout += d));
+    run.child.stderr?.setEncoding('utf8').on('data', (d) => (run.stderr += d));
     /** @param {number | null} code */
     const finish = (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(grace);
+      if (!settle(run)) return;
       // A kill lands asynchronously: give the killed processes a moment to exit before reporting them.
-      void waitForExit(tree, KILL_SETTLE_MS).then((survivors) => {
-        if (survivors.length) stderr += `\n[quality-gates] still running after the kill: pid ${survivors.join(', ')}`;
+      void waitForExit(run.tree, KILL_SETTLE_MS).then((survivors) => {
+        if (survivors.length) run.stderr += `\n[quality-gates] still running after the kill: pid ${survivors.join(', ')}`;
+        const { stdout, stderr, timedOut } = run;
         resolve({ exitCode: code, stdout, stderr, timedOut, survivors, durationMs: Date.now() - started, commandLine });
       });
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      // Listed before the kill: once the root dies, POSIX reparents its descendants out of reach.
-      const listed = processTree(child.pid);
-      if (!listed) stderr += `\n[quality-gates] could not list the descendants of pid ${child.pid}; they may outlive the kill unreported`;
-      tree = listed ?? (child.pid ? [child.pid] : []);
-      if (!killTree(child.pid)) {
-        stderr += `\n[quality-gates] could not kill the process tree of pid ${child.pid}; killing its ${tree.length} processes one by one`;
-        if (child.pid) killPid(child.pid);
-      }
-      // Also after a tree kill that worked: a descendant that left the POSIX process group survives it.
-      for (const pid of tree.slice(1)) killPid(pid);
-      grace = setTimeout(() => {
-        // The process or a descendant outlived the kill and holds the pipes: stop waiting for it.
-        stderr += `\n[quality-gates] pid ${child.pid} did not close ${KILL_GRACE_MS}ms after the kill; abandoned`;
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        child.unref();
-        finish(null);
-      }, KILL_GRACE_MS);
-    }, options.timeoutMs);
-    child.on('error', (e) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(grace);
-      reject(e);
+    run.timer = setTimeout(() => onTimeout(run, finish), options.timeoutMs);
+    run.child.on('error', (e) => {
+      if (settle(run)) reject(e);
     });
-    child.on('close', (code) => finish(code));
+    run.child.on('close', (code) => finish(code));
   });
 }
 
 /**
- * Kill a process and its descendants. On Windows taskkill is called by its full path, so a PATH
- * without System32 cannot make it fail.
- * @param {number | undefined} pid
- * @returns {boolean} whether the kill was delivered (or the process was already gone)
+ * A run in progress: its child, the output so far, and its timers.
+ * @typedef {{
+ *   child: import('node:child_process').ChildProcess,
+ *   stdout: string,
+ *   stderr: string,
+ *   timedOut: boolean,
+ *   settled: boolean,
+ *   tree: number[], // the timed-out process and its descendants
+ *   timer?: NodeJS.Timeout,
+ *   grace?: NodeJS.Timeout,
+ * }} RunState
  */
-function killTree(pid) {
-  if (!pid) return true;
-  if (process.platform === 'win32') {
-    const taskkill = join(systemRoot(), 'System32', 'taskkill.exe');
-    const r = spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: TOOL_TIMEOUT_MS });
-    // 128: the process is not found, i.e. it has already exited.
-    return !r.error && (r.status === 0 || r.status === 128);
-  }
-  try {
-    process.kill(-pid, 'SIGKILL');
-    return true;
-  } catch (e) {
-    return /** @type {NodeJS.ErrnoException} */ (e).code === 'ESRCH';
-  }
+
+/**
+ * Spawn the tool: a .cmd or .bat file on Windows needs a shell, which takes one command line.
+ * Elsewhere the tool leads its own process group, so the tree kill reaches its descendants.
+ * @param {string} exe
+ * @param {string[]} args
+ * @param {string} commandLine
+ * @param {{ cwd: string, env?: NodeJS.ProcessEnv }} options
+ */
+function spawnTool(exe, args, commandLine, { cwd, env }) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(exe)) return spawn(commandLine, { cwd, env, shell: true, windowsHide: true });
+  return spawn(exe, args, { cwd, env, windowsHide: true, detached: process.platform !== 'win32' });
 }
 
 /**
- * A process and its descendants, root first, from one snapshot of the process table. On Windows a
- * child must be no older than its parent, so a reused parent pid does not adopt older processes.
- * Null when the table cannot be read.
- * @param {number | undefined} root
- * @returns {number[] | null}
+ * Mark the run settled and stop its timers; false when it had already settled.
+ * @param {RunState} run
  */
-function processTree(root) {
-  if (!root) return [];
-  const rows = processTable();
-  if (!rows) return null;
-  /** @type {Map<number, { ppid: number, created: number }>} */
-  const byPid = new Map(rows.map((r) => [r.pid, r]));
-  const tree = [root];
-  for (let i = 0; i < tree.length; i++) {
-    const parent = tree[i];
-    const parentCreated = byPid.get(parent)?.created ?? 0;
-    for (const r of rows) {
-      if (r.ppid === parent && r.pid !== parent && r.created >= parentCreated && !tree.includes(r.pid)) tree.push(r.pid);
-    }
-  }
-  return tree;
+function settle(run) {
+  if (run.settled) return false;
+  run.settled = true;
+  clearTimeout(run.timer);
+  clearTimeout(run.grace);
+  return true;
 }
 
-/** @returns {{ pid: number, ppid: number, created: number }[] | null} */
-function processTable() {
-  const listing =
-    process.platform === 'win32'
-      ? spawnSync(
-          join(systemRoot(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-          ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToFileTimeUtc())" }'],
-          { windowsHide: true, timeout: TOOL_TIMEOUT_MS, encoding: 'utf8' },
-        )
-      : spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { timeout: TOOL_TIMEOUT_MS, encoding: 'utf8' });
-  if (listing.error || listing.status !== 0) return null;
-  return String(listing.stdout)
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/).map(Number))
-    .filter(([pid, ppid]) => Number.isInteger(pid) && Number.isInteger(ppid))
-    .map(([pid, ppid, created]) => ({ pid, ppid, created: Number.isFinite(created) ? created : 0 }));
+/**
+ * The run outlived its timeout: kill its process tree, then give it KILL_GRACE_MS to close.
+ * @param {RunState} run
+ * @param {(code: number | null) => void} finish
+ */
+function onTimeout(run, finish) {
+  run.timedOut = true;
+  // Listed before the kill: once the root dies, POSIX reparents its descendants out of reach.
+  run.tree = treeToKill(run);
+  killTimedOutTree(run);
+  run.grace = setTimeout(() => abandon(run, finish), KILL_GRACE_MS);
+}
+
+/**
+ * The timed-out process and its descendants, or only the process when the table cannot be read
+ * (and then a note on stderr that its descendants may survive).
+ * @param {RunState} run
+ * @returns {number[]}
+ */
+function treeToKill(run) {
+  const { pid } = run.child;
+  const listed = listProcessTree(pid);
+  if (listed) return listed;
+  run.stderr += `\n[quality-gates] could not list the descendants of pid ${pid}; they may outlive the kill unreported`;
+  return pid ? [pid] : [];
+}
+
+/**
+ * Kill the tree, and the root itself when the tree kill fails, then each descendant.
+ * @param {RunState} run
+ */
+function killTimedOutTree(run) {
+  const { pid } = run.child;
+  if (!killTree(pid)) {
+    run.stderr += `\n[quality-gates] could not kill the process tree of pid ${pid}; killing its ${run.tree.length} processes one by one`;
+    if (pid) killPid(pid);
+  }
+  // Also after a tree kill that worked: a descendant that left the POSIX process group survives it.
+  for (const p of run.tree.slice(1)) killPid(p);
+}
+
+/**
+ * The process or a descendant outlived the kill and holds the pipes: stop waiting for it.
+ * @param {RunState} run
+ * @param {(code: number | null) => void} finish
+ */
+function abandon(run, finish) {
+  const { child } = run;
+  run.stderr += `\n[quality-gates] pid ${child.pid} did not close ${KILL_GRACE_MS}ms after the kill; abandoned`;
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
+  finish(null);
 }
 
 /** @param {number} pid */
@@ -258,19 +260,21 @@ export function isAlive(pid) {
   } catch (e) {
     return /** @type {NodeJS.ErrnoException} */ (e).code === 'EPERM';
   }
-  return !isZombie(pid);
+  return !hasExited(pid);
 }
 
-/** @param {number} pid */
-function isZombie(pid) {
+/**
+ * Whether /proc shows the process as a zombie, or no longer lists it: reaped after signal 0 reached it.
+ * @param {number} pid
+ */
+function hasExited(pid) {
   try {
     return /\) [ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return false; // no /proc (Windows, macOS), or the process is gone
+  } catch (e) {
+    // Without /proc (Windows, macOS) signal 0 is the only probe.
+    return /** @type {NodeJS.ErrnoException} */ (e).code === 'ENOENT' && existsSync('/proc/self');
   }
 }
-
-const systemRoot = () => process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
 
 /** @param {string} arg */
 function quote(arg) {

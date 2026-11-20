@@ -8,3 +8,4 @@ coverage/
 .scratch/
 docs/architecture-review/
 pr.md
+.agents/skills/

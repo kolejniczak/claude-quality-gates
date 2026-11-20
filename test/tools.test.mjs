@@ -43,6 +43,14 @@ describe('mutation-parity runs', () => {
     expect(run.code).not.toBe(0);
     expect(run.stderr).toMatch(/Calc\.cs has a mutant without id, status, mutatorName or location/);
   });
+
+  test('without a known command and its arguments, it prints the usage and exits 2', () => {
+    expect(runTool('mutation-parity.mjs', ['runs', 'old.json'])).toEqual({
+      code: 2,
+      stdout: '',
+      stderr: 'usage: mutation-parity.mjs logs <metricsDir> | runs <oldReport.json> <newReport.json>\n',
+    });
+  });
 });
 
 describe('semgrep-trial', () => {

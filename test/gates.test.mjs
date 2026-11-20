@@ -1,39 +1,12 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { USAGE } from '../runner/cli.mjs';
-import { findOnPath } from '../runner/exec.mjs';
+import { changeCalcLine } from './support/change-calc.mjs';
+import { GITLEAKS, clone, jscpdTool, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { anyOf, arrayContaining, matching, objectContaining } from './support/match.mjs';
 
 const NOW = new Date('2026-11-17T12:00:00Z');
-
-const GITLEAKS = {
-  clean: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-fs.writeFileSync(arg('--report-path'), '[]'); process.exit(0);`,
-  leak: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', File: 'app/src/Demo.Core/Keys.cs', StartLine: 3, Commit: '', Secret: 'REDACTED' }]));
-process.exit(2);`,
-  leakInDir: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-if (args[0] !== 'dir') { fs.writeFileSync(arg('--report-path'), '[]'); process.exit(0); }
-fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', File: args[1], StartLine: 1, Commit: '', Fingerprint: args[1] + ':aws-access-token:1' }]));
-process.exit(2);`,
-  swallowedError: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-console.error('\\x1b[90m7:01PM\\x1b[0m \\x1b[31mERR\\x1b[0m [git] warning: LF will be replaced by CRLF error="stderr is not empty"');
-fs.writeFileSync(arg('--report-path'), '[]'); process.exit(0);`,
-  garbage: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-fs.writeFileSync(arg('--report-path'), 'not json'); process.exit(0);`,
-  noFile: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-fs.writeFileSync(arg('--report-path'), JSON.stringify([{ RuleID: 'aws-access-token', Description: 'AWS key', Commit: '' }])); process.exit(2);`,
-  slow: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-setTimeout(() => {}, 60000);`,
-  old: `console.log('8.18.0');`,
-  crash: `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-console.error('fatal: bad revision'); process.exit(1);`,
-};
-
-/** @param {object} report @param {number} [code] */
-const osvTool = (report, code = 0) => `if (args[0] === '--version') { console.log('osv-scanner version: 2.7.1'); process.exit(0); }
-fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}); process.exit(${code});`;
 
 const VULNERABLE = {
   results: [
@@ -50,18 +23,6 @@ const VULNERABLE = {
   ],
 };
 
-/** @param {object} report @param {number} code */
-const jscpdTool = (report, code) => `if (args[0] === '--version') { console.log('jscpd 5.4.2'); process.exit(0); }
-fs.mkdirSync(arg('--output'), { recursive: true });
-fs.writeFileSync(path.join(arg('--output'), 'jscpd-report.json'), ${JSON.stringify(JSON.stringify(report))}); process.exit(${code});`;
-
-const clone = (/** @type {boolean} */ isNew) => ({
-  lines: 12,
-  isNew,
-  firstFile: { name: 'app/src/Demo.Core/Calc.cs', start: 10, end: 21 },
-  secondFile: { name: 'app/src/Demo.Core/Other.cs', start: 3, end: 14 },
-});
-
 const COBERTURA = fileURLToPath(new URL('./fixtures/crap/core.cobertura.xml', import.meta.url));
 /** A fake `dotnet` whose test run writes the hand-calculated fixture for <repo>/app. */
 const dotnetTool = (exitCode = 0) => `if (args[0] === '--version') { console.log('10.0.400'); process.exit(0); }
@@ -71,14 +32,6 @@ const xml = fs.readFileSync(${JSON.stringify(COBERTURA)}, 'utf8').replaceAll('{R
 fs.writeFileSync(path.join(out, 'demo.cobertura.xml'), xml);
 console.log(${exitCode} ? 'Failed CalcTests.Halves [12 ms]' : 'Passed!');
 process.exit(${exitCode});`;
-
-/** Branch `feature` off main with line `n` of Calc.cs changed and committed. @param {import('./support/gate-repo.mjs').GateRepo} repo @param {number} n */
-function changeCalcLine(repo, n) {
-  repo.git('checkout', '-q', '-b', 'feature');
-  const text = Array.from({ length: 80 }, (_, i) => (i === n - 1 ? '// changed' : `// ${i + 1}`)).join('\n') + '\n';
-  repo.write('app/src/Demo.Core/Calc.cs', text);
-  repo.commitAll(`change line ${n}`);
-}
 
 const only = (/** @type {string} */ checks) => ['--mode', 'manual', '--only', checks];
 
@@ -266,113 +219,9 @@ describe('--require', () => {
   });
 });
 
-describe('gitleaks', () => {
-  test('scans the staged changes at commit', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.leak } });
-    repo.write('app/src/Demo.Core/Keys.cs', 'secret\n');
-    repo.git('add', '-A');
-    const { result } = await repo.gate(['--mode', 'commit', '--only', 'gitleaks']);
-    expect(repo.calls('gitleaks').at(-1)).toEqual(arrayContaining(['git', '--pre-commit', '--staged', '--exit-code', '2']));
-    expect(result('gitleaks')).toMatchObject({
-      status: 'FAIL',
-      stateId: `index:${repo.git('write-tree')}`,
-      findings: [objectContaining({ file: 'app/src/Demo.Core/Keys.cs', line: 3, rule: 'aws-access-token' })],
-    });
-  });
-
-  test('scans the pushed range at push', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    const base = repo.git('rev-parse', 'HEAD');
-    changeCalcLine(repo, 5);
-    const head = repo.git('rev-parse', 'HEAD');
-    await repo.gate(['--mode', 'push', '--only', 'gitleaks']);
-    const call = repo.calls('gitleaks').at(-1) ?? [];
-    expect(call[call.indexOf('--log-opts') + 1]).toBe(`${base}..${head}`);
-  });
-
-  test('is SKIP, with its reason, when the push scope has no commits', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    const { result } = await repo.gate(['--mode', 'push', '--only', 'gitleaks']);
-    expect(result('gitleaks')).toMatchObject({ status: 'SKIP', skipReason: 'no commits in the push scope' });
-  });
-
-  test('a missing gitleaks is ERROR even when the push scope has no commits', async () => {
-    const repo = gateRepo({ config: { tools: { gitleaks: { command: ['/no/such/dir/gitleaks'] } } } });
-    const { result } = await repo.gate(['--mode', 'push', '--only', 'gitleaks']);
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/not installed/) });
-  });
-
-  test('exit 1 is a gitleaks error, not a leak', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.crash } });
-    changeCalcLine(repo, 5);
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/exited 1: fatal: bad revision/) });
-  });
-
-  test('a manual run scans uncommitted work: staged and unstaged edits, and each untracked file', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    changeCalcLine(repo, 5);
-    repo.write('docs/readme.md', 'edited\n');
-    repo.write('app/src/Demo.Core/New.cs', 'class New {}\n');
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'PASS', details: { scans: ['commits', 'staged', 'unstaged', 'untracked-1'] } });
-    const scans = repo.calls('gitleaks').filter((c) => c[0] !== 'version');
-    expect(scans.map((c) => c.slice(0, c[0] === 'dir' ? 2 : 3))).toEqual([
-      ['git', '--log-opts', matching(/^[0-9a-f]{40}\.\.[0-9a-f]{40}$/)],
-      ['git', '--pre-commit', '--staged'],
-      ['git', '--pre-commit', repo.root],
-      ['dir', 'app/src/Demo.Core/New.cs'],
-    ]);
-  });
-
-  test('a manual run with no commits still scans an uncommitted file, and FAILs on its leak', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.leakInDir } });
-    repo.write('app/src/Demo.Core/Keys.cs', 'secret\n');
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({
-      status: 'FAIL',
-      details: { scans: ['untracked-1'] },
-      findings: [objectContaining({ file: 'app/src/Demo.Core/Keys.cs', message: matching(/\(uncommitted\)$/) })],
-    });
-  });
-
-  test('is SKIP in a manual run with no commits and a clean working tree', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'SKIP', skipReason: 'no commits and no uncommitted files in scope' });
-  });
-
-  test('an ERR that gitleaks logs is ERROR even when it exits 0 with an empty report', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.swallowedError } });
-    changeCalcLine(repo, 5);
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/logged an error.*stderr is not empty/) });
-  });
-
-  test.skipIf(!findOnPath('gitleaks'))('the real gitleaks finds uncommitted secrets in a manual run', async () => {
-    const repo = gateRepo();
-    const fakeKey = ['AKIA', 'LALEMEL3', '3243OLIB'].join('');
-    repo.write('app/src/Demo.Core/Keys.cs', `class Keys { const string Id = "${fakeKey}"; }\n`);
-    repo.write('docs/readme.md', `hello\nkey = "${fakeKey}"\n`);
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks').status).toBe('FAIL');
-    expect(result('gitleaks').findings.map((f) => f.file).sort()).toEqual(['app/src/Demo.Core/Keys.cs', 'docs/readme.md']);
-  });
-
-  test.skipIf(!findOnPath('gitleaks'))('the real gitleaks fails a commit with a planted fake secret', async () => {
-    const repo = gateRepo();
-    // Built at run time so this repository never contains the fake key itself.
-    const fakeKey = ['AKIA', 'LALEMEL3', '3243OLIB'].join('');
-    repo.write('app/src/Demo.Core/Keys.cs', `class Keys { const string Id = "${fakeKey}"; }\n`);
-    repo.git('add', '-A');
-    const { result } = await repo.gate(['--mode', 'commit', '--only', 'gitleaks']);
-    expect(result('gitleaks')).toMatchObject({ status: 'FAIL', findings: [objectContaining({ rule: 'aws-access-token' })] });
-  });
-});
-
 describe('osv-scanner', () => {
   test('fails on an advisory not in osv-scanner.toml and passes the config with --config', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool(VULNERABLE, 1) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ report: VULNERABLE, code: 1 }) } });
     repo.write('osv-scanner.toml', '');
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     const call = repo.calls('osv-scanner').at(-1) ?? [];
@@ -386,7 +235,7 @@ describe('osv-scanner', () => {
   });
 
   test('passes with no advisory and lists the active exceptions', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write(
       'osv-scanner.toml',
       `[[IgnoredVulns]]
@@ -408,7 +257,7 @@ reason = "Only parses our own config; upgrade tracked"
   });
 
   test('an exception without reason, package or effectiveUntil, or an expired one, fails', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write(
       'osv-scanner.toml',
       `[[IgnoredVulns]]
@@ -446,7 +295,7 @@ ignore = true
   });
 
   test('an IgnoredVulns entry that is not a table fails rather than going unaudited', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write('osv-scanner.toml', 'IgnoredVulns = ["GHSA-aaaa"]\n');
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner')).toMatchObject({
@@ -456,7 +305,7 @@ ignore = true
   });
 
   test('a package-wide ignore fails: an exception names one advisory', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write(
       'osv-scanner.toml',
       `[[PackageOverrides]]\nname = "Legacy.Lib"\necosystem = "NuGet"\nignore = true\neffectiveUntil = 2027-01-31\nreason = "r"\n`,
@@ -468,7 +317,7 @@ ignore = true
   });
 
   test('without a config file it still passes --config, so no nested config applies unaudited', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     const call = repo.calls('osv-scanner').at(-1) ?? [];
     expect(call[call.indexOf('--config') + 1]).toMatch(/empty-osv-scanner\.toml$/);
@@ -476,27 +325,27 @@ ignore = true
   });
 
   test('an exception that runs until today is still active', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write('osv-scanner.toml', `[[IgnoredVulns]]\nid = "X"\n# package: NuGet/P\neffectiveUntil = 2026-11-17\nreason = "r"\n`);
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner').status).toBe('PASS');
   });
 
   test('no packages found is ERROR, not PASS', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }, 128) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ code: 128 }) } });
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: matching(/found no packages.*lock files/) });
   });
 
   test('a report with a malformed package is ERROR, not a finding about "undefined"', async () => {
     const report = { results: [{ source: { path: 'packages.lock.json' }, packages: [{ package: { name: 'P' }, vulnerabilities: [{ summary: 'no id' }] }] }] };
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool(report, 1) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ report, code: 1 }) } });
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: a result with a malformed/) });
   });
 
   test('a config it cannot read is ERROR', async () => {
-    const repo = gateRepo({ tools: { 'osv-scanner': osvTool({ results: [] }) } });
+    const repo = gateRepo({ tools: { 'osv-scanner': osvTool() } });
     repo.write('osv-scanner.toml', '[[IgnoredVulns]\nid = \n');
     const { result } = await repo.gate(only('osv-scanner'), { now: NOW });
     expect(result('osv-scanner')).toMatchObject({ status: 'ERROR', error: matching(/osv-scanner\.toml cannot be read/) });
@@ -506,7 +355,7 @@ ignore = true
 describe('jscpd', () => {
   test('fails on a clone that is new against the merge-base', async () => {
     const report = { duplicates: [clone(true), clone(false)], statistics: { total: { sources: 4, newClones: 1 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     const base = repo.git('rev-parse', 'HEAD');
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
@@ -524,7 +373,7 @@ describe('jscpd', () => {
   test('names files relative to the repo, though jscpd names them relative to the path it scanned', async () => {
     const relativeToPath = { ...clone(true), firstFile: { name: 'src\\Demo.Core\\Calc.cs', start: 10, end: 21 }, secondFile: { name: 'src\\Demo.Core\\Calc.cs', start: 40, end: 51 } };
     const report = { duplicates: [relativeToPath], statistics: { total: { sources: 4, newClones: 1 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd').findings).toEqual([
@@ -534,7 +383,7 @@ describe('jscpd', () => {
 
   test('passes when every clone already existed at the base', async () => {
     const report = { duplicates: [clone(false)], statistics: { total: { sources: 4, newClones: 0 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 0) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 0 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd')).toMatchObject({ status: 'PASS', details: objectContaining({ clones: 1, newClones: 0 }) });
@@ -542,7 +391,7 @@ describe('jscpd', () => {
 
   test('a scan that analysed no files is ERROR', async () => {
     const report = { duplicates: [], statistics: { total: { sources: 0, newClones: 0 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: matching(/analysed no files/) });
@@ -550,7 +399,7 @@ describe('jscpd', () => {
 
   test('a report whose counts disagree is ERROR', async () => {
     const report = { duplicates: [clone(true)], statistics: { total: { sources: 4, newClones: 0 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 0) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 0 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd').status).toBe('ERROR');
@@ -558,7 +407,7 @@ describe('jscpd', () => {
 
   test('a new clone without its files is ERROR, not a finding about "undefined"', async () => {
     const report = { duplicates: [{ lines: 12, isNew: true }], statistics: { total: { sources: 4, newClones: 1 } } };
-    const repo = gateRepo({ tools: { jscpd: jscpdTool(report, 1) } });
+    const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
     expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: matching(/jscpd report has a duplicate without lines, or files/) });

@@ -21,8 +21,7 @@ export const strykerNet = {
     const solution = join(ctx.repoRoot, dotnet.solution);
     // Resolve the tool first: an empty scope must not hide a missing Stryker.
     const pinned = manifestVersion(ctx.repoRoot, dirname(solution));
-    const command = ctx.config.tools['dotnet-stryker']?.command ?? (findOnPath('dotnet') ? ['dotnet', 'stryker'] : null);
-    if (!command) throw new ToolMissingError('dotnet', 'the .NET SDK: https://dotnet.microsoft.com/download');
+    const command = strykerCommand(ctx.config.tools);
     const toolVersion = `dotnet-stryker ${pinned}`;
 
     const target = ctx.mutateTarget;
@@ -64,15 +63,11 @@ export const strykerNet = {
     if (banner !== pinned) {
       return { ...base, status: 'ERROR', error: `Stryker.NET reports version ${banner ?? '(none)'}, but the tool manifest pins ${pinned}` };
     }
-    let report;
-    try {
-      report = parseJson(readFileSync(reportFile, 'utf8'));
-    } catch (e) {
-      return { ...base, status: 'ERROR', error: `Stryker.NET report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}` };
-    }
+    const parsed = readReport(reportFile, run.exitCode);
+    if ('error' in parsed) return { ...base, status: 'ERROR', error: parsed.error };
     const outcome = evaluateMutation({
       tool: 'Stryker.NET',
-      report,
+      report: parsed.report,
       requested: plan.files,
       toRepo: (key) => relativeTo(ctx.repoRoot, key) ?? key,
       exitCode: run.exitCode,
@@ -84,19 +79,51 @@ export const strykerNet = {
 };
 
 /**
+ * The command that runs Stryker.NET: the configured one, else `dotnet stryker` with dotnet on PATH.
+ * @param {import('../config.mjs').Config['tools']} tools
+ * @returns {string[]}
+ */
+function strykerCommand(tools) {
+  const configured = tools['dotnet-stryker']?.command;
+  if (configured) return configured;
+  if (!findOnPath('dotnet')) throw new ToolMissingError('dotnet', 'the .NET SDK: https://dotnet.microsoft.com/download');
+  return ['dotnet', 'stryker'];
+}
+
+/**
+ * Stryker.NET's JSON report, or why it cannot be read.
+ * @param {string} file @param {number} exitCode
+ * @returns {{ report: unknown } | { error: string }}
+ */
+function readReport(file, exitCode) {
+  try {
+    return { report: parseJson(readFileSync(file, 'utf8')) };
+  } catch (e) {
+    return { error: `Stryker.NET report cannot be read (exit ${exitCode}): ${errorMessage(e)}` };
+  }
+}
+
+/**
  * dotnet-stryker's version in the nearest tool manifest, from the solution folder up to the repo.
  * @param {string} repoRoot @param {string} from
  */
 function manifestVersion(repoRoot, from) {
   for (let dir = from; ; dir = dirname(dir)) {
-    for (const file of [join(dir, 'dotnet-tools.json'), join(dir, '.config', 'dotnet-tools.json')]) {
-      if (!existsSync(file)) continue;
-      const manifest = parseJson(readFileSync(file, 'utf8'));
-      const tool = isObject(manifest) && isObject(manifest.tools) ? manifest.tools['dotnet-stryker'] : undefined;
-      const version = isObject(tool) ? asString(tool.version) : undefined;
-      if (version) return version;
-    }
+    const version = pinnedIn(join(dir, 'dotnet-tools.json')) || pinnedIn(join(dir, '.config', 'dotnet-tools.json'));
+    if (version) return version;
     if (resolve(dir) === resolve(repoRoot) || dirname(dir) === dir) break;
   }
   throw new ToolMissingError('dotnet-stryker', INSTALL, 'not in a dotnet-tools.json from the solution folder up');
+}
+
+/**
+ * The dotnet-stryker version one tool manifest pins; undefined when the file, its tools or the
+ * version is missing.
+ * @param {string} file
+ */
+function pinnedIn(file) {
+  if (!existsSync(file)) return undefined;
+  const manifest = parseJson(readFileSync(file, 'utf8'));
+  const tool = isObject(manifest) && isObject(manifest.tools) ? manifest.tools['dotnet-stryker'] : undefined;
+  return isObject(tool) ? asString(tool.version) : undefined;
 }
