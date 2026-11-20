@@ -149,9 +149,9 @@ export function runs(oldFile, newFile) {
   const newer = byTail(readReport(newFile));
   const shared = Object.entries(newer).filter(([path]) => older[path]);
   const identical = shared.filter(([path, file]) => older[path].source === file.source);
-  const compared = identical.map(([path, file]) => compareFile(path, older[path], file));
-  const mutants = compared.reduce((sum, c) => sum + c.compared, 0);
-  const differences = compared.flatMap((c) => c.differences);
+  const perFile = identical.map(([path, file]) => compareFile(path, older[path], file));
+  const mutants = perFile.reduce((sum, c) => sum + c.compared, 0);
+  const differences = perFile.flatMap((c) => c.differences);
   console.log(`identical files ${identical.length} (${shared.length - identical.length} changed since), mutants compared ${mutants}, different status ${differences.length}`);
   for (const d of differences) console.log(`  ${d}`);
 }

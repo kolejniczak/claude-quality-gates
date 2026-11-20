@@ -70,6 +70,12 @@ describe('mutation-parity logs', () => {
       exitCode: 0,
     },
     {
+      name: 'a log with a score but no counts',
+      files: calcRun('The final mutation score is 50.00 %'),
+      printed: "calc: the log has no summary or score (the run did not finish); skipped\n\n0 run(s) match Stryker's own summary, 0 differ",
+      exitCode: 0,
+    },
+    {
       name: 'a log with no matching report, which is skipped',
       files: { 'stryker-calc.log': 'Killed: 2 Survived: 1 Timeout: 0\nThe final mutation score is 50.00 %', 'notes.txt': 'not a log' },
       printed: "\n0 run(s) match Stryker's own summary, 0 differ",
