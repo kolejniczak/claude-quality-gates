@@ -16,8 +16,20 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawn,
 }));
 vi.mock('../runner/process-tree.mjs', () => tree);
+// /proc as the liveness probe reads it; every other path reaches the real file system.
+const proc = vi.hoisted(() => ({ stat: vi.fn(), exists: vi.fn() }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = /** @type {typeof import('node:fs')} */ (await importOriginal());
+  /** @param {unknown} p */
+  const isProc = (p) => String(p).startsWith('/proc/');
+  const fs = {
+    existsSync: (/** @type {string} */ p) => (isProc(p) ? Boolean(proc.exists(p)) : actual.existsSync(p)),
+    readFileSync: (/** @type {string} */ p, /** @type {BufferEncoding} */ o) => (isProc(p) ? String(proc.stat(p)) : actual.readFileSync(p, o)),
+  };
+  return { ...actual, ...fs, default: { ...actual, ...fs } };
+});
 
-const { KILL_GRACE_MS, findOnPath, runTool } = await import('../runner/exec.mjs');
+const { KILL_GRACE_MS, KILL_SETTLE_MS, findOnPath, runTool } = await import('../runner/exec.mjs');
 
 afterEach(() => {
   restorePlatform();
@@ -258,5 +270,83 @@ describe('runTool, faked', () => {
     await run;
     await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs + KILL_GRACE_MS);
     expect(tree.listProcessTree).not.toHaveBeenCalled();
+  });
+
+  test('a timeout whose tree kill fails over a listed tree kills the root, then each descendant', async () => {
+    tree.listProcessTree.mockReturnValue([42, 43, 44]);
+    tree.killTree.mockReturnValue(false);
+    const { child, run } = start();
+    await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs);
+    child.emit('close', null);
+    expect(await run).toEqual(
+      toolRun({
+        exitCode: null,
+        timedOut: true,
+        durationMs: 1000,
+        stderr: '\n[quality-gates] could not kill the process tree of pid 42; killing its 3 processes one by one',
+      }),
+    );
+    expect(kill.mock.calls).toEqual([
+      [42, 'SIGKILL'],
+      [43, 'SIGKILL'],
+      [44, 'SIGKILL'],
+      [42, 0],
+      [43, 0],
+      [44, 0],
+    ]);
+  });
+
+  /** @param {string} code */
+  const errno = (code) => Object.assign(new Error(code), { code });
+  /** A /proc read of a pid /proc does not list. */
+  const gone = () => {
+    throw errno('ENOENT');
+  };
+  /** What signal 0 and /proc show of a process in each state. */
+  const STATES = {
+    alive: { stat: () => '43 (node) S 1 43', proc: true },
+    zombie: { stat: () => '43 (node) Z 1 43', proc: true },
+    'reaped after the probe': { stat: gone, proc: true },
+    'alive, without /proc': { stat: gone, proc: false },
+    EPERM: { signal: 'EPERM' },
+    exited: { signal: 'ESRCH' },
+  };
+
+  /**
+   * Pid 43 shows the next of `states` to each signal-0 probe, the last one sticking; every other
+   * pid is gone.
+   * @param {(keyof typeof STATES)[]} states
+   */
+  const probePid43 = (states) => {
+    /** @type {{ stat?: () => string, proc?: boolean, signal?: string }} */
+    let now = {};
+    let probes = 0;
+    kill.mockImplementation((pid, signal) => {
+      if (pid !== 43 || signal !== 0) throw errno('ESRCH');
+      now = STATES[states[Math.min(probes++, states.length - 1)]];
+      if (now.signal) throw errno(now.signal);
+      return true;
+    });
+    proc.stat.mockImplementation(() => now.stat?.());
+    proc.exists.mockImplementation((p) => p === '/proc/self' && now.proc);
+  };
+
+  test.each([
+    { states: ['alive'], survivors: [43], durationMs: 2000 },
+    { states: ['alive, without /proc'], survivors: [43], durationMs: 2000 },
+    { states: ['EPERM'], survivors: [43], durationMs: 2000 },
+    { states: ['zombie'], survivors: [], durationMs: 1000 },
+    { states: ['reaped after the probe'], survivors: [], durationMs: 1000 },
+    { states: ['alive', 'alive', 'exited'], survivors: [], durationMs: 1040 },
+  ])('after a timeout, pid 43 seen as $states is a survivor: $survivors', async ({ states, survivors, durationMs }) => {
+    tree.listProcessTree.mockReturnValue([42, 43]);
+    tree.killTree.mockReturnValue(true);
+    probePid43(/** @type {(keyof typeof STATES)[]} */ (states));
+    const { child, run } = start();
+    await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs);
+    child.emit('close', null);
+    await vi.advanceTimersByTimeAsync(KILL_SETTLE_MS);
+    const stderr = survivors.length ? '\n[quality-gates] still running after the kill: pid 43' : '';
+    expect(await run).toEqual(toolRun({ exitCode: null, timedOut: true, durationMs, stderr, survivors }));
   });
 });
