@@ -300,28 +300,67 @@ describe('the mutate entry point', () => {
 
 /**
  * A fake StrykerJS: `stryker run <config>` writes the JSON report named in the config, with the
- * given mutants for every file in `mutate`.
- * @param {{ mutants?: object[], exit?: number }} o
+ * given mutants for every file in `mutate`. `key` is a JS expression of `f` (the mutate entry)
+ * that names the file in the report; `log` is printed first.
+ * @param {{ mutants?: object[], exit?: number, key?: string, log?: string }} o
  */
 const strykerJs = (o = {}) => `if (args.includes('--version')) { console.log('10.1.1'); process.exit(0); }
+${o.log === undefined ? '' : `console.log(${JSON.stringify(o.log)});`}
 const config = JSON.parse(fs.readFileSync(args[1], 'utf8'));
 const report = { schemaVersion: '2', thresholds: { high: config.thresholds.high, low: config.thresholds.low },
-  files: Object.fromEntries(config.mutate.map((f) => [f, { language: 'typescript', source: '', mutants: ${JSON.stringify(o.mutants ?? [])} }])) };
+  files: Object.fromEntries(config.mutate.map((f) => [${o.key ?? 'f'}, { language: 'typescript', source: '', mutants: ${JSON.stringify(o.mutants ?? [])} }])) };
 fs.mkdirSync(path.dirname(config.jsonReporter.fileName), { recursive: true });
 fs.writeFileSync(config.jsonReporter.fileName, JSON.stringify(report));
 process.exit(${o.exit ?? 0});`;
+
+/**
+ * A fake StrykerJS that writes no report: it prints `log` and exits with `exit`, as StrykerJS
+ * does when its dry run finds nothing to test.
+ * @param {string} log @param {number} [exit]
+ */
+const reportless = (log, exit = 1) => `if (args.includes('--version')) { console.log('10.1.1'); process.exit(0); }
+console.log(${JSON.stringify(log)});
+process.exit(${exit});`;
 
 describe('stryker-js', () => {
   const LOCKED = { '@stryker-mutator/core': '10.1.1', '@stryker-mutator/vitest-runner': '10.1.1', vitest: '2.1.8' };
   /** @param {Record<string, string>} tools @param {Record<string, string>} [locked] @param {string} [pkg] */
   function jsRepo(tools, locked = LOCKED, pkg = 'web') {
-    const repo = gateRepo({ tools, config: { stacks: { typescript: { paths: [pkg] } } } });
-    tsPackage(repo, pkg, locked);
-    repo.commitAll(pkg);
+    return packagesRepo(tools, { locked, packages: [pkg] });
+  }
+
+  /**
+   * A repo with a TypeScript package per entry of `packages`, on a feature branch that changes
+   * `changes` (default: each package's src/app.ts).
+   * @param {Record<string, string>} tools
+   * @param {{ locked?: Record<string, string>, packages?: string[], changes?: string[] }} [o]
+   */
+  function packagesRepo(tools, o = {}) {
+    const packages = o.packages ?? ['web'];
+    const repo = gateRepo({ tools, config: { stacks: { typescript: { paths: packages } } } });
+    for (const pkg of packages) tsPackage(repo, pkg, o.locked ?? LOCKED);
+    repo.commitAll(packages.join(', '));
     repo.git('checkout', '-q', '-b', 'feature');
-    repo.write(`${pkg}/src/app.ts`, 'export const one = () => 1;\n');
+    for (const file of o.changes ?? packages.map((pkg) => `${pkg}/src/app.ts`)) repo.write(file, 'export const one = () => 1;\n');
     repo.commitAll('change');
     return repo;
+  }
+
+  /**
+   * A web package run with sandbox "repo", whose installed Vitest runner has the given
+   * package.json fields and files (path under the runner -> content).
+   * @param {Record<string, unknown>} fields @param {Record<string, string>} [files]
+   */
+  async function sandboxRun(fields, files = {}) {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
+    const runner = 'web/node_modules/@stryker-mutator/vitest-runner';
+    repo.write(`${runner}/package.json`, JSON.stringify({ name: '@stryker-mutator/vitest-runner', version: '10.1.1', ...fields }));
+    for (const [file, content] of Object.entries(files)) repo.write(`${runner}/${file}`, content);
+    repo.configure((config) => {
+      config.checks = { 'stryker-js': { sandbox: 'repo' } };
+    });
+    const { result } = await repo.gate(only('stryker-js'));
+    return { repo, result: result('stryker-js'), runner: join(repo.root, runner) };
   }
 
   /**
@@ -459,5 +498,137 @@ process.exit(1);`,
       status: 'ERROR',
       error: matching(/@stryker-mutator\/vitest-runner is not installed.*npm install --save-dev @stryker-mutator\/vitest-runner/),
     });
+  });
+
+  const KILLED = strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] });
+  const ZERO_MUTANTS = (/** @type {number} */ n) => reportless(`INFO Instrumenter Instrumented ${n} source file(s) with 0 mutant(s)`);
+  const TOOL_VERSION = '@stryker-mutator/core 10.1.1, @stryker-mutator/vitest-runner 10.1.1';
+  const SCOPE = 'critical paths changed in scope';
+  /** A package's details after a run with the given mutant counts. @param {string} pkg @param {Record<string, number>} counts */
+  const ranDetails = (pkg, counts) => ({
+    package: pkg,
+    widened: null,
+    files: [`${pkg}/src/app.ts`],
+    counts: { killed: 0, survived: 0, noCoverage: 0, timeout: 0, compileError: 0, runtimeError: 0, ignored: 0, pending: 0, ...counts },
+    newSuppressions: [],
+    suppressions: 0,
+  });
+
+  test('a Vitest runner at another version than core is ERROR naming both', async () => {
+    const repo = jsRepo({ stryker: KILLED }, { ...LOCKED, '@stryker-mutator/vitest-runner': '10.1.2' });
+    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
+      status: 'ERROR',
+      error: 'web: @stryker-mutator/vitest-runner 10.1.2 does not match @stryker-mutator/core 10.1.1',
+    });
+    expect(repo.calls('stryker').filter(([command]) => command === 'run')).toEqual([]);
+  });
+
+  test('a package with nothing to mutate is left out, and the one that ran gives the details', async () => {
+    const repo = packagesRepo({ stryker: KILLED }, { packages: ['web', 'api'], changes: ['web/src/app.ts'] });
+    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
+    expect(outcome).toMatchObject({
+      status: 'PASS',
+      toolVersion: TOOL_VERSION,
+    });
+    expect(outcome.details).toEqual({ target: SCOPE, ...ranDetails('web', { killed: 1 }) });
+    expect(repo.calls('stryker').filter(([command]) => command === 'run')).toHaveLength(1);
+  });
+
+  test('several packages combine into one outcome with each package in the details', async () => {
+    const repo = packagesRepo({ stryker: KILLED }, { packages: ['web', 'api'] });
+    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
+    expect(outcome).toMatchObject({ status: 'PASS', toolVersion: TOOL_VERSION });
+    expect(outcome.details).toEqual({
+      target: SCOPE,
+      packages: [
+        { status: 'PASS', ...ranDetails('web', { killed: 1 }) },
+        { status: 'PASS', ...ranDetails('api', { killed: 1 }) },
+      ],
+    });
+  });
+
+  test.each([
+    ['nothing in the TypeScript stack changed in scope', ['--mode', 'manual', '--only', 'stryker-js'], 'no critical-path source file changed in the TypeScript stack'],
+    ['the mutate path holds source of another stack only', ['mutate', 'app/src/Demo.Core/Calc.cs'], 'app/src/Demo.Core/Calc.cs holds no TypeScript source file'],
+  ])('SKIP when %s', async (_, argv, skipReason) => {
+    const repo = packagesRepo({ stryker: KILLED }, { changes: ['app/src/Demo.Core/Calc.cs'] });
+    repo.configure((config) => {
+      config.stacks.dotnet = { paths: ['app'], solution: 'app/Demo.slnx' };
+    });
+    expect((await repo.gate(argv)).result('stryker-js')).toMatchObject({ status: 'SKIP', toolVersion: TOOL_VERSION, skipReason });
+    expect(repo.calls('stryker').filter(([command]) => command === 'run')).toEqual([]);
+  });
+
+  test('an exit code other than 0 or 1 is ERROR with the output', async () => {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')], exit: 2, log: 'boom' }) });
+    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({ status: 'ERROR', error: 'web: StrykerJS exited 2: boom' });
+  });
+
+  test('no report and no instrumenter line is ERROR saying the report cannot be read', async () => {
+    const repo = jsRepo({ stryker: reportless('boom', 0) });
+    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
+    const report = join(repo.root, String(outcome.reportPath));
+    expect(outcome).toMatchObject({ status: 'ERROR', error: `web: StrykerJS report cannot be read (exit 0): ENOENT: no such file or directory, open '${report}'. boom` });
+  });
+
+  test('the zero-mutant SKIP counts the files and lists the new suppressions', async () => {
+    const repo = packagesRepo({ stryker: ZERO_MUTANTS(2) }, { changes: ['web/src/app.ts', 'web/src/other.ts'] });
+    repo.write('web/src/app.ts', '// Stryker disable next-line ArrowFunction: the factory runs once\nexport const one = () => 1;\n');
+    repo.commitAll('suppress');
+    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
+    expect(outcome).toMatchObject({ status: 'SKIP', skipReason: '2 files in scope, but StrykerJS instrumented 0 mutants (0 evaluated)' });
+    expect(outcome.details).toEqual({
+      target: SCOPE,
+      package: 'web',
+      files: ['web/src/app.ts', 'web/src/other.ts'],
+      newSuppressions: ['web/src/app.ts:1 ArrowFunction: the factory runs once'],
+    });
+  });
+
+  test.each([
+    [
+      'inside the repo is read as the repo file',
+      'path.join(process.cwd(), f)',
+      {
+        status: 'FAIL',
+        findings: [{ file: 'web/src/app.ts', line: 1, message: 'Survived: ArrowFunction mutant at 1:4', mutator: 'ArrowFunction' }],
+        error: null,
+        details: { target: SCOPE, ...ranDetails('web', { survived: 1 }) },
+      },
+    ],
+    [
+      'outside the repo is kept as it is',
+      "path.join(path.parse(process.cwd()).root, 'elsewhere', f)",
+      {
+        status: 'ERROR',
+        findings: [],
+        error: 'web/src/app.ts is not in the report: wrong file selection, or the file belongs to nothing StrykerJS mutated',
+        details: { target: SCOPE, package: 'web', widened: null },
+      },
+    ],
+  ])('an absolute file key %s', async (_, key, expected) => {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Survived', 1, 'ArrowFunction')], exit: 1, key }) });
+    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
+    expect({ status: outcome.status, findings: outcome.findings, error: outcome.error, details: outcome.details }).toEqual(expected);
+  });
+
+  test.each([
+    ['exports as a string', { exports: './dist/main.js' }, 'dist/main.js'],
+    ['an import condition for "."', { exports: { '.': { import: './esm/index.js', default: './lib/index.js' } } }, 'esm/index.js'],
+    ['a default condition for "."', { exports: { '.': { require: './cjs/index.cjs', default: './lib/index.js' } } }, 'lib/index.js'],
+    ['exports that are neither a string nor an object, so main', { exports: 5, main: 'lib/main.js' }, 'lib/main.js'],
+    ['no exports and no main, so index.js', {}, 'index.js'],
+  ])('sandbox "repo" loads the Vitest runner from %s', async (_, fields, entry) => {
+    const { repo, result, runner } = await sandboxRun(fields, { [entry]: 'export const strykerPlugins = [];\n' });
+    expect(result).toMatchObject({ status: 'PASS' });
+    expect(parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'))).toMatchObject({ plugins: [join(runner, entry).replaceAll('\\', '/')] });
+  });
+
+  test.each([
+    ['an exports "." that is neither a string nor an object', { exports: { '.': 5 } }, (/** @type {string} */ runner) => `@stryker-mutator/vitest-runner's package.json has no import or default entry for "." in exports (${join(runner, 'package.json')})`],
+    ['a main file that does not exist', { main: './gone.js' }, (/** @type {string} */ runner) => `@stryker-mutator/vitest-runner's entry ./gone.js does not exist in ${runner}. Run: npm ci`],
+  ])('sandbox "repo" with %s is ERROR saying so', async (_, fields, error) => {
+    const { result, runner } = await sandboxRun(fields);
+    expect(result).toMatchObject({ status: 'ERROR', error: error(runner) });
   });
 });
