@@ -76,6 +76,7 @@ export const MUTATION_CHECKS = ['stryker-net', 'stryker-js'];
  *   mode: import('./config.mjs').Mode,
  *   base?: string,
  *   only?: string[],
+ *   require?: string[],
  *   reportOnly?: boolean,
  *   mutateTarget?: import('./mutation/plan.mjs').MutateTarget,
  *   log?: (line: string) => void,
@@ -89,6 +90,8 @@ export async function runGates(input) {
     startedAt: startedAt.toISOString(),
     mode: input.mode,
     reportOnly: Boolean(input.reportOnly),
+    /** Checks whose SKIP blocks (--require). */
+    require: input.require ?? [],
     repoRoot: input.repoRoot,
     /** @type {string | null} */ scope: null,
     /** @type {string | null} */ stateId: null,
@@ -201,6 +204,11 @@ export async function runGates(input) {
   }
 
   report.verdict = verdict(report.results);
+  const requiredSkips = report.results.filter((r) => r.status === 'SKIP' && report.require.includes(r.check));
+  if (requiredSkips.length > 0) {
+    report.verdict = 'BLOCK';
+    report.error = requiredSkips.map((r) => `${r.check} was required but SKIPped: ${r.skipReason}`).join('; ');
+  }
   const reportFile = join(runDir, 'result.json');
   report.reportPath = relative(input.repoRoot, reportFile).replaceAll('\\', '/');
   writeFileSync(reportFile, `${JSON.stringify(report, null, 2)}\n`);

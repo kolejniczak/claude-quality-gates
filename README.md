@@ -33,6 +33,10 @@ node runner/cli.mjs mutate --all                           # every critical path
   working tree, including uncommitted changes anywhere, and its state id gets `+dirty:<hash>`.
 - `--only` takes known check names. An unknown name is a usage error (exit 2), so a typo never
   becomes a run of nothing that passes.
+- `--require <check,...>` makes a `SKIP` of a named check block, e.g. `--require codescene`
+  when Code Health must actually be measured. It works with `mutate` too. Each name must be a
+  known check that the run selects (inside `--only`, or a mutation check for `mutate`);
+  otherwise it is a usage error (exit 2). The run report lists the names under `require`.
 - With no `osv-scanner.toml`, the runner passes an empty `--config`, so no nested config applies
   without being audited. A `[[PackageOverrides]]` entry that ignores a whole package fails the
   check.
@@ -40,7 +44,8 @@ node runner/cli.mjs mutate --all                           # every critical path
   `commit:<sha>[+dirty:<hash>]`) and the config hash.
 - Exit codes:
   - `0`: no required check failed.
-  - `1`: blocked. A required check is `FAIL` or `ERROR`, or the config or scope is unusable.
+  - `1`: blocked. A required check is `FAIL` or `ERROR`, a `--require` check is `SKIP`, or the
+    config or scope is unusable.
   - `2`: bad arguments.
 - `--report-only` always exits `0`.
 
