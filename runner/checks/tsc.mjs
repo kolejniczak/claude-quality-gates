@@ -67,7 +67,7 @@ function packageProjects(ctx, pkg, step) {
  */
 async function checkProject(step, pkg, project) {
   const where = `${pkg.path}/${project}`;
-  const strict = (await isStrict(step, pkg, project)) ? [] : [{ file: inRepo(pkg, project), message: 'strict is not enabled (the recipe requires strict: true)' }];
+  const strict = (await isStrict(step, pkg, project, where)) ? [] : [{ file: inRepo(pkg, project), message: 'strict is not enabled (the recipe requires strict: true)' }];
   const run = await step.exec(['--noEmit', '--pretty', 'false', '-p', project], { cwd: pkg.dir });
   const diagnostics = parseDiagnostics(`${run.stdout}\n${run.stderr}`);
   // TS5xxx/TS6xxx are option and project errors: tsc did not check the code.
@@ -83,15 +83,15 @@ async function checkProject(step, pkg, project) {
  * Whether the project resolves to strict: true, as the recipe requires. --showConfig resolves
  * `extends`; output that is not JSON ends the check with ERROR.
  * @param {import('../tool-step.mjs').ToolStep} step @param {import('./ts-packages.mjs').TsPackage} pkg
- * @param {string} project
+ * @param {string} project @param {string} where the project as an ERROR names it
  */
-async function isStrict(step, pkg, project) {
+async function isStrict(step, pkg, project, where) {
   const shown = await step.exec(['--showConfig', '-p', project], { cwd: pkg.dir });
   let resolved;
   try {
     resolved = parseJson(shown.stdout);
   } catch {
-    step.fail(`${pkg.path}/${project}: tsc --showConfig exited ${shown.exitCode}: ${step.quote(shown)}`);
+    step.fail(`${where}: tsc --showConfig exited ${shown.exitCode}: ${step.quote(shown)}`);
   }
   const options = isObject(resolved) ? resolved.compilerOptions : undefined;
   return isObject(options) && options.strict === true;
