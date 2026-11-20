@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { onPlatform, restorePlatform } from './support/platform.mjs';
 
@@ -53,7 +53,7 @@ describe('findOnPath', () => {
     const second = dirWith(['tool.exe']);
     mkdirSync(join(first, 'tool.exe')); // a directory, not a file: skipped
     onPlatform('win32');
-    expect(findOnPath('tool', { Path: [first, '', second].join(';') })).toBe(join(second, 'tool.exe'));
+    expect(findOnPath('tool', { Path: [first, '', second].join(delimiter) })).toBe(join(second, 'tool.exe'));
   });
 
   test('with neither PATH nor Path, finds nothing', () => {
