@@ -1,6 +1,7 @@
 // The codescene check's paths that a run through the CLI cannot reach, called directly with a
 // stub context: cs failing to start, an unexpected error, git failing to hash a file, and a
 // special file named in codescene.unscored.
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -91,11 +92,14 @@ describe('codescene, run directly', () => {
     const root = tree([money]);
     // A .git file pointing nowhere: every git command in this tree fails.
     writeFileSync(join(root, '.git'), 'gitdir: nowhere\n');
+    // Git words this failure differently from version to version: expect what this git says.
+    const gitSays = spawnSync('git', ['hash-object', '--', money], { cwd: root, encoding: 'utf8' }).stderr.trim();
+    expect(gitSays).toMatch(/^fatal: /);
     const { ctx } = context({ root, changed: [money], review: reviewing('{"score":null,"review":[]}'), unscored: [{ path: money, blob: 'a'.repeat(40), reason: 'constants only' }] });
     expect(await codescene.run(ctx)).toEqual({
       status: 'ERROR',
       toolVersion: 'cs 1.0.58',
-      error: `CodeScene returned no score for ${money}; its blob id cannot be computed: fatal: not a git repository: ${join(root, 'nowhere').replaceAll('\\', '/')}`,
+      error: `CodeScene returned no score for ${money}; its blob id cannot be computed: ${gitSays}`,
       findings: [],
       notes: [],
       details: { target: 10, scores: {}, unscored: [] },
