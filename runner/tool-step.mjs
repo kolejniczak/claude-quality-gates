@@ -27,6 +27,8 @@ import { parseJson } from './json.mjs';
  *   run, for a check that writes its own message
  * @property {<T>(decoder: import('./decode.mjs').Decoder<T>) => T} readReport the report at
  *   reportAt, decoded; one that cannot be read or decoded ends the check with ERROR
+ * @property {(error: string) => never} fail ends the check with this ERROR, for a check that finds
+ *   the failure in the tool's output itself
  */
 
 /** An ERROR that ends the check: thrown by a step, caught only by toolStep. */
@@ -63,16 +65,29 @@ export async function toolStep(ctx, which, body) {
     },
     async exec(args, { exitCodes, ...options }) {
       const run = await ctx.exec(command, args, options);
-      if (exitCodes && (run.exitCode === null || !exitCodes.includes(run.exitCode))) throw new Stop(`${label} exited ${run.exitCode}: ${outputTail(run)}`);
+      if (outsideTable(exitCodes, run.exitCode)) throw new Stop(`${label} exited ${run.exitCode}: ${outputTail(run)}`);
       return run;
     },
     quote: outputTail,
+    fail(error) {
+      throw new Stop(error);
+    },
     readReport(decoder) {
       if (reportFile === undefined) throw new Error(`${label}: readReport before reportAt`);
       return readDecoded(label, reportFile, decoder);
     },
   };
   return { ...(await outcomeOf(body, step)), ...base };
+}
+
+/**
+ * Whether a table is given and the exit code is not in it; a run killed by a signal (null) is in
+ * no table.
+ * @param {readonly number[] | undefined} exitCodes @param {number | null} exitCode
+ */
+function outsideTable(exitCodes, exitCode) {
+  if (exitCodes === undefined) return false;
+  return exitCode === null || !exitCodes.includes(exitCode);
 }
 
 /**

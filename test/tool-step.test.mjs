@@ -175,6 +175,20 @@ describe('toolStep', () => {
     expect(outcome).toEqual({ status: 'FAIL', findings: [{ message: 'exited 3: Build started.\nhost crashed' }], toolVersion: 'semgrep 1.2.3' });
   });
 
+  test('fail ends the check with its ERROR, from wherever in the check it is called', async () => {
+    const { ctx } = fakeContext();
+    const checkProject = (/** @type {import('../runner/tool-step.mjs').ToolStep} */ step) => step.fail('web/tsconfig.json: TS5058: no such file');
+    let continued = false;
+    const outcome = await toolStep(ctx, 'semgrep', (step) => {
+      step.reportAt('semgrep.json');
+      checkProject(step);
+      continued = true;
+      return Promise.resolve({ status: 'PASS' });
+    });
+    expect(outcome).toEqual({ status: 'ERROR', error: 'web/tsconfig.json: TS5058: no such file', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+    expect(continued).toBe(false);
+  });
+
   describe('a tool the check resolves itself', () => {
     const dotnet = { label: 'dotnet', command: ['/sdk/dotnet'], toolVersion: 'dotnet 10.0.400' };
 
