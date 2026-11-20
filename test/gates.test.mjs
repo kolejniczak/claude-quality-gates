@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
+import { USAGE } from '../runner/cli.mjs';
 import { findOnPath } from '../runner/exec.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { anyOf, arrayContaining, matching, objectContaining } from './support/match.mjs';
@@ -197,6 +198,56 @@ describe('result contract', () => {
     const { code, output } = await repo.gate(['--mode', 'commit']);
     expect(code).toBe(1);
     expect(output).toMatch(/unstaged changes: app\/src\/Demo\.Core\/Calc\.cs/);
+  });
+});
+
+describe('--require', () => {
+  const notInstalledCs = { tools: { cs: { command: ['/no/such/dir/cs'] } } };
+  const noScope = 'no commits and no uncommitted files in scope';
+  const required = (/** @type {string} */ checks, /** @type {string} */ require) => [...only(checks), '--require', require];
+
+  test.each([
+    { name: 'a required SKIP blocks, naming the check and its reason', tool: GITLEAKS.clean, change: false, argv: required('gitleaks', 'gitleaks'), code: 1, line: `BLOCK gitleaks was required but SKIPped: ${noScope}`, require: ['gitleaks'] },
+    { name: 'an unrequired SKIP passes, as before', tool: GITLEAKS.clean, change: false, argv: only('gitleaks'), code: 0, line: 'PASS  0 PASS, 0 FAIL, 0 ERROR, 1 SKIP', require: [] },
+    { name: 'a required PASS passes', tool: GITLEAKS.clean, change: true, argv: required('gitleaks', 'gitleaks'), code: 0, line: 'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP', require: ['gitleaks'] },
+    { name: 'a required FAIL still blocks', tool: GITLEAKS.leak, change: true, argv: required('gitleaks', 'gitleaks'), code: 1, line: 'BLOCK 0 PASS, 1 FAIL, 0 ERROR, 0 SKIP', require: ['gitleaks'] },
+    {
+      name: 'a comma-separated list with spaces requires each check',
+      tool: GITLEAKS.clean,
+      change: false,
+      argv: required('gitleaks,codescene', ' gitleaks , codescene '),
+      code: 1,
+      line: `BLOCK gitleaks was required but SKIPped: ${noScope}; codescene was required but SKIPped: cs (CodeScene CLI) is not installed; Code Health not checked`,
+      require: ['gitleaks', 'codescene'],
+    },
+  ])('$name', async ({ tool, change, argv, code, line, require }) => {
+    const repo = gateRepo({ tools: { gitleaks: tool }, config: notInstalledCs });
+    if (change) changeCalcLine(repo, 5);
+    const run = await repo.gate(argv);
+    expect(run.code).toBe(code);
+    expect(run.output.split('\n')).toContain(line);
+    expect(run.ran().require).toEqual(require);
+  });
+
+  test('--report-only exits 0 on a required SKIP, and the line still says BLOCK', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    const { code, output, ran } = await repo.gate([...required('gitleaks', 'gitleaks'), '--report-only']);
+    expect(code).toBe(0);
+    expect(output.split('\n')).toContain(`BLOCK gitleaks was required but SKIPped: ${noScope}`);
+    expect(ran().verdict).toBe('BLOCK');
+  });
+
+  const checks = 'dotnet-tests, crap, tsc, eslint, prettier, vitest, ts-crap, jscpd, gitleaks, codescene, semgrep, osv-scanner, stryker-net, stryker-js';
+  test.each([
+    { name: 'an unknown name', argv: required('gitleaks', 'gitleaks,gitleak'), message: `unknown check in --require: gitleak; checks are ${checks}` },
+    { name: 'an empty list', argv: required('gitleaks', ' , '), message: `unknown check in --require: (none given); checks are ${checks}` },
+    { name: 'a name outside --only', argv: required('gitleaks', 'gitleaks,jscpd'), message: '--require jscpd is outside the checks this run selects: gitleaks' },
+    { name: 'a non-mutation check with mutate', argv: ['mutate', '--require', 'codescene'], message: '--require codescene is outside the checks this run selects: stryker-net, stryker-js' },
+  ])('$name in --require is a usage error', async ({ argv, message }) => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    const { code, output } = await repo.gate(argv);
+    expect(code).toBe(2);
+    expect(output).toBe(`${message}\n${USAGE}`);
   });
 });
 

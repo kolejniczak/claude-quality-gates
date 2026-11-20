@@ -188,6 +188,14 @@ describe('the mutate entry point', () => {
     expect(result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'], target: 'critical paths changed in scope' } });
   });
 
+  test('--require blocks on a mutation check that SKIPs', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [] }) });
+    const { code, output, ran } = await repo.gate(['mutate', '--require', 'stryker-net']);
+    expect(code).toBe(1);
+    expect(output.split('\n')).toContain('BLOCK stryker-net was required but SKIPped: 1 file in scope, but Stryker.NET produced no mutant to test (0 evaluated)');
+    expect(ran().require).toEqual(['stryker-net']);
+  });
+
   test('a path that holds no source file is a usage error, not a run of nothing', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet() });
     const { code, output } = await repo.gate(['mutate', 'docs']);
