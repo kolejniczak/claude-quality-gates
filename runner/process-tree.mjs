@@ -4,7 +4,10 @@ import { join } from 'node:path';
 /** How long taskkill or a process-table listing may take before it counts as failed. */
 const TOOL_TIMEOUT_MS = 10000;
 
-/** @typedef {{ pid: number, ppid: number, created: number }} ProcessRow created: 0 when the listing has no creation time */
+/**
+ * One process in the table; `created` is 0 when the listing has no creation time.
+ * @typedef {{ pid: number, ppid: number, created: number }} ProcessRow
+ */
 
 const systemRoot = () => process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
 
@@ -72,7 +75,7 @@ export function processTree(root, rows) {
  * creation times), `ps` elsewhere (without). Null when the listing fails.
  * @returns {ProcessRow[] | null}
  */
-export function readProcessTable() {
+function readProcessTable() {
   const listing = process.platform === 'win32' ? listWindowsProcesses() : listPosixProcesses();
   if (listing.error || listing.status !== 0) return null;
   return parseProcessTable(String(listing.stdout));
