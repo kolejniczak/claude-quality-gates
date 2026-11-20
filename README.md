@@ -33,6 +33,12 @@ node runner/cli.mjs mutate --all                           # every critical path
   working tree, including uncommitted changes anywhere, and its state id gets `+dirty:<hash>`.
 - `--only` takes known check names. An unknown name is a usage error (exit 2), so a typo never
   becomes a run of nothing that passes.
+- `--require <check,...>` names checks that must actually run, e.g. `--require codescene`
+  when Code Health must actually be measured. A named check that comes back `SKIP`, or that does
+  not run because the repo's stacks don't configure it or the mode doesn't run it, blocks. It
+  works with `mutate` too. Each name must be a known check that the run selects (inside `--only`,
+  or a mutation check for `mutate`); otherwise it is a usage error (exit 2). The run report lists
+  the names under `required`.
 - With no `osv-scanner.toml`, the runner passes an empty `--config`, so no nested config applies
   without being audited. A `[[PackageOverrides]]` entry that ignores a whole package fails the
   check.
@@ -40,7 +46,8 @@ node runner/cli.mjs mutate --all                           # every critical path
   `commit:<sha>[+dirty:<hash>]`) and the config hash.
 - Exit codes:
   - `0`: no required check failed.
-  - `1`: blocked. A required check is `FAIL` or `ERROR`, or the config or scope is unusable.
+  - `1`: blocked. A required check is `FAIL` or `ERROR`, a `--require` check is `SKIP` or did not
+    run, or the config or scope is unusable.
   - `2`: bad arguments.
 - `--report-only` always exits `0`.
 
@@ -357,12 +364,14 @@ each advisory must be listed under `[[IgnoredVulns]]`. Every result lists the ac
 
 ```sh
 npm install
-npm test           # vitest
-npm run typecheck  # tsc --checkJs over runner/, tools/, test/ and the root configs
-npx eslint .       # typescript-eslint recommendedTypeChecked over the same files
+npm run check      # typecheck, lint and tests: run it before every push
+npm run lint       # eslint alone (typescript-eslint recommendedTypeChecked)
 node runner/cli.mjs --mode manual --base main --report-only   # the gates, on the engine itself
 ```
 
+- **Pre-push hook.** `.githooks/pre-push` runs `npm run check` before every push. Turn it on
+  once per clone with `git config core.hooksPath .githooks`. Bypass it deliberately with
+  `git push --no-verify`.
 - **Config.** The engine has its own `.claude/quality-gates.json`, the only file under `.claude/`
   that git tracks.
 - **Mutation scope.** Its `criticalPaths` are the pure modules, where a mutation run is quick.

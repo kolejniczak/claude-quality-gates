@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
+import { USAGE } from '../runner/cli.mjs';
 import { findOnPath } from '../runner/exec.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { anyOf, arrayContaining, matching, objectContaining } from './support/match.mjs';
@@ -197,6 +198,71 @@ describe('result contract', () => {
     const { code, output } = await repo.gate(['--mode', 'commit']);
     expect(code).toBe(1);
     expect(output).toMatch(/unstaged changes: app\/src\/Demo\.Core\/Calc\.cs/);
+  });
+});
+
+describe('--require', () => {
+  const notInstalledCs = { tools: { cs: { command: ['/no/such/dir/cs'] } } };
+  const noScope = 'no commits and no uncommitted files in scope';
+  const requiring = (/** @type {string} */ checks, /** @type {string} */ required) => [...only(checks), '--require', required];
+
+  test.each([
+    { name: 'a required SKIP blocks, naming the check and its reason', tool: GITLEAKS.clean, change: false, argv: requiring('gitleaks', 'gitleaks'), code: 1, line: `BLOCK gitleaks was required but SKIPped: ${noScope}`, required: ['gitleaks'], verdict: 'BLOCK' },
+    { name: 'an unrequired SKIP passes, as before', tool: GITLEAKS.clean, change: false, argv: only('gitleaks'), code: 0, line: 'PASS  0 PASS, 0 FAIL, 0 ERROR, 1 SKIP', required: [], verdict: 'PASS' },
+    {
+      name: '--report-only exits 0 on a required SKIP, and the line still says BLOCK',
+      tool: GITLEAKS.clean,
+      change: false,
+      argv: [...requiring('gitleaks', 'gitleaks'), '--report-only'],
+      code: 0,
+      line: `BLOCK gitleaks was required but SKIPped: ${noScope}`,
+      required: ['gitleaks'],
+      verdict: 'BLOCK',
+    },
+    { name: 'a required PASS passes', tool: GITLEAKS.clean, change: true, argv: requiring('gitleaks', 'gitleaks'), code: 0, line: 'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP', required: ['gitleaks'], verdict: 'PASS' },
+    { name: 'a required FAIL still blocks', tool: GITLEAKS.leak, change: true, argv: requiring('gitleaks', 'gitleaks'), code: 1, line: 'BLOCK 0 PASS, 1 FAIL, 0 ERROR, 0 SKIP', required: ['gitleaks'], verdict: 'BLOCK' },
+    {
+      name: 'a comma-separated list with spaces requires each check',
+      tool: GITLEAKS.clean,
+      change: false,
+      argv: requiring('gitleaks,codescene', ' gitleaks , codescene '),
+      code: 1,
+      line: `BLOCK gitleaks was required but SKIPped: ${noScope}; codescene was required but SKIPped: cs (CodeScene CLI) is not installed; Code Health not checked`,
+      required: ['gitleaks', 'codescene'],
+      verdict: 'BLOCK',
+    },
+    { name: 'a required check the stacks do not configure blocks', tool: GITLEAKS.clean, change: false, argv: requiring('tsc', 'tsc'), code: 1, line: "BLOCK tsc was required but did not run: not configured for this repo's stacks", required: ['tsc'], verdict: 'BLOCK' },
+    { name: 'a required check the mode does not run blocks', tool: GITLEAKS.clean, change: false, argv: ['--mode', 'commit', '--only', 'crap', '--require', 'crap'], code: 1, line: 'BLOCK crap was required but did not run: not run in commit mode', required: ['crap'], verdict: 'BLOCK' },
+    {
+      name: 'a required check that did not run is named with a required SKIP',
+      tool: GITLEAKS.clean,
+      change: false,
+      argv: requiring('gitleaks,tsc', 'gitleaks,tsc'),
+      code: 1,
+      line: `BLOCK gitleaks was required but SKIPped: ${noScope}; tsc was required but did not run: not configured for this repo's stacks`,
+      required: ['gitleaks', 'tsc'],
+      verdict: 'BLOCK',
+    },
+  ])('$name', async ({ tool, change, argv, code, line, required, verdict }) => {
+    const repo = gateRepo({ tools: { gitleaks: tool }, config: notInstalledCs });
+    if (change) changeCalcLine(repo, 5);
+    const run = await repo.gate(argv);
+    expect(run.code).toBe(code);
+    expect(run.output.split('\n')).toContain(line);
+    expect(run.ran()).toMatchObject({ required, verdict });
+  });
+
+  const checks = 'dotnet-tests, crap, tsc, eslint, prettier, vitest, ts-crap, jscpd, gitleaks, codescene, semgrep, osv-scanner, stryker-net, stryker-js';
+  test.each([
+    { name: 'an unknown name', argv: requiring('gitleaks', 'gitleaks,gitleak'), message: `unknown check in --require: gitleak; checks are ${checks}` },
+    { name: 'an empty list', argv: requiring('gitleaks', ' , '), message: `unknown check in --require: (none given); checks are ${checks}` },
+    { name: 'a name outside --only', argv: requiring('gitleaks', 'gitleaks,jscpd'), message: '--require jscpd is outside the checks this run selects: gitleaks' },
+    { name: 'a non-mutation check with mutate', argv: ['mutate', '--require', 'codescene'], message: '--require codescene is outside the checks this run selects: stryker-net, stryker-js' },
+  ])('$name in --require is a usage error', async ({ argv, message }) => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    const { code, output } = await repo.gate(argv);
+    expect(code).toBe(2);
+    expect(output).toBe(`${message}\n${USAGE}`);
   });
 });
 
