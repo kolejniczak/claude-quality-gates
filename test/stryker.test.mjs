@@ -1,11 +1,12 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { findOnPath } from '../runner/exec.mjs';
 import { parseJson } from '../runner/json.mjs';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
-import { arrayContaining, matching } from './support/match.mjs';
+import { anyOf, arrayContaining, matching } from './support/match.mjs';
 
 const MANIFEST = JSON.stringify({ version: 1, isRoot: true, tools: { 'dotnet-stryker': { version: '5.0.0', commands: ['dotnet-stryker'] } } });
 
@@ -216,6 +217,36 @@ function gitOnlyDir() {
   return dir;
 }
 
+/**
+ * A temp folder whose `dotnet` is node itself: a copy of node.exe on Windows (which spawns only an
+ * .exe without a shell, and refuses a hard link into Program Files), a wrapper elsewhere.
+ */
+function nodeAsDotnetDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'qg-node-as-dotnet-'));
+  if (process.platform === 'win32') copyFileSync(process.execPath, join(dir, 'dotnet.exe'));
+  else writeFileSync(join(dir, 'dotnet'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+  return dir;
+}
+
+/**
+ * Make `dotnet stryker …` (node running app/stryker) log its arguments as the calls of a fake
+ * `dotnet`, then hand over to the fake dotnet-stryker script gateRepo wrote. git ignores
+ * app/stryker, so it is not in scope.
+ * @param {import('./support/gate-repo.mjs').GateRepo} repo
+ */
+function strykerForNodeAsDotnet(repo) {
+  const calls = join(repo.root, '.fake', 'dotnet.calls');
+  const script = pathToFileURL(join(repo.root, '.fake', 'dotnet-stryker.mjs')).href;
+  repo.write(
+    'app/stryker',
+    `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify(['stryker', ...process.argv.slice(2)]) + '\\n');
+await import(${JSON.stringify(script)});
+`,
+  );
+  appendFileSync(join(repo.root, '.git', 'info', 'exclude'), 'app/stryker\n');
+}
+
 describe('stryker-net without a configured tool', () => {
   // PATH holds git (the gate needs it) and a folder that may hold a fake dotnet.
   const gitDir = gitOnlyDir();
@@ -242,6 +273,54 @@ describe('stryker-net without a configured tool', () => {
       status: 'SKIP',
       toolVersion: 'dotnet-stryker 5.0.0',
       skipReason: 'no critical-path source file changed in the .NET stack',
+    });
+  });
+
+  test('runs `dotnet stryker` with the dotnet on PATH when no dotnet-stryker command is configured', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')] }) });
+    repo.configure((c) => {
+      c.tools = {};
+    });
+    strykerForNodeAsDotnet(repo);
+    const dotnetDir = nodeAsDotnetDir();
+    onTestFinished(() => rmSync(dotnetDir, { recursive: true, force: true }));
+    vi.stubEnv('PATH', [dotnetDir, gitDir].join(delimiter));
+    const { result } = await repo.gate(only('stryker-net'));
+    const runs = readdirSync(join(repo.root, '.metrics', 'quality-gates')).filter((n) => n.endsWith('-manual'));
+    expect(runs).toHaveLength(1);
+    const reports = `.metrics/quality-gates/${runs[0]}/stryker-net/stryker`;
+    expect(repo.lastCall('dotnet')).toEqual([
+      'stryker',
+      '--solution', join(repo.root, 'app', 'Demo.slnx'),
+      '-m', '**/app/src/Demo.Core/Calc.cs',
+      '--break-at', '100', '--threshold-high', '100', '--threshold-low', '100',
+      '-r', 'json', '-r', 'html', '-r', 'cleartext',
+      '-O', join(repo.root, ...reports.split('/')),
+    ]);
+    const [base, head] = [repo.git('merge-base', 'main', 'HEAD'), repo.git('rev-parse', 'HEAD')];
+    expect(result('stryker-net')).toEqual({
+      check: 'stryker-net',
+      status: 'PASS',
+      required: true,
+      kind: 'change-scoped',
+      scope: `manual: merge-base with main, ${base.slice(0, 12)}..${head.slice(0, 12)}, 1 commit, 1 file`,
+      stateId: `commit:${head}`,
+      configHash: matching(/^[0-9a-f]{64}$/),
+      durationMs: anyOf(Number),
+      toolVersion: 'dotnet-stryker 5.0.0',
+      findings: [],
+      notes: [],
+      skipReason: null,
+      error: null,
+      reportPath: `${reports}/reports/mutation-report.json`,
+      details: {
+        target: 'critical paths changed in scope',
+        widened: null,
+        files: ['app/src/Demo.Core/Calc.cs'],
+        counts: { killed: 1, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 },
+        newSuppressions: [],
+        suppressions: 0,
+      },
     });
   });
 

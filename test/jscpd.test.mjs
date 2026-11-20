@@ -2,30 +2,13 @@ import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { EMPTY_TREE } from '../runner/git.mjs';
+import { clone, jscpdTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 
 // Characterisation tests for runner/checks/jscpd.mjs: each branch of the check, with its status,
 // whole error text, tool version and report path pinned. The happy paths are in gates.test.mjs.
 
 const MANUAL = ['--mode', 'manual', '--only', 'jscpd'];
-
-/**
- * A fake jscpd 5.4.2 that writes `text` verbatim as its JSON report, writes `stderr` and exits `code`.
- * @param {string} text @param {number} code @param {string} stderr
- */
-const fakeJscpd = (text, code, stderr) => `if (args[0] === '--version') { console.log('jscpd 5.4.2'); process.exit(0); }
-const dir = arg('--output');
-fs.mkdirSync(dir, { recursive: true });
-fs.writeFileSync(path.join(dir, 'jscpd-report.json'), ${JSON.stringify(text)});
-process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = ${code};`;
-
-/** @param {boolean} isNew */
-const duplicate = (isNew) => ({
-  lines: 9,
-  isNew,
-  firstFile: { name: 'app/src/Demo.Core/Calc.cs', start: 2, end: 10 },
-  secondFile: { name: 'app/src/Demo.Core/Calc.cs', start: 30, end: 38 },
-});
 
 /** A report with these duplicates and statistics.total. @param {unknown[]} duplicates @param {Record<string, unknown>} total */
 const report = (duplicates, total) => JSON.stringify({ duplicates, statistics: { total } });
@@ -37,7 +20,7 @@ const report = (duplicates, total) => JSON.stringify({ duplicates, statistics: {
  *   prepare: runs after the change is committed, before the gate
  */
 async function runJscpd({ text = report([], { sources: 4, newClones: 0 }), code = 0, stderr = '', argv = MANUAL, prepare = () => {} }) {
-  const repo = gateRepo({ tools: { jscpd: fakeJscpd(text, code, stderr) } });
+  const repo = gateRepo({ tools: { jscpd: jscpdTool({ text, code, stderr }) } });
   const base = repo.git('rev-parse', 'HEAD');
   repo.git('checkout', '-q', '-b', 'feature');
   repo.write('app/src/Demo.Core/Calc.cs', 'class Calc {}\n');
@@ -64,13 +47,13 @@ describe('jscpd check: every way it ends in ERROR', () => {
     { name: 'a report without newClones', text: report([], { sources: 4 }), error: SHAPE },
     { name: 'sources that is not a number', text: report([], { sources: '4', newClones: 0 }), error: 'jscpd report has a statistics.total.sources that is not a number' },
     { name: 'a report without sources', text: report([], { newClones: 0 }), error: 'jscpd analysed no files under app' },
-    { name: 'a bad duplicate after a good one', text: report([duplicate(true), { lines: 9, isNew: true }], { sources: 4, newClones: 2 }), error: `${BAD}{"lines":9,"isNew":true}` },
+    { name: 'a bad duplicate after a good one', text: report([clone(true), { lines: 9, isNew: true }], { sources: 4, newClones: 2 }), error: `${BAD}{"lines":9,"isNew":true}` },
     { name: 'a bad duplicate, cut to 200 characters', text: report([{ lines: 9, firstFile: { name: 'x'.repeat(300) } }], { sources: 4, newClones: 0 }), error: `${BAD}{"lines":9,"firstFile":{"name":"${'x'.repeat(168)}` },
     { name: 'an exit code other than 0 or 1', code: 2, stderr: 'boom\n', error: 'jscpd exited 2: boom' },
     { name: 'a report that is not JSON', text: 'not json', stderr: 'warn\n', error: `jscpd report cannot be read (exit 0): Unexpected token 'o', "not json" is not valid JSON. warn` },
-    { name: 'counts that disagree', text: report([duplicate(true)], { sources: 4, newClones: 0 }), error: 'jscpd counts 0 new clone(s) but marks 1 duplicate(s) isNew' },
-    { name: 'exit 1 without a new clone', text: report([duplicate(false)], { sources: 4, newClones: 0 }), code: 1, stderr: 'odd\n', error: 'jscpd exited 1 without a new clone: odd' },
-    { name: 'exit 0 with a new clone', text: report([duplicate(true)], { sources: 4, newClones: 1 }), error: 'jscpd exited 0 with 1 new clone(s)' },
+    { name: 'counts that disagree', text: report([clone(true)], { sources: 4, newClones: 0 }), error: 'jscpd counts 0 new clone(s) but marks 1 duplicate(s) isNew' },
+    { name: 'exit 1 without a new clone', text: report([clone(false)], { sources: 4, newClones: 0 }), code: 1, stderr: 'odd\n', error: 'jscpd exited 1 without a new clone: odd' },
+    { name: 'exit 0 with a new clone', text: report([clone(true)], { sources: 4, newClones: 1 }), error: 'jscpd exited 0 with 1 new clone(s)' },
   ])('$name', async ({ text, code, stderr, error }) => {
     const { repo, result } = await runJscpd({ text, code, stderr });
     const reportPath = `${jscpdDir(repo.root)}/jscpd-report.json`;
