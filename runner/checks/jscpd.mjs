@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
 import { PINNED, tail, errorMessage } from '../exec.mjs';
-import { isBoolean, isObject, optional, parseJson } from '../json.mjs';
+import { isBoolean, isNumber, isObject, isString, optional, parseJson } from '../json.mjs';
 
 /**
  * The part of jscpd's JSON report the check reads.
@@ -11,12 +11,24 @@ import { isBoolean, isObject, optional, parseJson } from '../json.mjs';
  * @typedef {{ duplicates: JscpdDuplicate[], statistics: { total: { newClones: number, sources?: number } } }} JscpdReport
  */
 
-/** @param {unknown} f */
-const isFile = (f) => isObject(f) && typeof f.name === 'string' && typeof f.start === 'number' && typeof f.end === 'number';
+/**
+ * A check that a value is an object whose fields each pass their own check.
+ * @param {Record<string, (value: unknown) => boolean>} fields
+ */
+const shaped = (fields) => (/** @type {unknown} */ value) => isObject(value) && Object.entries(fields).every(([key, check]) => check(value[key]));
 
-/** @param {unknown} d */
-const isDuplicate = (d) =>
-  isObject(d) && typeof d.lines === 'number' && optional(isBoolean)(d.isNew) && isFile(d.firstFile) && isFile(d.secondFile);
+const isFile = shaped({ name: isString, start: isNumber, end: isNumber });
+
+const isDuplicate = shaped({ lines: isNumber, isNew: optional(isBoolean), firstFile: isFile, secondFile: isFile });
+
+/** @param {unknown} raw @returns {raw is { duplicates: unknown[] }} */
+const hasDuplicatesList = (raw) => isObject(raw) && Array.isArray(raw.duplicates);
+
+/** The report's statistics.total, when it has one. @param {unknown} raw */
+const reportTotal = (raw) => {
+  const statistics = isObject(raw) ? raw.statistics : undefined;
+  return isObject(statistics) && isObject(statistics.total) ? statistics.total : undefined;
+};
 
 /**
  * jscpd's report, checked: the duplicates list, statistics.total.newClones and sources, and each
@@ -25,15 +37,103 @@ const isDuplicate = (d) =>
  * @returns {JscpdReport}
  */
 function readReport(raw) {
-  const total = isObject(raw) && isObject(raw.statistics) && isObject(raw.statistics.total) ? raw.statistics.total : undefined;
-  if (!isObject(raw) || !Array.isArray(raw.duplicates) || typeof total?.newClones !== 'number') {
+  const total = reportTotal(raw);
+  if (!hasDuplicatesList(raw) || typeof total?.newClones !== 'number') {
     throw new Error('has no duplicates list or no statistics.total.newClones');
   }
-  if (total.sources !== undefined && typeof total.sources !== 'number') throw new Error('has a statistics.total.sources that is not a number');
-  for (const d of raw.duplicates) {
-    if (!isDuplicate(d)) throw new Error(`has a duplicate without lines, or files with name, start and end: ${JSON.stringify(d).slice(0, 200)}`);
-  }
+  if (!optional(isNumber)(total.sources)) throw new Error('has a statistics.total.sources that is not a number');
+  const bad = raw.duplicates.findIndex((d) => !isDuplicate(d));
+  if (bad >= 0) throw new Error(`has a duplicate without lines, or files with name, start and end: ${JSON.stringify(raw.duplicates[bad]).slice(0, 200)}`);
   return /** @type {JscpdReport} */ (raw);
+}
+
+/** An option and its value, or nothing when the value is empty, 0 or unset. @param {string} name @param {string | number | undefined} value */
+const flag = (name, value) => (value ? [name, String(value)] : []);
+
+/**
+ * jscpd's arguments: scan the paths, write a JSON report to outDir, and fail on clones new against baseRef.
+ * @param {import('../config.mjs').Config['checks']['jscpd']} policy
+ * @param {string} outDir
+ * @param {string} baseRef
+ */
+const jscpdArgs = (policy, outDir, baseRef) => [
+  ...policy.paths,
+  '--reporters',
+  'json',
+  '--output',
+  outDir,
+  '--baseline-from-ref',
+  baseRef,
+  '--fail-on-new-clones',
+  '--fail-on-empty',
+  ...(policy.ignore.length ? ['--ignore', policy.ignore.join(',')] : []),
+  ...flag('--format', policy.format),
+  ...flag('--min-tokens', policy.minTokens),
+];
+
+/** The end of what jscpd printed, stderr first. @param {import('../exec.mjs').ToolRun} run */
+const output = (run) => tail(run.stderr || run.stdout);
+
+/**
+ * The report jscpd wrote, read and checked, or the error that stops the check: an exit code other
+ * than 0 or 1, a report that cannot be read, or one without the expected shape.
+ * @param {string} reportFile
+ * @param {import('../exec.mjs').ToolRun} run
+ * @returns {{ report: JscpdReport } | { error: string }}
+ */
+function loadReport(reportFile, run) {
+  if (run.exitCode !== 0 && run.exitCode !== 1) return { error: `jscpd exited ${run.exitCode}: ${output(run)}` };
+  let raw;
+  try {
+    raw = parseJson(readFileSync(reportFile, 'utf8'));
+  } catch (e) {
+    return { error: `jscpd report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}. ${output(run)}` };
+  }
+  try {
+    return { report: readReport(raw) };
+  } catch (e) {
+    return { error: `jscpd report ${errorMessage(e)}` };
+  }
+}
+
+/**
+ * Why a well-formed report still cannot be trusted, checked in this order: it analysed no files,
+ * its counts disagree, or the exit code disagrees with the count of new clones.
+ * @param {JscpdReport} report
+ * @param {JscpdDuplicate[]} fresh the duplicates marked isNew
+ * @param {import('../exec.mjs').ToolRun} run
+ * @param {string[]} paths
+ * @returns {string | undefined}
+ */
+function untrusted(report, fresh, run, paths) {
+  const { newClones, sources } = report.statistics.total;
+  if (!sources) return `jscpd analysed no files under ${paths.join(', ')}`;
+  if (fresh.length !== newClones) return `jscpd counts ${newClones} new clone(s) but marks ${fresh.length} duplicate(s) isNew`;
+  if (run.exitCode === 1 && newClones === 0) return `jscpd exited 1 without a new clone: ${output(run)}`;
+  if (run.exitCode === 0 && newClones > 0) return `jscpd exited 0 with ${newClones} new clone(s)`;
+  return undefined;
+}
+
+/**
+ * jscpd names a file relative to the path it scanned; the findings name it from the repo root.
+ * @param {string} name @param {string} repoRoot @param {string[]} paths
+ */
+function inRepo(name, repoRoot, paths) {
+  const n = name.replaceAll('\\', '/');
+  if (existsSync(join(repoRoot, n))) return n;
+  const path = paths.find((p) => existsSync(join(repoRoot, p, n)));
+  return path ? `${path}/${n}` : n;
+}
+
+/** @param {JscpdDuplicate} d @param {string} repoRoot @param {string[]} paths */
+function cloneFinding(d, repoRoot, paths) {
+  const first = inRepo(d.firstFile.name, repoRoot, paths);
+  const second = inRepo(d.secondFile.name, repoRoot, paths);
+  return {
+    file: first,
+    line: d.firstFile.start,
+    message: `new clone of ${d.lines} lines: ${first}:${d.firstFile.start}-${d.firstFile.end} <-> ${second}:${d.secondFile.start}-${d.secondFile.end}`,
+  };
 }
 
 /** @type {import('../run.mjs').Check} */
@@ -48,77 +148,22 @@ export const jscpd = {
     // With no base commit (whole history) every clone is new: compare against the empty tree.
     const baseRef = commits.base ?? EMPTY_TREE;
     const tool = await ctx.tool('jscpd', ['npx', '--yes', `jscpd@${PINNED.jscpd.version}`]);
-    const run = await ctx.exec(tool.command, [
-      ...policy.paths,
-      '--reporters',
-      'json',
-      '--output',
-      ctx.outDir,
-      '--baseline-from-ref',
-      baseRef,
-      '--fail-on-new-clones',
-      '--fail-on-empty',
-      ...(policy.ignore.length ? ['--ignore', policy.ignore.join(',')] : []),
-      ...(policy.format ? ['--format', policy.format] : []),
-      ...(policy.minTokens ? ['--min-tokens', String(policy.minTokens)] : []),
-    ]);
+    const run = await ctx.exec(tool.command, jscpdArgs(policy, ctx.outDir, baseRef));
     const reportFile = join(ctx.outDir, 'jscpd-report.json');
     const base = { toolVersion: `jscpd ${tool.version}`, reportPath: ctx.rel(reportFile) };
-    if (run.exitCode !== 0 && run.exitCode !== 1) {
-      return { ...base, status: 'ERROR', error: `jscpd exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}` };
-    }
-    let raw;
-    try {
-      raw = parseJson(readFileSync(reportFile, 'utf8'));
-    } catch (e) {
-      return {
-        ...base,
-        status: 'ERROR',
-        error: `jscpd report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}. ${tail(run.stderr || run.stdout)}`,
-      };
-    }
-    let report;
-    try {
-      report = readReport(raw);
-    } catch (e) {
-      return { ...base, status: 'ERROR', error: `jscpd report ${errorMessage(e)}` };
-    }
-    const total = report.statistics.total;
-    const newClones = total.newClones;
-    if (!total.sources) {
-      return { ...base, status: 'ERROR', error: `jscpd analysed no files under ${policy.paths.join(', ')}` };
-    }
+    const loaded = loadReport(reportFile, run);
+    if ('error' in loaded) return { ...base, status: 'ERROR', error: loaded.error };
+    const { report } = loaded;
     const fresh = report.duplicates.filter((d) => d.isNew === true);
-    if (fresh.length !== newClones) {
-      return { ...base, status: 'ERROR', error: `jscpd counts ${newClones} new clone(s) but marks ${fresh.length} duplicate(s) isNew` };
-    }
-    if (run.exitCode === 1 && newClones === 0) {
-      return { ...base, status: 'ERROR', error: `jscpd exited 1 without a new clone: ${tail(run.stderr || run.stdout)}` };
-    }
-    if (run.exitCode === 0 && newClones > 0) {
-      return { ...base, status: 'ERROR', error: `jscpd exited 0 with ${newClones} new clone(s)` };
-    }
-    // jscpd names a file relative to the path it scanned; the findings name it from the repo root.
-    const inRepo = (/** @type {string} */ name) => {
-      const n = name.replaceAll('\\', '/');
-      if (existsSync(join(ctx.repoRoot, n))) return n;
-      const path = policy.paths.find((p) => existsSync(join(ctx.repoRoot, p, n)));
-      return path ? `${path}/${n}` : n;
-    };
-    const findings = fresh.map((d) => {
-      const first = inRepo(d.firstFile.name);
-      const second = inRepo(d.secondFile.name);
-      return {
-        file: first,
-        line: d.firstFile.start,
-        message: `new clone of ${d.lines} lines: ${first}:${d.firstFile.start}-${d.firstFile.end} <-> ${second}:${d.secondFile.start}-${d.secondFile.end}`,
-      };
-    });
+    const error = untrusted(report, fresh, run, policy.paths);
+    if (error) return { ...base, status: 'ERROR', error };
+    const findings = fresh.map((d) => cloneFinding(d, ctx.repoRoot, policy.paths));
+    const { newClones, sources } = report.statistics.total;
     return {
       ...base,
       status: findings.length ? 'FAIL' : 'PASS',
       findings,
-      details: { baseline: baseRef, clones: report.duplicates.length, newClones, sources: total.sources },
+      details: { baseline: baseRef, clones: report.duplicates.length, newClones, sources },
     };
   },
 };
