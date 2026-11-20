@@ -84,6 +84,29 @@ describe('tsc', () => {
     expect(result('tsc')).toMatchObject({ status: 'ERROR', error: containing('TS5058') });
   });
 
+  test('--showConfig output that is not JSON is ERROR with its exit code and output', async () => {
+    const repo = tsRepo({ tsc: fake('Version 5.6.3', `console.log('not json'); console.error('bad config'); process.exit(1);`) });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: 'web/tsconfig.json: tsc --showConfig exited 1: not json\nbad config' });
+  });
+
+  const TYPE_ERROR = 'src/app.ts(1,14): error TS2322: Bad.';
+  test.each([
+    ['diagnostics with exit 0', `console.log(${JSON.stringify(TYPE_ERROR)}); process.exit(0);`, `tsc exited 0 with 1 diagnostic(s): ${TYPE_ERROR}`],
+    ['a failing exit with no diagnostics', `console.log('crashed'); process.exit(2);`, 'tsc exited 2 with 0 diagnostic(s): crashed'],
+  ])('%s is ERROR: the exit code and the diagnostics disagree', async (_name, body, error) => {
+    const repo = tsRepo({ tsc: tscFake(body) });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({ status: 'ERROR', error: `web/tsconfig.json: ${error}` });
+  });
+
+  test('a diagnostic with no file (not TS5xxx/TS6xxx) is a finding without a file', async () => {
+    const repo = tsRepo({ tsc: tscFake(`console.log("error TS2688: Cannot find type definition file for 'node'."); process.exit(2);`) });
+    const { result } = await repo.gate(only('tsc'));
+    expect(result('tsc')).toMatchObject({ status: 'FAIL', details: { package: 'web', projects: ['tsconfig.json'] } });
+    expect(result('tsc').findings).toEqual([{ message: "TS2688: Cannot find type definition file for 'node'." }]);
+  });
+
   test('a tool the lock file does not list is ERROR naming the install command, even with nothing changed', async () => {
     const repo = tsRepo({}, { locked: { vitest: '2.1.8' } });
     repo.git('checkout', '-q', 'main');

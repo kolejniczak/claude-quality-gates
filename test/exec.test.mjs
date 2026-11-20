@@ -14,7 +14,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-const { KILL_GRACE_MS, runTool } = await import('../runner/exec.mjs');
+const { KILL_GRACE_MS, isAlive, runTool } = await import('../runner/exec.mjs');
 
 const forever = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
 
@@ -27,15 +27,6 @@ const withGrandchild = [
    setInterval(() => {}, 1000);`,
 ];
 
-/** @param {number} pid */
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return /** @type {NodeJS.ErrnoException} */ (e).code === 'EPERM';
-  }
-}
 
 afterEach(() => vi.restoreAllMocks());
 
