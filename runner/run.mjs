@@ -71,7 +71,7 @@ export const CHECKS = /** @type {Check[]} */ ([
 export const MUTATION_CHECKS = ['stryker-net', 'stryker-js'];
 
 /**
- * @param {{
+ * @typedef {{
  *   repoRoot: string,
  *   mode: import('./config.mjs').Mode,
  *   base?: string,
@@ -81,12 +81,48 @@ export const MUTATION_CHECKS = ['stryker-net', 'stryker-js'];
  *   mutateTarget?: import('./mutation/plan.mjs').MutateTarget,
  *   log?: (line: string) => void,
  *   now?: () => Date,
- * }} input
+ * }} RunInput
+ * @typedef {ReturnType<typeof newReport>} RunReport
+ * @typedef {{ report: RunReport, log: (line: string) => void }} Sink where a run records and logs what it found
+ * @typedef {{
+ *   config: import('./config.mjs').Config, hash: string,
+ *   mutateTarget: import('./mutation/plan.mjs').MutateTarget, scope: import('./scope.mjs').Scope,
+ * }} Preflight
+ * @typedef {Preflight & {
+ *   input: RunInput, runDir: string,
+ *   results: Map<string, CheckResult>, handoffs: CheckContext['handoffs'],
+ * }} Run
  */
+
+/** @param {RunInput} input */
 export async function runGates(input) {
-  const log = input.log ?? (() => {});
   const startedAt = new Date();
-  const report = {
+  const out = { report: newReport(input, startedAt), log: input.log ?? (() => {}) };
+  const ready = preflight(input, out);
+  if (!ready) return out.report;
+  recordScope(out, ready);
+
+  const runDir = join(input.repoRoot, ready.config.outputDir, `${stamp(startedAt)}-${input.mode}`);
+  mkdirSync(runDir, { recursive: true });
+  /** @type {Run} */
+  const run = { ...ready, input, runDir, results: new Map(), handoffs: new Map() };
+  for (const check of CHECKS) {
+    if (!selects(check, run.config, input.mode, input.only)) continue;
+    const result = await runCheck(check, checkContext(check, run));
+    run.results.set(check.name, result);
+    out.report.results.push(result);
+    out.log(formatResult(result));
+  }
+  finish(out.report, run);
+  return out.report;
+}
+
+/**
+ * The run report before anything is known: no scope, no results, and a BLOCK verdict.
+ * @param {RunInput} input @param {Date} startedAt
+ */
+function newReport(input, startedAt) {
+  return {
     startedAt: startedAt.toISOString(),
     mode: input.mode,
     reportOnly: Boolean(input.reportOnly),
@@ -104,48 +140,71 @@ export async function runGates(input) {
     /** @type {Verdict} */ verdict: 'BLOCK',
     /** @type {string | null} */ reportPath: null,
   };
+}
 
-  let loaded;
-  try {
-    loaded = loadConfig(input.repoRoot);
-  } catch (e) {
-    if (!(e instanceof ConfigError)) throw e;
-    report.error = e.message;
-    log(`ERROR config: ${e.message}`);
-    return report;
-  }
+/**
+ * Load the config, check the mutate path and the output folder, and resolve the scope. The first
+ * problem goes into the report and the log, and the run stops: undefined.
+ * @param {RunInput} input @param {Sink} out
+ * @returns {Preflight | undefined}
+ */
+function preflight(input, out) {
+  const loaded = attempt(() => loadConfig(input.repoRoot), ConfigError, 'config', out);
+  if (!loaded) return undefined;
   const { config, hash } = loaded;
-  report.configHash = hash;
+  out.report.configHash = hash;
   const mutateTarget = input.mutateTarget ?? { kind: 'scope' };
-  if (mutateTarget.kind === 'path' && !holdsSource(input.repoRoot, config, mutateTarget.path)) {
-    report.usageError = `${mutateTarget.path} holds no source file of a gated stack`;
-    log(`ERROR ${report.usageError}`);
-    return report;
-  }
+  if (!placesUsable(input.repoRoot, config, mutateTarget, out)) return undefined;
+  const scopeInput = { repoRoot: input.repoRoot, mode: input.mode, gatedPaths: gatedPaths(config.stacks), baseBranch: config.baseBranch, base: input.base };
+  const scope = attempt(() => resolveScope(scopeInput), ScopeError, 'scope', out);
+  return scope && { config, hash, mutateTarget, scope };
+}
 
-  const outputRoot = join(input.repoRoot, config.outputDir);
-  const ignored = git(input.repoRoot, ['check-ignore', '-q', '--no-index', `${config.outputDir}/probe`], { allowFail: true });
-  if (!ignored.ok) {
-    report.error = `outputDir ${config.outputDir} is not gitignored; refusing to write reports where git would see them.`;
-    log(`ERROR config: ${report.error}`);
-    return report;
-  }
-
-  let scope;
+/**
+ * Run a step. An error of the expected kind becomes the report's error, logged as ERROR <label>,
+ * and gives undefined; any other error is rethrown.
+ * @template T
+ * @param {() => T} step @param {typeof ConfigError | typeof ScopeError} kind @param {string} label @param {Sink} out
+ * @returns {T | undefined}
+ */
+function attempt(step, kind, label, out) {
   try {
-    scope = resolveScope({
-      repoRoot: input.repoRoot,
-      mode: input.mode,
-      gatedPaths: gatedPaths(config.stacks),
-      baseBranch: config.baseBranch,
-      base: input.base,
-    });
+    return step();
   } catch (e) {
-    if (!(e instanceof ScopeError)) throw e;
-    report.error = e.message;
-    log(`ERROR scope: ${e.message}`);
-    return report;
+    if (!(e instanceof kind)) throw e;
+    out.report.error = e.message;
+    out.log(`ERROR ${label}: ${e.message}`);
+    return undefined;
   }
+}
+
+/**
+ * Whether the mutate path holds a gated source file and git ignores the output folder; the
+ * first that does not goes into the report and the log.
+ * @param {string} repoRoot @param {import('./config.mjs').Config} config
+ * @param {import('./mutation/plan.mjs').MutateTarget} mutateTarget @param {Sink} out
+ */
+function placesUsable(repoRoot, config, mutateTarget, out) {
+  if (mutateTarget.kind === 'path' && !holdsSource(repoRoot, config, mutateTarget.path)) {
+    out.report.usageError = `${mutateTarget.path} holds no source file of a gated stack`;
+    out.log(`ERROR ${out.report.usageError}`);
+    return false;
+  }
+  const ignored = git(repoRoot, ['check-ignore', '-q', '--no-index', `${config.outputDir}/probe`], { allowFail: true });
+  if (!ignored.ok) {
+    out.report.error = `outputDir ${config.outputDir} is not gitignored; refusing to write reports where git would see them.`;
+    out.log(`ERROR config: ${out.report.error}`);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Record the scope in the report and log it, with the uncommitted files and the paths no recipe gates.
+ * @param {Sink} out @param {Preflight} ready
+ */
+function recordScope(out, { scope, config, hash }) {
+  const { report, log } = out;
   report.scope = scope.description;
   report.stateId = scope.stateId;
   report.uncommitted = scope.dirty;
@@ -156,62 +215,78 @@ export async function runGates(input) {
   if (scope.dirty.length > 5) log(`warning … and ${scope.dirty.length - 5} more uncommitted files (listed in result.json)`);
   report.notGated = config.stacks.python?.paths ?? [];
   if (report.notGated.length) log(`not gated (no recipe): ${report.notGated.join(', ')}`);
+}
 
-  const runDir = join(outputRoot, `${stamp(startedAt)}-${input.mode}`);
-  mkdirSync(runDir, { recursive: true });
-  /** @type {Map<string, CheckResult>} */
-  const results = new Map();
-  /** @type {CheckContext['handoffs']} */
-  const handoffs = new Map();
-  for (const check of CHECKS) {
-    if (!selects(check, config, input.mode, input.only)) continue;
-    const policy = config.checks[check.name];
-    const outDir = join(runDir, check.name);
-    rmSync(outDir, { recursive: true, force: true });
-    mkdirSync(outDir, { recursive: true });
-    const result = await runCheck(check, {
-      repoRoot: input.repoRoot,
-      config,
-      configHash: hash,
-      scope,
-      outDir,
-      policy,
-      results,
-      handoffs,
-      now: input.now ?? (() => new Date()),
-      rel: (p) => relative(input.repoRoot, p).replaceAll('\\', '/'),
-      mutateTarget,
-      tool: (name, fallback) => resolvePinnedTool(name, config, input.repoRoot, fallback),
-      exec: async (command, args, options = {}) => {
-        const run = await runTool(command, args, {
-          cwd: options.cwd ?? input.repoRoot,
-          env: options.env,
-          timeoutMs: policy.timeoutSeconds * 1000,
-        });
-        writeFileSync(join(outDir, 'command.log'), `${run.commandLine}\nexit ${run.exitCode}\n--- stdout\n${run.stdout}\n--- stderr\n${run.stderr}\n`, { flag: 'a' });
-        if (run.timedOut) {
-          const stillRunning = run.survivors.length ? ` (still running after the kill: pid ${run.survivors.join(', ')})` : '';
-          throw new TimeoutError(`${check.name} timed out after ${policy.timeoutSeconds}s${stillRunning}: ${run.commandLine}`);
-        }
-        return run;
-      },
+/**
+ * A check's context, after emptying its output folder.
+ * @param {Check} check @param {Run} run
+ * @returns {CheckContext}
+ */
+function checkContext(check, run) {
+  const { input, config } = run;
+  const policy = config.checks[check.name];
+  const outDir = join(run.runDir, check.name);
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(outDir, { recursive: true });
+  return {
+    repoRoot: input.repoRoot,
+    config,
+    configHash: run.hash,
+    scope: run.scope,
+    outDir,
+    policy,
+    results: run.results,
+    handoffs: run.handoffs,
+    now: input.now ?? (() => new Date()),
+    rel: (p) => relative(input.repoRoot, p).replaceAll('\\', '/'),
+    mutateTarget: run.mutateTarget,
+    tool: (name, fallback) => resolvePinnedTool(name, config, input.repoRoot, fallback),
+    exec: checkExec(check.name, policy, outDir, input.repoRoot),
+  };
+}
+
+/**
+ * A check's exec: runs a tool under the check's timeout and appends the run to command.log; a timeout throws.
+ * @param {string} name @param {import('./config.mjs').Policy} policy @param {string} outDir @param {string} repoRoot
+ * @returns {CheckContext['exec']}
+ */
+function checkExec(name, policy, outDir, repoRoot) {
+  return async (command, args, options = {}) => {
+    const run = await runTool(command, args, {
+      cwd: options.cwd ?? repoRoot,
+      env: options.env,
+      timeoutMs: policy.timeoutSeconds * 1000,
     });
-    results.set(check.name, result);
-    report.results.push(result);
-    log(formatResult(result));
-  }
+    writeFileSync(join(outDir, 'command.log'), `${run.commandLine}\nexit ${run.exitCode}\n--- stdout\n${run.stdout}\n--- stderr\n${run.stderr}\n`, { flag: 'a' });
+    if (run.timedOut) throw timeoutError(name, policy, run);
+    return run;
+  };
+}
 
+/**
+ * @param {string} name @param {import('./config.mjs').Policy} policy @param {import('./exec.mjs').ToolRun} run
+ */
+function timeoutError(name, policy, run) {
+  const stillRunning = run.survivors.length ? ` (still running after the kill: pid ${run.survivors.join(', ')})` : '';
+  return new TimeoutError(`${name} timed out after ${policy.timeoutSeconds}s${stillRunning}: ${run.commandLine}`);
+}
+
+/**
+ * Set the verdict, blocking on a --require problem, and write result.json and last-run.json.
+ * @param {RunReport} report @param {Run} run
+ */
+function finish(report, run) {
+  const { input, config } = run;
   report.verdict = verdict(report.results);
-  const problem = requiredProblem(results, report.required, config, input.mode);
+  const problem = requiredProblem(run.results, report.required, config, input.mode);
   if (problem) {
     report.verdict = 'BLOCK';
     report.error = problem;
   }
-  const reportFile = join(runDir, 'result.json');
+  const reportFile = join(run.runDir, 'result.json');
   report.reportPath = relative(input.repoRoot, reportFile).replaceAll('\\', '/');
   writeFileSync(reportFile, `${JSON.stringify(report, null, 2)}\n`);
-  writeFileSync(join(outputRoot, 'last-run.json'), `${JSON.stringify(report, null, 2)}\n`);
-  return report;
+  writeFileSync(join(input.repoRoot, config.outputDir, 'last-run.json'), `${JSON.stringify(report, null, 2)}\n`);
 }
 
 /**
@@ -305,17 +380,41 @@ export async function runCheck(check, ctx) {
  * @param {string[]} [fallback] command when the tool is not overridden and not on PATH
  */
 async function resolvePinnedTool(name, config, cwd, fallback) {
-  const pin = PINNED[name];
+  const command = toolCommand(name, config, fallback);
+  const run = await versionRun(name, command, cwd);
+  return { command, version: checkedVersion(name, run) };
+}
+
+/**
+ * The tool's command with its executable found on PATH: the configured one, else the tool itself, else the fallback.
+ * @param {keyof typeof PINNED} name @param {import('./config.mjs').Config} config @param {string[]} [fallback]
+ */
+function toolCommand(name, config, fallback) {
   const command = config.tools[name]?.command ?? (findOnPath(name) ? [name] : fallback);
   const exe = command && findOnPath(command[0]);
-  if (!command || !exe) throw new ToolMissingError(name, pin.install);
-  const full = [exe, ...command.slice(1)];
-  let run;
+  if (!command || !exe) throw new ToolMissingError(name, PINNED[name].install);
+  return [exe, ...command.slice(1)];
+}
+
+/**
+ * The tool's version run; a tool that cannot start is missing.
+ * @param {keyof typeof PINNED} name @param {string[]} command @param {string} cwd
+ */
+async function versionRun(name, command, cwd) {
+  const pin = PINNED[name];
   try {
-    run = await runTool(full, [...pin.versionArgs], { cwd, timeoutMs: 120_000 });
+    return await runTool(command, [...pin.versionArgs], { cwd, timeoutMs: 120_000 });
   } catch (e) {
     throw new ToolMissingError(name, `${pin.install} (${errorMessage(e)})`);
   }
+}
+
+/**
+ * The version the run printed, when it is the pinned one; otherwise throws.
+ * @param {keyof typeof PINNED} name @param {import('./exec.mjs').ToolRun} run
+ */
+function checkedVersion(name, run) {
+  const pin = PINNED[name];
   const version = parseVersion(`${run.stdout}\n${run.stderr}`);
   if (run.timedOut || version === null) {
     throw new Error(`${name}: cannot read its version from \`${run.commandLine}\` (exit ${run.exitCode}): ${(run.stdout + run.stderr).trim().slice(0, 300)}`);
@@ -323,7 +422,7 @@ async function resolvePinnedTool(name, config, cwd, fallback) {
   if (version !== pin.version) {
     throw new Error(`${name} ${version} is installed; the plugin pins ${pin.version}. Install: ${pin.install}`);
   }
-  return { command: full, version };
+  return version;
 }
 
 /**
