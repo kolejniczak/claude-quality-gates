@@ -99,6 +99,12 @@ const exportTarget = (v) => (typeof v === 'string' ? v : isObject(v) ? { import:
 const readBin = (bin) => (typeof bin === 'string' ? bin : strings(bin));
 
 /**
+ * @param {readonly [string, string | ExportConditions | undefined]} entry
+ * @returns {entry is readonly [string, string | ExportConditions]}
+ */
+const hasTarget = (entry) => entry[1] !== undefined;
+
+/**
  * The exports of a manifest, without the targets of an unexpected type.
  * @param {unknown} exports
  * @returns {PackageManifest['exports']}
@@ -109,12 +115,6 @@ function readExports(exports) {
   const targets = Object.entries(exports).map(([key, value]) => /** @type {const} */ ([key, exportTarget(value)]));
   return Object.fromEntries(targets.filter(hasTarget));
 }
-
-/**
- * @param {readonly [string, string | ExportConditions | undefined]} entry
- * @returns {entry is readonly [string, string | ExportConditions]}
- */
-const hasTarget = (entry) => entry[1] !== undefined;
 
 /**
  * Read an installed package.json, keeping the fields the runner reads where they have the
@@ -183,9 +183,8 @@ export function findLock(repoRoot, pkgDir) {
  * @param {string} name
  */
 export function lockedVersion(lockFile, pkgDir, name) {
-  const keys = nodeModulesPrefixes(lockFile.dir, pkgDir).map((prefix) => prefix + name);
-  const key = keys.find((k) => lockFile.lock.packages[k]?.version);
-  return key === undefined ? null : /** @type {string} */ (lockFile.lock.packages[key].version);
+  const versions = nodeModulesPrefixes(lockFile.dir, pkgDir).map((prefix) => lockFile.lock.packages[prefix + name]?.version);
+  return versions.find(Boolean) ?? null;
 }
 
 /**
@@ -231,21 +230,21 @@ const treeChecked = new Map();
 /**
  * Whether the lock file installs this entry in one of these node_modules. Optional packages
  * (platform-specific builds) may be absent; linked ones are not copies.
- * @param {string} path
+ * @param {string} key lock file key: the package's folder, relative to the lock file
  * @param {LockEntry} entry
  * @param {string[]} prefixes
  */
-const mustBeInstalled = (path, entry, prefixes) => prefixes.some((p) => path.startsWith(p)) && !entry.optional && !entry.link && Boolean(entry.version);
+const mustBeInstalled = (key, entry, prefixes) => prefixes.some((p) => key.startsWith(p)) && !entry.optional && !entry.link && Boolean(entry.version);
 
 /**
  * What is wrong with the installed copy of a locked package, or null.
  * @param {string} lockDir
- * @param {string} path lock file key
+ * @param {string} key lock file key
  * @param {string} locked version
  */
-function installProblem(lockDir, path, locked) {
-  const manifest = join(lockDir, path, 'package.json');
-  const name = path.slice(path.lastIndexOf(NODE_MODULES) + NODE_MODULES.length);
+function installProblem(lockDir, key, locked) {
+  const manifest = join(lockDir, key, 'package.json');
+  const name = key.slice(key.lastIndexOf(NODE_MODULES) + NODE_MODULES.length);
   if (!existsSync(manifest)) return `${name} ${locked} missing`;
   const { version } = readManifest(manifest);
   return version === locked ? null : `${name} ${version} installed, ${locked} locked`;
@@ -261,13 +260,13 @@ function installProblem(lockDir, path, locked) {
 function treeProblems(lockFile, pkgDir) {
   const prefixes = nodeModulesPrefixes(lockFile.dir, pkgDir);
   return Object.entries(lockFile.lock.packages)
-    .filter(([path, entry]) => mustBeInstalled(path, entry, prefixes))
-    .map(([path, entry]) => installProblem(lockFile.dir, path, /** @type {string} */ (entry.version)))
+    .filter(([key, entry]) => mustBeInstalled(key, entry, prefixes))
+    .map(([key, entry]) => installProblem(lockFile.dir, key, /** @type {string} */ (entry.version)))
     .filter((problem) => problem !== null);
 }
 
 /** @param {string[]} problems */
-function listProblems(problems) {
+function formatProblems(problems) {
   const more = problems.length - SHOWN_PROBLEMS;
   return problems.slice(0, SHOWN_PROBLEMS).join(', ') + (more > 0 ? `, and ${more} more` : '');
 }
@@ -278,9 +277,9 @@ function listProblems(problems) {
  * @param {string} pkgDir
  * @param {string} where
  */
-function treeProblem(lockFile, pkgDir, where) {
+function treeMismatchMessage(lockFile, pkgDir, where) {
   const problems = treeProblems(lockFile, pkgDir);
-  return problems.length ? `node_modules in ${where} does not match package-lock.json: ${listProblems(problems)}. Run: npm ci` : null;
+  return problems.length ? `node_modules in ${where} does not match package-lock.json: ${formatProblems(problems)}. Run: npm ci` : null;
 }
 
 /**
@@ -292,7 +291,7 @@ function treeProblem(lockFile, pkgDir, where) {
  */
 function assertTreeMatchesLock(lockFile, pkgDir, where) {
   const key = `${lockFile.path}|${pkgDir}`;
-  if (!treeChecked.has(key)) treeChecked.set(key, treeProblem(lockFile, pkgDir, where));
+  if (!treeChecked.has(key)) treeChecked.set(key, treeMismatchMessage(lockFile, pkgDir, where));
   const problem = treeChecked.get(key);
   if (problem) throw new NodeToolError(problem);
 }
