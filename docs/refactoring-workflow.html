@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Refactoring Ticket Workflow</title>
+<style>
+  :root {
+    --bg: #fbfaf8; --surface: #ffffff; --text: #1d1d1b; --muted: #5f5d58;
+    --border: #e4e1da; --accent: #2f5d8a; --accent-soft: #e8eff6;
+    --ok: #2e6b3f; --ok-soft: #e7f2ea; --warn: #8a5a12; --warn-soft: #fbf1e0;
+    --code-bg: #f3f1ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161615; --surface: #1f1f1d; --text: #e9e7e2; --muted: #a29f97;
+      --border: #34332f; --accent: #8db6dd; --accent-soft: #1f2b37;
+      --ok: #8fc79c; --ok-soft: #1d2b21; --warn: #e2b46a; --warn-soft: #2f2618;
+      --code-bg: #262623;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161615; --surface: #1f1f1d; --text: #e9e7e2; --muted: #a29f97;
+    --border: #34332f; --accent: #8db6dd; --accent-soft: #1f2b37;
+    --ok: #8fc79c; --ok-soft: #1d2b21; --warn: #e2b46a; --warn-soft: #2f2618;
+    --code-bg: #262623;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 16px 80px; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 8px; }
+  h2 { font-size: 1.3rem; margin: 48px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+  h3 { font-size: 1.05rem; margin: 24px 0 6px; }
+  p, li { color: var(--text); }
+  .lede { color: var(--muted); font-size: 1.05rem; margin: 0 0 24px; }
+  a { color: var(--accent); }
+  code {
+    font: 0.88em/1.4 ui-monospace, "Cascadia Code", Consolas, monospace;
+    background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere;
+  }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px 14px; overflow-x: auto; margin: 8px 0 16px;
+  }
+  pre code { background: none; padding: 0; font-size: 0.86rem; }
+  nav.toc { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 18px; }
+  nav.toc ol { margin: 4px 0; padding-left: 20px; }
+  .flow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 16px 0 8px; }
+  .flow span {
+    background: var(--accent-soft); color: var(--accent); border-radius: 999px;
+    padding: 3px 11px; font-size: 0.88rem; font-weight: 600; white-space: nowrap;
+  }
+  .flow span.you { background: var(--warn-soft); color: var(--warn); }
+  .flow i { color: var(--muted); font-style: normal; }
+  .legend { font-size: 0.85rem; color: var(--muted); margin: 0 0 8px; }
+  .step {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 4px 18px 10px; margin: 14px 0;
+  }
+  .step h3 { display: flex; gap: 10px; align-items: baseline; }
+  .num {
+    flex: none; width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center;
+    background: var(--accent); color: var(--surface); font-size: 0.85rem; font-weight: 700;
+  }
+  .who { font-size: 0.78rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-left: auto; }
+  .done { border-left: 3px solid var(--ok); background: var(--ok-soft); padding: 6px 12px; border-radius: 0 6px 6px 0; margin: 8px 0; font-size: 0.93rem; }
+  .note { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: 0 6px 6px 0; margin: 12px 0; }
+  .table-wrap { overflow-x: auto; margin: 8px 0 16px; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  ul.check { list-style: none; padding-left: 0; }
+  ul.check li::before { content: "☐ "; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Refactoring ticket workflow</h1>
+<p class="lede">How to take a Code Health ticket from plan to merge with the new guardrails: one check command, a pre-push hook, CI, the gate's <code>--require</code> option and the <code>/ticket-finish</code> skill. The rules themselves live in the recipe. This page shows the order to use them in.</p>
+
+<nav class="toc">
+  <strong>Contents</strong>
+  <ol>
+    <li><a href="#setup">One-time setup</a></li>
+    <li><a href="#loop">The per-ticket loop</a></li>
+    <li><a href="#blocks">Reading a blocked run</a></li>
+    <li><a href="#parallel">Running tickets in parallel</a></li>
+    <li><a href="#where">Where everything lives</a></li>
+    <li><a href="#trouble">Troubleshooting</a></li>
+  </ol>
+</nav>
+
+<h2 id="setup">1. One-time setup</h2>
+<p>Do these once, in this order. Until step 2 is done, the recipe's commands fail on the integration branch, because <code>--require</code> and <code>npm run check</code> don't exist there yet.</p>
+<ul class="check">
+  <li>Merge the PR for <code>chore/workflow-guardrails</code> into <code>main</code>.</li>
+  <li>Merge <code>main</code> into <code>refactor/file-kinds-code-health</code> and push it.</li>
+  <li>Turn on the pre-push hook in the main checkout. Worktrees share the setting.
+    <pre><code>git config core.hooksPath .githooks</code></pre></li>
+  <li>Install and log in to the GitHub CLI, so <code>/ticket-finish</code> can open PRs:
+    <pre><code>winget install GitHub.cli
+gh auth login</code></pre></li>
+  <li>Put CodeScene on the second reviewer's (Codex's) PATH, so it can check scores instead of saying "cs not found":
+    <pre><code>C:\Users\kolej\AppData\Local\Programs\CodeScene</code></pre></li>
+</ul>
+
+<h2 id="loop">2. The per-ticket loop</h2>
+<div class="flow">
+  <span>grill</span><i>→</i><span>self-check</span><i>→</i><span class="you">2nd review</span><i>→</i><span>implement</span><i>→</i><span>verify</span><i>→</i><span>code review</span><i>→</i><span>finish open</span><i>→</i><span class="you">merge</span><i>→</i><span>finish merged</span>
+</div>
+<p class="legend">Blue steps: the agent. Amber steps: you.</p>
+
+<div class="step">
+  <h3><span class="num">1</span> Plan the ticket <span class="who">agent, with you</span></h3>
+  <pre><code>/grill-me how to resolve .scratch\code-health\issues\NN ?</code></pre>
+  <p>The agent reads the ticket and the recipe (<code>CLAUDE.md</code> points it there), runs a fresh <code>code_health_review</code> on the file, and asks its questions. The review, not the ticket's snapshot, is the list of findings to clear.</p>
+  <div class="done">Done when every question has an answer and the plan names its characterisation cases, its before/after check, its commits and its base.</div>
+</div>
+
+<div class="step">
+  <h3><span class="num">2</span> Self-check before handing it over <span class="who">agent</span></h3>
+  <p>Ask the agent to run the plan against the recipe's <strong>"Before you hand the plan over"</strong> table. The table holds the corrections the second reviewer made in almost every earlier ticket:</p>
+  <ul>
+    <li>the real base SHA and PR target</li>
+    <li>a "before" measurement</li>
+    <li><code>--require codescene</code></li>
+    <li>whole-string assertions</li>
+    <li>fixtures that reach their code path</li>
+    <li>criteria that agree with the plan</li>
+    <li>a deterministic harness outside the repo</li>
+  </ul>
+  <div class="done">Done when the agent has reported a pass or a fix for each row of the table.</div>
+</div>
+
+<div class="step">
+  <h3><span class="num">3</span> Second review <span class="who">you</span></h3>
+  <p>Paste the plan to Codex, then paste its verdict back with "what do you think?". With the self-check done, the verdict should usually be "ready", and a correction round should be rare.</p>
+</div>
+
+<div class="step">
+  <h3><span class="num">4</span> Implement in a worktree <span class="who">agent</span></h3>
+  <pre><code>/implement yes, go ahead, in a separate worktree</code></pre>
+  <p>The agent:</p>
+  <ol>
+    <li>Branches from the tip of <code>refactor/file-kinds-code-health</code> and records the branch-point SHA in the ticket notes.</li>
+    <li>Commits the characterisation tests first, after checking that they pass on the old code.</li>
+    <li>Saves the "before" output of the parity harness, if the ticket uses one.</li>
+    <li>Makes the refactor in small commits, re-running the harness and the CodeScene review as it goes.</li>
+  </ol>
+  <p>The commit shape is <code>test(&lt;module&gt;): pin …</code>, then <code>refactor(&lt;module&gt;): …</code>.</p>
+</div>
+
+<div class="step">
+  <h3><span class="num">5</span> Verify <span class="who">agent</span></h3>
+  <pre><code>npm run check
+node runner/cli.mjs --mode manual --base &lt;PR base SHA&gt; --only codescene,jscpd --require codescene
+node runner/cli.mjs --mode manual --base main         --only codescene,jscpd --require codescene</code></pre>
+  <ul>
+    <li><code>npm run check</code> runs typecheck, then lint, then the tests, and stops at the first failure.</li>
+    <li>The gate against the <strong>PR base SHA</strong> must PASS, unless the ticket words the result as an <em>expected FAIL</em>.</li>
+    <li>The <code>--base main</code> run is recorded, with a reason for any FAIL it inherits.</li>
+    <li>Because of <code>--require codescene</code>, a missing or logged-out <code>cs</code> now <strong>blocks</strong> instead of passing quietly.</li>
+  </ul>
+  <div class="done">Done when the ticket's "Notes from ticket NN" section records the base SHA, CodeScene before → after, both gate verdicts, the parity result and "Mutation score: not measured", and its boxes are ticked.</div>
+</div>
+
+<div class="step">
+  <h3><span class="num">6</span> Code review <span class="who">agent</span></h3>
+  <pre><code>/code-review</code></pre>
+  <p>Fix what it finds in the same branch. If it finds bugs the ticket's behaviour contract has to keep, don't fix them here: file them as a new ticket.</p>
+</div>
+
+<div class="step">
+  <h3><span class="num">7</span> Push and open the PR <span class="who">you invoke it</span></h3>
+  <pre><code>/ticket-finish open .scratch\code-health\issues\NN-….md</code></pre>
+  <p>The skill:</p>
+  <ul>
+    <li>stops if the tree isn't clean;</li>
+    <li>pushes the branch (the pre-push hook runs <code>npm run check</code> first);</li>
+    <li>writes the PR body from the ticket notes;</li>
+    <li>opens the PR into the integration branch. Without <code>gh</code>, it gives you the compare URL and a body to paste instead.</li>
+  </ul>
+  <p>CI then runs <code>npm run check</code> on the PR.</p>
+  <div class="done">Done when the PR URL shows the integration branch as its base.</div>
+</div>
+
+<div class="step">
+  <h3><span class="num">8</span> Merge <span class="who">you</span></h3>
+  <p>Review the PR on GitHub and merge it once CI is green.</p>
+</div>
+
+<div class="step">
+  <h3><span class="num">9</span> Clean up <span class="who">you invoke it</span></h3>
+  <pre><code>/ticket-finish merged .scratch\code-health\issues\NN-….md</code></pre>
+  <p>The skill:</p>
+  <ol>
+    <li>Confirms that the PR really merged, and stops otherwise.</li>
+    <li>Updates the integration branch without switching the main checkout's branch.</li>
+    <li>Removes the worktree, using the recipe's long-path steps if needed.</li>
+    <li>Deletes the local and remote branch.</li>
+    <li>Sets the ticket's Status to <code>done</code>.</li>
+  </ol>
+  <div class="done">Done when the worktree and both branches are gone and the ticket reads <code>Status: done</code>.</div>
+</div>
+
+<div class="note"><strong>Mutation testing isn't part of the loop.</strong> Run StrykerJS once, over the <code>criticalPaths</code> files, when the series is finished. The steps are in the recipe, §4.</div>
+
+<h2 id="blocks">3. Reading a blocked run</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Output</th><th>Meaning</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><td><code>BLOCK codescene was required but SKIPped: cs (CodeScene CLI) is not installed…</code></td><td>The score was never measured.</td><td>Fix <code>cs</code>: install it, log in, or check the licence. Never record this as a pass.</td></tr>
+    <tr><td><code>BLOCK &lt;check&gt; was required but did not run: not configured for this repo's stacks</code></td><td>The check doesn't apply to this repo's config.</td><td>Drop it from <code>--require</code>, or fix <code>.claude/quality-gates.json</code>.</td></tr>
+    <tr><td><code>BLOCK &lt;check&gt; was required but did not run: not run in commit mode</code></td><td>The check's <code>runOn</code> leaves out this mode.</td><td>Use <code>--mode manual</code>, as the recipe does.</td></tr>
+    <tr><td><code>--require jscpd is outside the checks this run selects: …</code> (exit 2)</td><td>A required check that <code>--only</code> leaves out.</td><td>Add it to <code>--only</code>.</td></tr>
+    <tr><td><code>BLOCK 0 PASS, 1 FAIL, …</code> on codescene</td><td>A changed file is below 10.0.</td><td>Read the review. If the ticket splits the work, word it as an expected FAIL with its reason.</td></tr>
+    <tr><td>The push is rejected and the hook output shows failing tests</td><td>The pre-push hook ran <code>npm run check</code> and it failed.</td><td>Fix it. Use <code>git push --no-verify</code> only in an emergency.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="parallel">4. Running tickets in parallel</h2>
+<ul>
+  <li>Give each session its <strong>own worktree</strong>. The main checkout is shared, so a session that switches branches there pulls the ground out from under the others.</li>
+  <li>Only start tickets that don't depend on each other. A "split" ticket and its "to 10.0" follow-up (22→23, 24→25, 26→27) run in sequence.</li>
+  <li>The hook checks the <em>working tree</em>, so push from the worktree whose branch you're pushing.</li>
+  <li><code>.scratch/</code> exists only in the main checkout. Agents in worktrees read the recipe and tickets there by absolute path, and <code>CLAUDE.md</code> tells them so.</li>
+</ul>
+
+<h2 id="where">5. Where everything lives</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>What</th><th>Where</th><th>Tracked?</th></tr></thead>
+  <tbody>
+    <tr><td>Navigation pointers for agents</td><td><code>CLAUDE.md</code></td><td>yes</td></tr>
+    <tr><td>The rules: branch, measure, tests, harness, self-check, mutation, finishing</td><td><code>.scratch/code-health/RECIPE.md</code></td><td>no (local)</td></tr>
+    <tr><td>Tickets and their notes</td><td><code>.scratch/code-health/issues/</code></td><td>no (local)</td></tr>
+    <tr><td>Why the rules exist, and the findings catalogue</td><td><code>docs/refactoring-to-code-health-10.md</code></td><td>yes</td></tr>
+    <tr><td>Finish and clean-up steps</td><td><code>.claude/skills/ticket-finish/SKILL.md</code></td><td>yes</td></tr>
+    <tr><td>The check command</td><td><code>package.json</code>: <code>check</code>, <code>lint</code></td><td>yes</td></tr>
+    <tr><td>The hook and CI</td><td><code>.githooks/pre-push</code>, <code>.github/workflows/check.yml</code></td><td>yes</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="trouble">6. Troubleshooting</h2>
+<h3><code>git worktree remove</code> fails on long paths</h3>
+<p>Follow the recipe's §0 steps exactly. If the worktree's <code>node_modules</code> is a junction, remove it with <code>rmdir</code> <strong>first</strong>: a mirror delete would follow the junction and empty the main checkout's <code>node_modules</code>. Run robocopy and the <code>rmdir</code> as separate commands, because robocopy exits 1–7 even when it succeeds.</p>
+<h3>The recipe or a ticket says something different from what you agreed</h3>
+<p>Change the ticket's acceptance criterion and give the reason. A note next to an unticked box isn't enough. If the recipe itself changes, update every open ticket in the same pass.</p>
+<h3>CI is red, but <code>npm run check</code> passes locally</h3>
+<p>CI runs on Linux with no external tools, so the tests that need <code>cs</code>, <code>gitleaks</code> and similar tools skip there. Look for path-separator or line-ending assumptions in the failing test.</p>
+
+</main>
+</body>
+</html>
