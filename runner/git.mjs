@@ -3,11 +3,11 @@ import { spawnSync } from 'node:child_process';
 export class GitError extends Error {}
 
 /**
- * Settings git runs with, whatever the user's config says. Names stay unquoted, and every patch
+ * Config git runs with, whatever the user's says. Non-ASCII names stay unquoted, and every patch
  * has git's default a/ and b/ prefixes, so the scope reads its `+++` headers, and hashes its
  * dirty diff, the same way on every machine.
  */
-const OVERRIDES = ['core.quotePath=false', 'diff.noprefix=false', 'diff.mnemonicPrefix=false', 'diff.srcPrefix=a/', 'diff.dstPrefix=b/'].flatMap((setting) => ['-c', setting]);
+const FIXED_CONFIG =['core.quotePath=false', 'diff.noprefix=false', 'diff.mnemonicPrefix=false', 'diff.srcPrefix=a/', 'diff.dstPrefix=b/'].flatMap((setting) => ['-c', setting]);
 
 /**
  * Run git in `cwd`. Throws GitError on a non-zero exit unless `allowFail`.
@@ -17,7 +17,7 @@ const OVERRIDES = ['core.quotePath=false', 'diff.noprefix=false', 'diff.mnemonic
  * @returns {{ ok: boolean, stdout: string, stderr: string }}
  */
 export function git(cwd, args, options = {}) {
-  const r = spawnSync('git', [...OVERRIDES, ...args], {
+  const r = spawnSync('git', [...FIXED_CONFIG, ...args], {
     cwd,
     input: options.input,
     encoding: 'utf8',

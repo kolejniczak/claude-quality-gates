@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -324,6 +325,23 @@ describe('changed lines and the +++ header', () => {
     const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
     expect(scope.changes).toEqual(expected);
   });
+
+  // git quotes a name with a `"` even with core.quotePath=false: the header reads
+  // `+++ "b/docs/a\"b.md"`, but --name-only lists it raw, so the header names no listed file and
+  // the file stays wholly changed. Windows refuses such a name on disk and in the index, so the
+  // commit is built from tree objects; docs/ is outside the gated paths, so the missing file on disk
+  // does not block the push.
+  test('a name git quotes in the header stays wholly changed', () => {
+    const repo = baseRepo();
+    repo.git('checkout', '-q', '-b', 'feature');
+    const stdin = (/** @type {string} */ input, /** @type {string[]} */ ...args) => spawnSync('git', args, { cwd: repo.root, input, encoding: 'utf8' }).stdout.trim();
+    const blob = stdin(lines(3), 'hash-object', '-w', '--stdin');
+    const docs = stdin(`100644 blob ${blob}\ta"b.md\n100644 blob ${repo.git('rev-parse', 'HEAD:docs/readme.md')}\treadme.md\n`, 'mktree');
+    const tree = stdin(`040000 tree ${repo.git('rev-parse', 'HEAD:app')}\tapp\n040000 tree ${docs}\tdocs\n`, 'mktree');
+    repo.git('update-ref', 'refs/heads/feature', repo.git('commit-tree', tree, '-p', 'HEAD', '-m', 'quoted'));
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'push', gatedPaths: GATED });
+    expect(scope.changes).toEqual({ 'docs/a"b.md': 'all' });
+  });
 });
 
 // The user's diff prefix settings change the `+++` headers git prints. The runner asks for git's
@@ -332,8 +350,8 @@ describe('changed lines and the +++ header', () => {
 // does the global one.
 describe('diff prefix settings', () => {
   /** How each mode sees an edit to line 4 of app/a.cs: staged, committed on a branch, or left in the working tree. */
-  const edits = {
-    commit: (/** @type {ReturnType<typeof baseRepo>} */ repo) => repo.git('add', 'app/a.cs'),
+  const finishEdit = {
+    commit:(/** @type {ReturnType<typeof baseRepo>} */ repo) => repo.git('add', 'app/a.cs'),
     push: (/** @type {ReturnType<typeof baseRepo>} */ repo) => repo.commitAll('edit'),
     manual: () => {},
   };
@@ -353,17 +371,27 @@ describe('diff prefix settings', () => {
     repo.git('config', setting, value);
     repo.git('checkout', '-q', '-b', 'feature');
     repo.write('app/a.cs', replaceLine(lines(10), 4, 'changed'));
-    edits[mode](repo);
+    finishEdit[mode](repo);
     const scope = resolveScope({ repoRoot: repo.root, mode, gatedPaths: GATED });
     expect(scope.changes).toEqual({ 'app/a.cs': [4] });
   });
 
-  test('diff.noprefix leaves the dirty state id as it is without it', () => {
+  // The dirty hash covers the text of `git diff HEAD`, so every prefix setting would change it.
+  // Under a global setting the "without" run has that setting too, so set the same key to its
+  // default here; the runner's own values must then give the same id.
+  test.each([
+    ['diff.noprefix', 'true', 'false'],
+    ['diff.mnemonicPrefix', 'true', 'false'],
+    ['diff.srcPrefix', 'old/', 'a/'],
+    ['diff.dstPrefix', 'new/', 'b/'],
+  ])('%s=%s leaves the dirty state id as it is without it', (setting, value, byDefault) => {
     const repo = baseRepo();
     repo.write('app/a.cs', replaceLine(lines(10), 4, 'changed'));
-    const without = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED }).stateId;
-    repo.git('config', 'diff.noprefix', 'true');
-    expect(resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED }).stateId).toBe(without);
+    const stateId = () => resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED }).stateId;
+    repo.git('config', setting, byDefault);
+    const without = stateId();
+    repo.git('config', setting, value);
+    expect(stateId()).toBe(without);
   });
 });
 
