@@ -588,55 +588,42 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
     return { outcome: outcome(r), report };
   }
 
+  /** A run that scored the fixture's changed `unused` (CRAP 12) and nothing else, under a limit above 12. */
+  const SCORED = {
+    status: 'PASS',
+    toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
+    findings: [],
+    notes: [],
+    skipReason: null,
+    error: null,
+    reportPath: REPORT,
+    details: { functionsScored: 1, synthetic: SYNTHETIC, worst: ['12.00 unused (web/src/fixture.tsx:32)'] },
+  };
+  const FAILED = { ...SCORED, status: 'FAIL', findings: [UNUSED] };
+  const SKIPPED = { ...SCORED, status: 'SKIP', skipReason: 'no changed function in the TypeScript packages', details: undefined };
+
   test.each([
-    ['a package with no changed source file is not scored; the changed one is', () => crapRepo({ packages: ['web', 'api'], change: (r) => r.write('web/src/fixture.tsx', fixtureSource) })],
+    [
+      'a package with no changed source file is not scored; the changed one is',
+      () => crapRepo({ packages: ['web', 'api'], change: (r) => r.write('web/src/fixture.tsx', fixtureSource) }),
+      FAILED,
+      fixtureReport(10, 'unused', true),
+    ],
     [
       'a coverage entry with no path is found by its key when the key is not under the repo root',
       () => crapRepo({ vitest: vitestWritingCoverage("JSON.stringify({ 'web/src/fixture.tsx': { ...cov, path: undefined } })") }),
+      FAILED,
+      fixtureReport(10, 'unused', true),
     ],
-  ])('%s: only web/src/fixture.tsx is scored, and it fails', async (_, makeRepo) => {
-    expect((await crapRun(makeRepo())).outcome).toEqual({
-      status: 'FAIL',
-      toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
-      findings: [UNUSED],
-      notes: [],
-      skipReason: null,
-      error: null,
-      reportPath: REPORT,
-      details: { functionsScored: 1, synthetic: SYNTHETIC, worst: ['12.00 unused (web/src/fixture.tsx:32)'] },
-    });
-  });
-
-  test('a change outside every function is SKIP, and the scores are still written', async () => {
-    const repo = crapRepo({ change: (r) => r.write('web/src/fixture.tsx', `${oldSource}// the end\n`) });
-    const { outcome: o, report } = await crapRun(repo);
-    expect(o).toEqual({
-      status: 'SKIP',
-      toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
-      findings: [],
-      notes: [],
-      skipReason: 'no changed function in the TypeScript packages',
-      error: null,
-      reportPath: REPORT,
-      details: undefined,
-    });
-    expect(report).toEqual(fixtureReport(10, 'unusedOld', false));
-  });
-
-  test('changed functions all under the limit PASS', async () => {
-    const repo = crapRepo({ limit: 13 });
-    const { outcome: o, report } = await crapRun(repo);
-    expect(o).toEqual({
-      status: 'PASS',
-      toolVersion: `@typescript-eslint/typescript-estree ${estree}`,
-      findings: [],
-      notes: [],
-      skipReason: null,
-      error: null,
-      reportPath: REPORT,
-      details: { functionsScored: 1, synthetic: SYNTHETIC, worst: ['12.00 unused (web/src/fixture.tsx:32)'] },
-    });
-    expect(report).toEqual(fixtureReport(13, 'unused', true));
+    [
+      'a change outside every function is SKIP, and the scores are still written',
+      () => crapRepo({ change: (r) => r.write('web/src/fixture.tsx', `${oldSource}// the end\n`) }),
+      SKIPPED,
+      fixtureReport(10, 'unusedOld', false),
+    ],
+    ['changed functions all under the limit PASS', () => crapRepo({ limit: 13 }), SCORED, fixtureReport(13, 'unused', true)],
+  ])('%s', async (_, makeRepo, expected, report) => {
+    expect(await crapRun(makeRepo())).toEqual({ outcome: expected, report });
   });
 
   test('a typescript-estree with no parse function is ERROR', async () => {
@@ -654,6 +641,8 @@ fs.writeFileSync(path.join(val('--coverage.reportsDirectory'), 'coverage-final.j
     });
   });
 
+  // A full run cannot reach this: vitest runs, and hands on coverage for, every package with a change.
+  // So the check runs on its own, with a vitest handoff that leaves the package out.
   test('a package with a changed source file but no vitest coverage is ERROR and writes no scores', async () => {
     const repo = crapRepo();
     const outDir = join(repo.root, 'out');

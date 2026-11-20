@@ -12,14 +12,16 @@ import { tsPackages } from './ts-packages.mjs';
 
 const PARSER = '@typescript-eslint/typescript-estree';
 
+/** @typedef {import('./ts-crap.mjs').ScoredFunction} ScoredFunction @typedef {import('./ts-crap.mjs').TsCrapResult} TsCrapResult */
+
 /**
- * @typedef {import('./ts-crap.mjs').ScoredFunction} ScoredFunction @typedef {import('./ts-crap.mjs').TsCrapResult} TsCrapResult
+ * What the scored packages add up to. files: what ts-crap.json records; findings: functions over
+ * the limit; synthetic: `file:line reason` of the functions the scorer made up, for the details.
  * @typedef {{
  *   files: { file: string, functions: ScoredFunction[], synthetic: TsCrapResult['synthetic'] }[],
  *   findings: import('../run.mjs').Finding[],
  *   synthetic: string[],
  * }} Scores
- *   files: what ts-crap.json records; synthetic: `file:line reason` for the details
  */
 
 /** @type {import('../run.mjs').Check} */
