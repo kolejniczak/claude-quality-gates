@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { findOnPath } from '../runner/exec.mjs';
 import { parseJson } from '../runner/json.mjs';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
 import { arrayContaining, matching } from './support/match.mjs';
@@ -9,10 +11,11 @@ const MANIFEST = JSON.stringify({ version: 1, isRoot: true, tools: { 'dotnet-str
 
 /**
  * A fake Stryker.NET: prints its banner, then writes a mutation-testing-elements report with the
- * given mutants for every file it was asked to mutate (`-m **\/<path>`).
- * @param {{ mutants?: object[], exit?: number, thresholds?: object, files?: string[] | null, version?: string, extra?: Record<string, object[]> }} o
+ * given mutants for every file it was asked to mutate (`-m **\/<path>`). `version: null` prints no
+ * banner; `report` is written as the report's text in place of the report.
+ * @param {{ mutants?: object[], exit?: number, thresholds?: object, files?: string[] | null, version?: string | null, extra?: Record<string, object[]>, report?: string }} o
  */
-const strykerNet = (o = {}) => `console.log('Version: ${o.version ?? '5.0.0'}');
+const strykerNet = (o = {}) => `${o.version === null ? '' : `console.log('Version: ${o.version ?? '5.0.0'}');`}
 const globs = args.flatMap((a, i) => (args[i - 1] === '-m' ? [a] : []));
 const files = ${JSON.stringify(o.files ?? null)} ?? globs.map((g) => g.replace(/^\\*\\*\\//, ''));
 const report = { schemaVersion: '2', thresholds: ${JSON.stringify(o.thresholds ?? { high: 100, low: 100 })},
@@ -20,7 +23,7 @@ const report = { schemaVersion: '2', thresholds: ${JSON.stringify(o.thresholds ?
     .map(([f, mutants]) => [path.join(process.cwd(), '..', f), { language: 'cs', source: '', mutants }])) };
 const out = path.join(arg('-O'), 'reports');
 fs.mkdirSync(out, { recursive: true });
-${o.exit === 1 ? '' : "fs.writeFileSync(path.join(out, 'mutation-report.json'), JSON.stringify(report));"}
+${o.exit === 1 ? '' : `fs.writeFileSync(path.join(out, 'mutation-report.json'), ${o.report === undefined ? 'JSON.stringify(report)' : JSON.stringify(o.report)});`}
 process.exit(${o.exit ?? 0});`;
 
 const mutant = (/** @type {string} */ status, line = 12, mutatorName = 'Equality') => ({ id: `${line}${status}`, mutatorName, status, location: { start: { line, column: 4 }, end: { line, column: 9 } } });
@@ -153,6 +156,38 @@ describe('stryker-net', () => {
     });
   });
 
+  test('no version banner is ERROR naming the version as (none)', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], version: null }) });
+    expect((await repo.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({
+      status: 'ERROR',
+      error: 'Stryker.NET reports version (none), but the tool manifest pins 5.0.0',
+    });
+  });
+
+  test('a report that is not JSON is ERROR naming the exit code and the parse error', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ report: '' }) });
+    expect((await repo.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({
+      status: 'ERROR',
+      error: 'Stryker.NET report cannot be read (exit 0): Unexpected end of JSON input',
+    });
+  });
+
+  test('a report file outside the repo keeps its own path in the error', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], extra: { '../outside/Other.cs': [mutant('Killed', 3)] } }) });
+    expect((await repo.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({
+      status: 'ERROR',
+      error: `${join(repo.root, '..', 'outside', 'Other.cs')} has tested mutants but was not asked for: the file selection is wider than planned`,
+    });
+  });
+
+  test('a tool manifest without tools, or without a dotnet-stryker version, is passed over for one further up', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')], version: '5.0.1' }) });
+    repo.write('app/dotnet-tools.json', JSON.stringify({ version: 1, isRoot: true }));
+    repo.write('app/.config/dotnet-tools.json', JSON.stringify({ version: 1, tools: { 'dotnet-stryker': { commands: ['dotnet-stryker'] } } }));
+    repo.write('.config/dotnet-tools.json', MANIFEST.replace('5.0.0', '5.0.1'));
+    expect((await repo.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({ status: 'PASS', toolVersion: 'dotnet-stryker 5.0.1' });
+  });
+
   test('a changed test file widens to every critical source file', async () => {
     const repo = gateRepo({ tools: { 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')] }) } });
     repo.write('app/dotnet-tools.json', MANIFEST);
@@ -165,6 +200,55 @@ describe('stryker-net', () => {
     expect(result('stryker-net')).toMatchObject({
       status: 'PASS',
       details: { files: ['app/src/Demo.Core/Calc.cs', 'app/src/Demo.Core/Money.cs'], widened: 'test file changed: app/tests/Demo.Core.Tests/CalcTests.cs' },
+    });
+  });
+});
+
+/**
+ * A folder holding git and nothing else. Git's own folder can hold a real dotnet (/usr/bin on the
+ * Ubuntu runner), so on POSIX git is reached through a wrapper in an empty temp folder.
+ */
+function gitOnlyDir() {
+  const git = /** @type {string} */ (findOnPath('git'));
+  if (process.platform === 'win32') return dirname(git);
+  const dir = mkdtempSync(join(tmpdir(), 'qg-git-only-'));
+  writeFileSync(join(dir, 'git'), `#!/bin/sh\nexec '${git}' "$@"\n`, { mode: 0o755 });
+  return dir;
+}
+
+describe('stryker-net without a configured tool', () => {
+  // PATH holds git (the gate needs it) and a folder that may hold a fake dotnet.
+  const gitDir = gitOnlyDir();
+  afterEach(() => vi.unstubAllEnvs());
+
+  /**
+   * The stryker-net result of a run where no .NET file changed, with no configured dotnet-stryker.
+   * @param {{ dotnet: boolean }} o whether a dotnet sits on PATH
+   */
+  async function unconfiguredResult(o) {
+    const repo = gateRepo();
+    repo.write('app/dotnet-tools.json', MANIFEST);
+    repo.commitAll('pin');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('docs/readme.md', 'more\n');
+    repo.commitAll('docs');
+    if (o.dotnet) repo.write(`.fake/bin/dotnet${process.platform === 'win32' ? '.cmd' : ''}`, '');
+    vi.stubEnv('PATH', [join(repo.root, '.fake', 'bin'), gitDir].join(delimiter));
+    return (await repo.gate(only('stryker-net'))).result('stryker-net');
+  }
+
+  test('falls back to dotnet on PATH: the missing tool is not an error', async () => {
+    expect(await unconfiguredResult({ dotnet: true })).toMatchObject({
+      status: 'SKIP',
+      toolVersion: 'dotnet-stryker 5.0.0',
+      skipReason: 'no critical-path source file changed in the .NET stack',
+    });
+  });
+
+  test('no dotnet on PATH is ERROR naming the .NET SDK, even with nothing to mutate', async () => {
+    expect(await unconfiguredResult({ dotnet: false })).toMatchObject({
+      status: 'ERROR',
+      error: 'dotnet is not installed (not found on PATH). Install: the .NET SDK: https://dotnet.microsoft.com/download',
     });
   });
 });
@@ -186,6 +270,16 @@ describe('the mutate entry point', () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')] }) });
     const { result } = await repo.gate(['mutate']);
     expect(result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'], target: 'critical paths changed in scope' } });
+  });
+
+  test('a path that holds source of another stack only is SKIP naming the path', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet() }, { stacks: { dotnet: { paths: ['app'], solution: 'app/Demo.slnx' }, typescript: { paths: ['web'] } } });
+    repo.write('web/src/app.ts', 'export const one = 1;\n');
+    expect((await repo.gate(['mutate', 'web/src/app.ts'])).result('stryker-net')).toMatchObject({
+      status: 'SKIP',
+      toolVersion: 'dotnet-stryker 5.0.0',
+      skipReason: 'web/src/app.ts holds no .NET source file',
+    });
   });
 
   test('--require blocks on a mutation check that SKIPs', async () => {
