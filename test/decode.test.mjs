@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { decode, decodeOrThrow, formatFailure, listOf, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown } from '../runner/decode.mjs';
+import { decode, decodeOrThrow, formatFailure, integer, listOf, nullValue, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown } from '../runner/decode.mjs';
 
 describe('decode', () => {
   const point = shape({ file: string, start: shape({ line: number }) });
@@ -26,6 +26,20 @@ describe('decode', () => {
     const tagged = shape({ tag: optional(string) });
     expect(decode(tagged, {})).toEqual({ ok: true, value: {} });
     expect(decode(tagged, { tag: 1 })).toMatchObject({ ok: false, pointer: '/tag', message: 'must be string' });
+  });
+
+  test.each([
+    { name: 'an integer', decoder: integer, good: [3, -2], message: 'must be integer', bad: [[1.5, '1.5'], ['3', '"3"'], [null, 'null']] },
+    { name: 'null', decoder: nullValue, good: [null], message: 'must be null', bad: [[0, '0'], ['', '""'], [undefined, 'undefined']] },
+  ])('$name decoder accepts only that', ({ decoder, good, message, bad }) => {
+    expect(good.map((v) => decode(decoder, v))).toEqual(good.map((value) => ({ ok: true, value })));
+    expect(bad.map(([v]) => decode(decoder, v))).toEqual(bad.map(([, snippet]) => ({ ok: false, pointer: '', message, snippet })));
+  });
+
+  test('a nullable field is reported as either kind', () => {
+    const rule = shape({ ruleId: optional(oneOf(string, nullValue)) });
+    expect([decode(rule, {}).ok, decode(rule, { ruleId: null }).ok, decode(rule, { ruleId: 'semi' }).ok]).toEqual([true, true, true]);
+    expect(decode(rule, { ruleId: 5 })).toEqual({ ok: false, pointer: '/ruleId', message: 'must be string or null', snippet: '5' });
   });
 
   test('a list or record item is reported at its index or escaped key', () => {

@@ -231,16 +231,16 @@ describe('eslint', () => {
 
   const unreadable = (/** @type {string} */ reason) => `web: eslint report cannot be read: ${reason}`;
   test.each([
-    { name: 'a report that is not an array', report: {}, error: unreadable('report is not a JSON array') },
+    { name: 'a report that is not an array', report: {}, error: unreadable('(root): must be array in {}') },
     {
       name: 'a result without messages',
       report: [{ filePath: 'src/app.ts', errorCount: 0 }],
-      error: unreadable(`a result without filePath, messages or a message's text: {"filePath":"src/app.ts","errorCount":0}`),
+      error: unreadable('/0/messages: is missing in {"filePath":"src/app.ts","errorCount":0}'),
     },
     {
       name: 'a message without text',
       report: [{ filePath: 'src/app.ts', messages: [{ ruleId: 'semi', severity: 2, line: 1 }], errorCount: 1 }],
-      error: unreadable(`a result without filePath, messages or a message's text: {"filePath":"src/app.ts","messages":[{"ruleId":"semi","severity":2,"line":1}],"errorCount":1}`),
+      error: unreadable('/0/messages/0/message: is missing in {"ruleId":"semi","severity":2,"line":1}'),
     },
   ])('$name is ERROR', async ({ report, error }) => {
     const repo = tsRepo({ eslint: eslintTool(report, 1) });
@@ -381,21 +381,21 @@ describe('vitest', () => {
     expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/no Istanbul coverage/) });
   });
 
-  const noCounts = { status: 'ERROR', error: 'web: vitest results have no numTotalTests/numFailedTests' };
+  const unreadable = (/** @type {string} */ reason) => ({ status: 'ERROR', error: `web: vitest results cannot be read: ${reason}` });
   const json = (/** @type {unknown} */ v) => JSON.stringify(v);
   test.each([
-    { name: 'results that are not an object', text: json([]), code: 1, expected: noCounts },
-    { name: 'results that are null', text: json(null), code: 1, expected: noCounts },
-    { name: 'results without numTotalTests', text: json({ numFailedTests: 0 }), code: 0, expected: noCounts },
-    { name: 'results without numFailedTests', text: json({ numTotalTests: 3 }), code: 1, expected: noCounts },
-    { name: 'a fractional numFailedTests', text: json({ numTotalTests: 3, numFailedTests: 1.5 }), code: 1, expected: noCounts },
-    { name: 'a numTotalTests given as a string', text: json({ numTotalTests: '3', numFailedTests: 0 }), code: 0, expected: noCounts },
+    { name: 'results that are not an object', text: json([]), code: 1, expected: unreadable('(root): must be object in []') },
+    { name: 'results that are null', text: json(null), code: 1, expected: unreadable('(root): must be object in null') },
+    { name: 'results without numTotalTests', text: json({ numFailedTests: 0 }), code: 0, expected: unreadable('/numTotalTests: is missing in {"numFailedTests":0}') },
+    { name: 'results without numFailedTests', text: json({ numTotalTests: 3 }), code: 1, expected: unreadable('/numFailedTests: is missing in {"numTotalTests":3}') },
+    { name: 'a fractional numFailedTests', text: json({ numTotalTests: 3, numFailedTests: 1.5 }), code: 1, expected: unreadable('/numFailedTests: must be integer in 1.5') },
+    { name: 'a numTotalTests given as a string', text: json({ numTotalTests: '3', numFailedTests: 0 }), code: 0, expected: unreadable('/numTotalTests: must be integer in "3"') },
     {
       // ERROR, not a finding about "undefined".
       name: 'a failed test in a file without a name',
       text: json({ numTotalTests: 1, numFailedTests: 1, testResults: [{ assertionResults: [{ fullName: 'adds', status: 'failed' }] }] }),
       code: 1,
-      expected: { status: 'ERROR', error: 'web: vitest results have a test file without a name, or an assertion without fullName and status' },
+      expected: unreadable('/testResults/0/name: is missing in {"assertionResults":[{"fullName":"adds","status":"failed"}]}'),
     },
     {
       name: 'results that are not JSON',

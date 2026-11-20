@@ -112,13 +112,13 @@ describe('gitleaks', () => {
     { name: 'an exit code other than 0 or 2, with only stdout', report: '[]', code: 3, stdout: 'unknown flag --bogus', error: 'commits scan: gitleaks exited 3: unknown flag --bogus' },
     { name: 'exit 0 with leaks in the report', report: leakReport({}), code: 0, stdout: '', error: 'commits scan: gitleaks exited 0 but its report lists 1 leak(s)' },
     { name: 'exit 2 with no leaks in the report', report: '[]', code: 2, stdout: '', error: 'commits scan: gitleaks reported leaks but its report lists none' },
-    { name: 'a report that is not an array', report: '{}', code: 0, stdout: '', error: 'commits scan: gitleaks report cannot be read: report is not a JSON array' },
+    { name: 'a report that is not an array', report: '{}', code: 0, stdout: '', error: 'commits scan: gitleaks report cannot be read: (root): must be array in {}' },
     {
       name: 'a leak without a File',
       report: leakReport({ File: undefined }),
       code: 2,
       stdout: '',
-      error: 'commits scan: gitleaks report cannot be read: a leak without RuleID, File or StartLine: {"RuleID":"aws-access-token","Description":"AWS key","StartLine":3,"Commit":""}',
+      error: 'commits scan: gitleaks report cannot be read: /0/File: is missing in {"RuleID":"aws-access-token","Description":"AWS key","StartLine":3,"Commit":""}',
     },
   ];
   // %s, not $name: vitest cuts a $name longer than 40 characters.

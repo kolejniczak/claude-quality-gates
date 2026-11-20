@@ -93,7 +93,7 @@ describe('result contract', () => {
     const repo = gateRepo({ tools: { gitleaks: GITLEAKS.noFile } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: a leak without RuleID, File or StartLine/) });
+    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/report cannot be read: \/0\/File: is missing in /) });
   });
 
   test('--report-only exits 0 even when a required check blocks', async () => {
