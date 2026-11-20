@@ -1,6 +1,7 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { killTree, listProcessTree } from './process-tree.mjs';
 
 /**
  * Global tools the plugin pins, with how to install the pinned version. The runner never
@@ -81,9 +82,6 @@ export const KILL_GRACE_MS = 3000;
 /** How long a killed process may take to exit before it is reported as a survivor. */
 export const KILL_SETTLE_MS = 1000;
 
-/** How long taskkill or a process-table listing may take before it counts as failed. */
-const TOOL_TIMEOUT_MS = 10000;
-
 /**
  * Run a command with a timeout. A timeout kills the whole process tree, and when the tree kill
  * fails, each process in it one by one. The run settles at the timeout plus at most KILL_GRACE_MS
@@ -129,7 +127,7 @@ export function runTool(command, args, options) {
     const timer = setTimeout(() => {
       timedOut = true;
       // Listed before the kill: once the root dies, POSIX reparents its descendants out of reach.
-      const listed = processTree(child.pid);
+      const listed = listProcessTree(child.pid);
       if (!listed) stderr += `\n[quality-gates] could not list the descendants of pid ${child.pid}; they may outlive the kill unreported`;
       tree = listed ?? (child.pid ? [child.pid] : []);
       if (!killTree(child.pid)) {
@@ -156,70 +154,6 @@ export function runTool(command, args, options) {
     });
     child.on('close', (code) => finish(code));
   });
-}
-
-/**
- * Kill a process and its descendants. On Windows taskkill is called by its full path, so a PATH
- * without System32 cannot make it fail.
- * @param {number | undefined} pid
- * @returns {boolean} whether the kill was delivered (or the process was already gone)
- */
-function killTree(pid) {
-  if (!pid) return true;
-  if (process.platform === 'win32') {
-    const taskkill = join(systemRoot(), 'System32', 'taskkill.exe');
-    const r = spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: TOOL_TIMEOUT_MS });
-    // 128: the process is not found, i.e. it has already exited.
-    return !r.error && (r.status === 0 || r.status === 128);
-  }
-  try {
-    process.kill(-pid, 'SIGKILL');
-    return true;
-  } catch (e) {
-    return /** @type {NodeJS.ErrnoException} */ (e).code === 'ESRCH';
-  }
-}
-
-/**
- * A process and its descendants, root first, from one snapshot of the process table. On Windows a
- * child must be no older than its parent, so a reused parent pid does not adopt older processes.
- * Null when the table cannot be read.
- * @param {number | undefined} root
- * @returns {number[] | null}
- */
-function processTree(root) {
-  if (!root) return [];
-  const rows = processTable();
-  if (!rows) return null;
-  /** @type {Map<number, { ppid: number, created: number }>} */
-  const byPid = new Map(rows.map((r) => [r.pid, r]));
-  const tree = [root];
-  for (let i = 0; i < tree.length; i++) {
-    const parent = tree[i];
-    const parentCreated = byPid.get(parent)?.created ?? 0;
-    for (const r of rows) {
-      if (r.ppid === parent && r.pid !== parent && r.created >= parentCreated && !tree.includes(r.pid)) tree.push(r.pid);
-    }
-  }
-  return tree;
-}
-
-/** @returns {{ pid: number, ppid: number, created: number }[] | null} */
-function processTable() {
-  const listing =
-    process.platform === 'win32'
-      ? spawnSync(
-          join(systemRoot(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-          ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToFileTimeUtc())" }'],
-          { windowsHide: true, timeout: TOOL_TIMEOUT_MS, encoding: 'utf8' },
-        )
-      : spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { timeout: TOOL_TIMEOUT_MS, encoding: 'utf8' });
-  if (listing.error || listing.status !== 0) return null;
-  return String(listing.stdout)
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/).map(Number))
-    .filter(([pid, ppid]) => Number.isInteger(pid) && Number.isInteger(ppid))
-    .map(([pid, ppid, created]) => ({ pid, ppid, created: Number.isFinite(created) ? created : 0 }));
 }
 
 /** @param {number} pid */
@@ -269,8 +203,6 @@ function isZombie(pid) {
     return false; // no /proc (Windows, macOS), or the process is gone
   }
 }
-
-const systemRoot = () => process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
 
 /** @param {string} arg */
 function quote(arg) {
