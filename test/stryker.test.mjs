@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { findOnPath } from '../runner/exec.mjs';
 import { parseJson } from '../runner/json.mjs';
@@ -513,38 +513,59 @@ process.exit(1);`,
     newSuppressions: [],
     suppressions: 0,
   });
+  /**
+   * The parts of a check result a test pins; timings and the run folder vary per run. The run
+   * report writes a field the outcome left out as null, so null fields are left out here.
+   * @param {Record<string, unknown>} r
+   */
+  const pinned = (r) =>
+    Object.fromEntries(['status', 'toolVersion', 'findings', 'error', 'skipReason', 'details'].flatMap((k) => (r[k] === null || r[k] === undefined ? [] : [[k, r[k]]])));
+  /** The package folder and mutate list of each StrykerJS run, from the configs it was given. @param {import('./support/gate-repo.mjs').GateRepo} repo */
+  const runs = (repo) =>
+    repo
+      .calls('stryker')
+      .filter(([command]) => command === 'run')
+      .map(([, configFile]) => ({ folder: basename(dirname(configFile)), mutate: /** @type {{ mutate: string[] }} */ (parseJson(readFileSync(configFile, 'utf8'))).mutate }));
 
   test('a Vitest runner at another version than core is ERROR naming both', async () => {
     const repo = jsRepo({ stryker: KILLED }, { ...LOCKED, '@stryker-mutator/vitest-runner': '10.1.2' });
-    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({
       status: 'ERROR',
+      findings: [],
       error: 'web: @stryker-mutator/vitest-runner 10.1.2 does not match @stryker-mutator/core 10.1.1',
     });
-    expect(repo.calls('stryker').filter(([command]) => command === 'run')).toEqual([]);
+    expect(runs(repo)).toEqual([]);
   });
 
   test('a package with nothing to mutate is left out, and the one that ran gives the details', async () => {
     const repo = packagesRepo({ stryker: KILLED }, { packages: ['web', 'api'], changes: ['web/src/app.ts'] });
-    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
-    expect(outcome).toMatchObject({
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({
       status: 'PASS',
       toolVersion: TOOL_VERSION,
+      findings: [],
+      details: { target: SCOPE, ...ranDetails('web', { killed: 1 }) },
     });
-    expect(outcome.details).toEqual({ target: SCOPE, ...ranDetails('web', { killed: 1 }) });
-    expect(repo.calls('stryker').filter(([command]) => command === 'run')).toHaveLength(1);
+    expect(runs(repo)).toEqual([{ folder: 'web', mutate: ['src/app.ts'] }]);
   });
 
   test('several packages combine into one outcome with each package in the details', async () => {
     const repo = packagesRepo({ stryker: KILLED }, { packages: ['web', 'api'] });
-    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
-    expect(outcome).toMatchObject({ status: 'PASS', toolVersion: TOOL_VERSION });
-    expect(outcome.details).toEqual({
-      target: SCOPE,
-      packages: [
-        { status: 'PASS', ...ranDetails('web', { killed: 1 }) },
-        { status: 'PASS', ...ranDetails('api', { killed: 1 }) },
-      ],
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({
+      status: 'PASS',
+      toolVersion: TOOL_VERSION,
+      findings: [],
+      details: {
+        target: SCOPE,
+        packages: [
+          { status: 'PASS', ...ranDetails('web', { killed: 1 }) },
+          { status: 'PASS', ...ranDetails('api', { killed: 1 }) },
+        ],
+      },
     });
+    expect(runs(repo)).toEqual([
+      { folder: 'web', mutate: ['src/app.ts'] },
+      { folder: 'api', mutate: ['src/app.ts'] },
+    ]);
   });
 
   test.each([
@@ -555,33 +576,43 @@ process.exit(1);`,
     repo.configure((config) => {
       config.stacks.dotnet = { paths: ['app'], solution: 'app/Demo.slnx' };
     });
-    expect((await repo.gate(argv)).result('stryker-js')).toMatchObject({ status: 'SKIP', toolVersion: TOOL_VERSION, skipReason });
-    expect(repo.calls('stryker').filter(([command]) => command === 'run')).toEqual([]);
+    expect(pinned((await repo.gate(argv)).result('stryker-js'))).toEqual({ status: 'SKIP', toolVersion: TOOL_VERSION, findings: [], skipReason });
+    expect(runs(repo)).toEqual([]);
   });
 
   test('an exit code other than 0 or 1 is ERROR with the output', async () => {
-    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')], exit: 2, log: 'boom' }) });
-    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({ status: 'ERROR', error: 'web: StrykerJS exited 2: boom' });
+    const repo = jsRepo({ stryker: strykerJs({ exit: 2, log: 'boom' }) });
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({ status: 'ERROR', toolVersion: TOOL_VERSION, findings: [], error: 'web: StrykerJS exited 2: boom', details: { target: SCOPE } });
   });
 
   test('no report and no instrumenter line is ERROR saying the report cannot be read', async () => {
     const repo = jsRepo({ stryker: reportless('boom', 0) });
     const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
     const report = join(repo.root, String(outcome.reportPath));
-    expect(outcome).toMatchObject({ status: 'ERROR', error: `web: StrykerJS report cannot be read (exit 0): ENOENT: no such file or directory, open '${report}'. boom` });
+    expect(pinned(outcome)).toEqual({
+      status: 'ERROR',
+      toolVersion: TOOL_VERSION,
+      findings: [],
+      error: `web: StrykerJS report cannot be read (exit 0): ENOENT: no such file or directory, open '${report}'. boom`,
+      details: { target: SCOPE },
+    });
   });
 
   test('the zero-mutant SKIP counts the files and lists the new suppressions', async () => {
     const repo = packagesRepo({ stryker: ZERO_MUTANTS(2) }, { changes: ['web/src/app.ts', 'web/src/other.ts'] });
     repo.write('web/src/app.ts', '// Stryker disable next-line ArrowFunction: the factory runs once\nexport const one = () => 1;\n');
     repo.commitAll('suppress');
-    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
-    expect(outcome).toMatchObject({ status: 'SKIP', skipReason: '2 files in scope, but StrykerJS instrumented 0 mutants (0 evaluated)' });
-    expect(outcome.details).toEqual({
-      target: SCOPE,
-      package: 'web',
-      files: ['web/src/app.ts', 'web/src/other.ts'],
-      newSuppressions: ['web/src/app.ts:1 ArrowFunction: the factory runs once'],
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({
+      status: 'SKIP',
+      toolVersion: TOOL_VERSION,
+      findings: [],
+      skipReason: '2 files in scope, but StrykerJS instrumented 0 mutants (0 evaluated)',
+      details: {
+        target: SCOPE,
+        package: 'web',
+        files: ['web/src/app.ts', 'web/src/other.ts'],
+        newSuppressions: ['web/src/app.ts:1 ArrowFunction: the factory runs once'],
+      },
     });
   });
 
@@ -592,7 +623,6 @@ process.exit(1);`,
       {
         status: 'FAIL',
         findings: [{ file: 'web/src/app.ts', line: 1, message: 'Survived: ArrowFunction mutant at 1:4', mutator: 'ArrowFunction' }],
-        error: null,
         details: { target: SCOPE, ...ranDetails('web', { survived: 1 }) },
       },
     ],
@@ -608,15 +638,14 @@ process.exit(1);`,
     ],
   ])('an absolute file key %s', async (_, key, expected) => {
     const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Survived', 1, 'ArrowFunction')], exit: 1, key }) });
-    const outcome = (await repo.gate(only('stryker-js'))).result('stryker-js');
-    expect({ status: outcome.status, findings: outcome.findings, error: outcome.error, details: outcome.details }).toEqual(expected);
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({ toolVersion: TOOL_VERSION, ...expected });
   });
 
   test.each([
     ['exports as a string', { exports: './dist/main.js' }, 'dist/main.js'],
     ['an import condition for "."', { exports: { '.': { import: './esm/index.js', default: './lib/index.js' } } }, 'esm/index.js'],
     ['a default condition for "."', { exports: { '.': { require: './cjs/index.cjs', default: './lib/index.js' } } }, 'lib/index.js'],
-    ['exports that are neither a string nor an object, so main', { exports: 5, main: 'lib/main.js' }, 'lib/main.js'],
+    ['main, since package.json reading drops an exports that is neither a string nor an object', { exports: 5, main: 'lib/main.js' }, 'lib/main.js'],
     ['no exports and no main, so index.js', {}, 'index.js'],
   ])('sandbox "repo" loads the Vitest runner from %s', async (_, fields, entry) => {
     const { repo, result, runner } = await sandboxRun(fields, { [entry]: 'export const strykerPlugins = [];\n' });
@@ -625,10 +654,10 @@ process.exit(1);`,
   });
 
   test.each([
-    ['an exports "." that is neither a string nor an object', { exports: { '.': 5 } }, (/** @type {string} */ runner) => `@stryker-mutator/vitest-runner's package.json has no import or default entry for "." in exports (${join(runner, 'package.json')})`],
+    ['an exports "." that names no entry (package.json reading drops a number)', { exports: { '.': 5 } }, (/** @type {string} */ runner) => `@stryker-mutator/vitest-runner's package.json has no import or default entry for "." in exports (${join(runner, 'package.json')})`],
     ['a main file that does not exist', { main: './gone.js' }, (/** @type {string} */ runner) => `@stryker-mutator/vitest-runner's entry ./gone.js does not exist in ${runner}. Run: npm ci`],
   ])('sandbox "repo" with %s is ERROR saying so', async (_, fields, error) => {
     const { result, runner } = await sandboxRun(fields);
-    expect(result).toMatchObject({ status: 'ERROR', error: error(runner) });
+    expect(pinned(result)).toEqual({ status: 'ERROR', findings: [], error: error(runner) });
   });
 });
