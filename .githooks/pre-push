@@ -2,6 +2,11 @@
 # Runs `npm run check` (typecheck, lint, tests) before every push, so a red
 # branch never reaches the remote.
 #
+# A push from a linked worktree runs this hook with GIT_DIR (and other per-repo
+# variables) pointing at the pushing repo. The tests run git in throwaway repos,
+# and would write into this one instead, so clear those variables first.
+#
 # Enable once per clone:  git config core.hooksPath .githooks
 # Bypass deliberately:    git push --no-verify
+unset $(git rev-parse --local-env-vars)
 exec npm run check
