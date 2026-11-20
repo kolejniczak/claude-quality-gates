@@ -301,16 +301,16 @@ describe('manual scope', () => {
 // An added line starting `++ ` also starts `+++ ` in the patch, but it comes after the header, so
 // it names no file, whichever file its text names.
 describe('changed lines and the +++ header', () => {
-  const twoEdits = (/** @type {number} */ n, /** @type {string} */ text) => replaceLine(replaceLine(lines(10), 2, 'x'), n, text);
+  const lines2And9 = (/** @type {string} */ two, /** @type {string} */ nine) => replaceLine(replaceLine(lines(10), 2, two), 9, nine);
   /** @type {{ name: string, edits: Record<string, string>, expected: Record<string, number[]> }[]} */
   const rows = [
     { name: 'a non-ASCII name, which git does not quote', edits: { 'app/é.cs': replaceLine(lines(10), 3, 'x') }, expected: { 'app/é.cs': [3] } },
     { name: 'a name with a space, which git ends with a tab', edits: { 'app/s p.cs': replaceLine(lines(10), 3, 'x') }, expected: { 'app/s p.cs': [3] } },
-    { name: 'an added line naming a file not in the diff', edits: { 'app/n.cs': twoEdits(9, '++ other.cs') }, expected: { 'app/n.cs': [2, 9] } },
-    { name: 'an added line naming its own file', edits: { 'app/n.cs': twoEdits(9, '++ app/n.cs') }, expected: { 'app/n.cs': [2, 9] } },
+    { name: 'an added line naming a file not in the diff', edits: { 'app/n.cs': lines2And9('x', '++ other.cs') }, expected: { 'app/n.cs': [2, 9] } },
+    { name: 'an added line naming its own file', edits: { 'app/n.cs': lines2And9('x', '++ app/n.cs') }, expected: { 'app/n.cs': [2, 9] } },
     {
       name: 'an added line naming another listed file',
-      edits: { 'app/n.cs': replaceLine(twoEdits(9, 'y'), 2, '++ app/o.cs'), 'app/o.cs': replaceLine(lines(10), 5, 'z') },
+      edits: { 'app/n.cs': lines2And9('++ app/o.cs', 'y'), 'app/o.cs': replaceLine(lines(10), 5, 'z') },
       expected: { 'app/n.cs': [2, 9], 'app/o.cs': [5] },
     },
   ];
