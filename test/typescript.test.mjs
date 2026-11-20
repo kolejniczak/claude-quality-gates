@@ -6,7 +6,7 @@ import { isObject, parseJson } from '../runner/json.mjs';
 import { tsCrapCheck } from '../runner/checks/ts-crap-check.mjs';
 import { runGates } from '../runner/run.mjs';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
-import { arrayContaining, containing, matching } from './support/match.mjs';
+import { anyOf, arrayContaining, containing, matching } from './support/match.mjs';
 
 const LOCKED = { typescript: '5.6.3', eslint: '9.17.0', vitest: '2.1.8', '@vitest/coverage-istanbul': '2.1.8' };
 const TS = { stacks: { typescript: { paths: ['web'] } } };
@@ -389,12 +389,14 @@ process.exit(1);`,
       name: 'results that are not JSON',
       text: 'not json',
       code: 1,
+      // The regex covers only V8's JSON.parse message, whose wording can change with Node.
       expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: [^\n]+\. $/) },
     },
     {
       name: 'no results file',
       text: undefined,
       code: 1,
+      // The regex covers only the file system's ENOENT message, whose path and wording differ by OS.
       expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: ENOENT[^\n]+vitest\.json'\. $/) },
     },
     {
@@ -423,8 +425,24 @@ process.exit(1);`,
     },
   ])('$name', async ({ text, code, expected }) => {
     const repo = tsRepo({ vitest: vitestWrites(text, code) });
-    const { result } = await repo.gate(only('vitest'));
-    expect(result('vitest')).toMatchObject(expected);
+    const { result, ran } = await repo.gate(only('vitest'));
+    const run = ran();
+    expect(result('vitest')).toEqual({
+      check: 'vitest',
+      required: true,
+      kind: 'whole-area',
+      scope: run.scope,
+      stateId: `commit:${repo.git('rev-parse', 'HEAD')}`,
+      configHash: matching(/^[0-9a-f]{64}$/),
+      durationMs: anyOf(Number),
+      toolVersion: 'vitest 2.1.8, @vitest/coverage-istanbul 2.1.8',
+      findings: [],
+      notes: [],
+      skipReason: null,
+      error: null,
+      reportPath: String(run.reportPath).replace(/result\.json$/, 'vitest/web/vitest.json'),
+      ...expected,
+    });
   });
 });
 
