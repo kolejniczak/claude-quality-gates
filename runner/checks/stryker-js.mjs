@@ -14,6 +14,9 @@ import { combine, inRepo, packageTool, tsPackages } from './ts-packages.mjs';
 // 1 without a survivor is ERROR.
 const BREAK = 1;
 
+/** The JSON report StrykerJS writes into a package's output folder. @param {string} dir */
+const reportFileIn = (dir) => join(dir, 'mutation-report.json');
+
 /** @typedef {import('../run.mjs').CheckContext} CheckContext */
 /** @typedef {import('../run.mjs').Outcome} Outcome */
 /** @typedef {import('./ts-packages.mjs').TsPackage} TsPackage */
@@ -98,7 +101,7 @@ function nothingPlanned(target) {
 async function runPackage(ctx, pkg, command, plan) {
   const dir = join(ctx.outDir, pkg.path.replaceAll('/', '_'));
   mkdirSync(dir, { recursive: true });
-  const reportFile = join(dir, 'mutation-report.json');
+  const reportFile = reportFileIn(dir);
   const configFile = join(dir, 'stryker.config.json');
   const layout = layoutFor(ctx, pkg);
   /** @type {PackageRun} */
@@ -110,7 +113,7 @@ async function runPackage(ctx, pkg, command, plan) {
     return { ...base, status: 'ERROR', error: `${pkg.path}: StrykerJS exited ${run.exitCode}: ${tail(run.stdout + run.stderr)}` };
   }
   const read = readReport(reportFile);
-  if ('error' in read) return withoutReport(job, run, read.error, base);
+  if ('error' in read) return withoutReport(job, run, read.error);
   const outcome = evaluateMutation({
     tool: 'StrykerJS',
     report: read.report,
@@ -156,7 +159,7 @@ function strykerConfig(job) {
     disableTypeChecks: false,
     thresholds: { high: 100, low: 100, break: 100 },
     reporters: ['json', 'html', 'clear-text'],
-    jsonReporter: { fileName: join(dir, 'mutation-report.json') },
+    jsonReporter: { fileName: reportFileIn(dir) },
     htmlReporter: { fileName: join(dir, 'mutation-report.html') },
     tempDirName: repoSandbox ? fromCwd(ctx.rel(tempDir)) : tempDir,
     cleanTempDir: true,
@@ -206,14 +209,14 @@ function readReport(file) {
  * With nothing to mutate, StrykerJS still starts its dry run, finds no related test and stops
  * without a report. Its instrumenter has already said there are no mutants: the spec's SKIP.
  * Without that line the missing report is ERROR.
- * @param {PackageRun} job @param {import('../exec.mjs').ToolRun} run @param {unknown} readError @param {{ reportPath: string }} base
+ * @param {PackageRun} job @param {import('../exec.mjs').ToolRun} run @param {unknown} readError
  * @returns {Outcome}
  */
-function withoutReport(job, run, readError, base) {
+function withoutReport(job, run, readError) {
   const output = run.stdout + run.stderr;
   const instrumented = /Instrumented (\d+) source file\(s\) with 0 mutant\(s\)/.exec(output);
   if (!instrumented) {
-    return { ...base, status: 'ERROR', error: `${job.pkg.path}: StrykerJS report cannot be read (exit ${run.exitCode}): ${errorMessage(readError)}. ${tail(output)}` };
+    return { reportPath: job.ctx.rel(reportFileIn(job.dir)), status: 'ERROR', error: `${job.pkg.path}: StrykerJS report cannot be read (exit ${run.exitCode}): ${errorMessage(readError)}. ${tail(output)}` };
   }
   return zeroMutants(job, instrumented[1]);
 }
@@ -247,8 +250,8 @@ function zeroMutants({ ctx, pkg, plan }, instrumented) {
  * @returns {(key: string) => string}
  */
 function reportKeyToRepo(ctx, pkg, repoSandbox) {
-  const fromCwd = repoSandbox ? (/** @type {string} */ key) => key.replaceAll('\\', '/') : (/** @type {string} */ key) => inRepo(pkg, key);
-  return (key) => (isAbsolute(key) ? (relativeTo(ctx.repoRoot, key) ?? key) : fromCwd(key));
+  const relativeKeyToRepo = repoSandbox ? (/** @type {string} */ key) => key.replaceAll('\\', '/') : (/** @type {string} */ key) => inRepo(pkg, key);
+  return (key) => (isAbsolute(key) ? (relativeTo(ctx.repoRoot, key) ?? key) : relativeKeyToRepo(key));
 }
 
 /**
