@@ -112,14 +112,22 @@ describe('gitleaks', () => {
     { name: 'an exit code other than 0 or 2, with only stdout', report: '[]', code: 3, stdout: 'unknown flag --bogus', error: 'commits scan: gitleaks exited 3: unknown flag --bogus' },
     { name: 'exit 0 with leaks in the report', report: leakReport({}), code: 0, stdout: '', error: 'commits scan: gitleaks exited 0 but its report lists 1 leak(s)' },
     { name: 'exit 2 with no leaks in the report', report: '[]', code: 2, stdout: '', error: 'commits scan: gitleaks reported leaks but its report lists none' },
-    { name: 'a report that is not an array', report: '{}', code: 0, stdout: '', error: 'commits scan: gitleaks report cannot be read: report is not a JSON array' },
+    { name: 'a report that is not an array', report: '{}', code: 0, stdout: '', error: 'commits scan: gitleaks report cannot be read: (root): must be array in {}' },
+    {
+      name: 'a leak without a File',
+      report: leakReport({ File: undefined }),
+      code: 2,
+      stdout: '',
+      error: 'commits scan: gitleaks report cannot be read: /0/File: is missing in {"RuleID":"aws-access-token","Description":"AWS key","StartLine":3,"Commit":""}',
+    },
   ];
   // %s, not $name: vitest cuts a $name longer than 40 characters.
   test.each(errorRuns.map((run) => [run.name, run]))('is ERROR on %s', async (_, { report, code, stdout, error }) => {
     const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(report, code, stdout) } });
     changeCalcLine(repo, 5);
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error, findings: [] });
+    const { result, ran } = await repo.gate(only('gitleaks'));
+    const reportPath = String(ran().reportPath).replace(/result\.json$/, 'gitleaks/gitleaks.json');
+    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error, reportPath, findings: [] });
   });
 
   const commit = '0123456789abcdef0123456789abcdef01234567';

@@ -149,7 +149,7 @@ describe('tsc', () => {
 
 /** @param {object[]} report @param {number} code */
 const RECIPE_RULES = { '@typescript-eslint/no-floating-promises': ['error'], 'react-hooks/rules-of-hooks': ['error'] };
-/** @param {object[]} report @param {number} code @param {Record<string, unknown>} [rules] what --print-config shows */
+/** @param {unknown} report @param {number} code @param {Record<string, unknown>} [rules] what --print-config shows */
 const eslintTool = (report, code, rules = RECIPE_RULES) =>
   fake(
     'v9.17.0',
@@ -229,14 +229,27 @@ describe('eslint', () => {
     expect((await empty.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: matching(/linted no files/) });
   });
 
-  test('a report result without messages, or a message without text, is ERROR', async () => {
-    const noMessages = tsRepo({ eslint: eslintTool([{ filePath: '{PKG}/src/app.ts', errorCount: 0 }], 0) });
-    expect((await noMessages.gate(only('eslint'))).result('eslint')).toMatchObject({
+  const unreadable = (/** @type {string} */ reason) => `web: eslint report cannot be read: ${reason}`;
+  test.each([
+    { name: 'a report that is not an array', report: {}, error: unreadable('(root): must be array in {}') },
+    {
+      name: 'a result without messages',
+      report: [{ filePath: 'src/app.ts', errorCount: 0 }],
+      error: unreadable('/0/messages: is missing in {"filePath":"src/app.ts","errorCount":0}'),
+    },
+    {
+      name: 'a message without text',
+      report: [{ filePath: 'src/app.ts', messages: [{ ruleId: 'semi', severity: 2, line: 1 }], errorCount: 1 }],
+      error: unreadable('/0/messages/0/message: is missing in {"ruleId":"semi","severity":2,"line":1}'),
+    },
+  ])('$name is ERROR', async ({ report, error }) => {
+    const repo = tsRepo({ eslint: eslintTool(report, 1) });
+    const { result, ran } = await repo.gate(only('eslint'));
+    expect(result('eslint')).toMatchObject({
       status: 'ERROR',
-      error: matching(/^web: eslint report cannot be read: a result without filePath, messages/),
+      error,
+      reportPath: String(ran().reportPath).replace(/result\.json$/, 'eslint/web.eslint.json'),
     });
-    const noText = tsRepo({ eslint: eslintTool([lintResult([{ ruleId: 'semi', severity: 2, line: 1 }])], 1) });
-    expect((await noText.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: matching(/eslint report cannot be read/) });
   });
 });
 
@@ -343,18 +356,6 @@ describe('vitest', () => {
     expect(result('vitest')).toMatchObject({ status: 'FAIL', findings: [{ file: 'web/src/app.test.ts', message: 'app > adds: expected 1 to be 2' }] });
   });
 
-  test('results with a failed test in a file without a name are ERROR, not a finding about "undefined"', async () => {
-    const nameless = fake(
-      'vitest/2.1.8 win32-x64 node-v24.18.0',
-      `const out = args.find((a) => a.startsWith('--outputFile.json='))?.slice('--outputFile.json='.length);
-fs.writeFileSync(out, JSON.stringify({ numTotalTests: 1, numFailedTests: 1, testResults: [{ assertionResults: [{ fullName: 'adds', status: 'failed' }] }] }));
-process.exit(1);`,
-    );
-    const repo = tsRepo({ vitest: nameless });
-    const { result } = await repo.gate(only('vitest'));
-    expect(result('vitest')).toMatchObject({ status: 'ERROR', error: 'web: vitest results have a test file without a name, or an assertion without fullName and status' });
-  });
-
   test('a run with no tests is ERROR, not PASS', async () => {
     const repo = tsRepo({ vitest: vitestTool({ total: 0, code: 0 }) });
     const { result } = await repo.gate(only('vitest'));
@@ -380,15 +381,22 @@ process.exit(1);`,
     expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/no Istanbul coverage/) });
   });
 
-  const noCounts = { status: 'ERROR', error: 'web: vitest results have no numTotalTests/numFailedTests' };
+  const unreadable = (/** @type {string} */ reason) => ({ status: 'ERROR', error: `web: vitest results cannot be read: ${reason}` });
   const json = (/** @type {unknown} */ v) => JSON.stringify(v);
   test.each([
-    { name: 'results that are not an object', text: json([]), code: 1, expected: noCounts },
-    { name: 'results that are null', text: json(null), code: 1, expected: noCounts },
-    { name: 'results without numTotalTests', text: json({ numFailedTests: 0 }), code: 0, expected: noCounts },
-    { name: 'results without numFailedTests', text: json({ numTotalTests: 3 }), code: 1, expected: noCounts },
-    { name: 'a fractional numFailedTests', text: json({ numTotalTests: 3, numFailedTests: 1.5 }), code: 1, expected: noCounts },
-    { name: 'a numTotalTests given as a string', text: json({ numTotalTests: '3', numFailedTests: 0 }), code: 0, expected: noCounts },
+    { name: 'results that are not an object', text: json([]), code: 1, expected: unreadable('(root): must be object in []') },
+    { name: 'results that are null', text: json(null), code: 1, expected: unreadable('(root): must be object in null') },
+    { name: 'results without numTotalTests', text: json({ numFailedTests: 0 }), code: 0, expected: unreadable('/numTotalTests: is missing in {"numFailedTests":0}') },
+    { name: 'results without numFailedTests', text: json({ numTotalTests: 3 }), code: 1, expected: unreadable('/numFailedTests: is missing in {"numTotalTests":3}') },
+    { name: 'a fractional numFailedTests', text: json({ numTotalTests: 3, numFailedTests: 1.5 }), code: 1, expected: unreadable('/numFailedTests: must be integer in 1.5') },
+    { name: 'a numTotalTests given as a string', text: json({ numTotalTests: '3', numFailedTests: 0 }), code: 0, expected: unreadable('/numTotalTests: must be integer in "3"') },
+    {
+      // ERROR, not a finding about "undefined".
+      name: 'a failed test in a file without a name',
+      text: json({ numTotalTests: 1, numFailedTests: 1, testResults: [{ assertionResults: [{ fullName: 'adds', status: 'failed' }] }] }),
+      code: 1,
+      expected: unreadable('/testResults/0/name: is missing in {"assertionResults":[{"fullName":"adds","status":"failed"}]}'),
+    },
     {
       name: 'results that are not JSON',
       text: 'not json',

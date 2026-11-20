@@ -4,45 +4,27 @@ import { fileKind } from '../file-kinds.mjs';
 import { underPath } from '../glob.mjs';
 import { trackedFiles } from '../git.mjs';
 import { tail, errorMessage } from '../exec.mjs';
-import { hasArrays, isNumber, isObject, isString, nullable, optional, parseJson } from '../json.mjs';
+import { decodeOrThrow, listOf, nullValue, number, oneOf, optional, shape, string } from '../decode.mjs';
+import { isObject, parseJson } from '../json.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
 import { relativeTo } from './crap.mjs';
 import { dependsOn } from './prettier.mjs';
 
-/**
- * The part of ESLint's JSON formatter output the check reads.
- * @typedef {{ ruleId?: string | null, severity?: number, line?: number, message: string }} EslintMessage
- * @typedef {{ filePath: string, messages: EslintMessage[], errorCount?: number }} EslintResult
- */
-
-/** @param {unknown} m @returns {m is EslintMessage} */
-const isMessage = (m) =>
-  isObject(m) &&
-  typeof m.message === 'string' &&
-  optional(nullable(isString))(m.ruleId) &&
-  optional(isNumber)(m.severity) &&
-  optional(isNumber)(m.line);
+// The part of ESLint's JSON formatter output the check reads.
+const eslintMessage = shape({
+  ruleId: optional(oneOf(string, nullValue)),
+  severity: optional(number),
+  line: optional(number),
+  message: string,
+});
+const eslintReport = listOf(shape({ filePath: string, messages: listOf(eslintMessage), errorCount: optional(number) }));
 
 /**
- * ESLint's report, checked: a list of results, each with its file path and messages.
+ * ESLint's report, checked: a list of results, each with its file path and messages. A malformed
+ * one throws, naming the first bad field.
  * @param {string} text
- * @returns {EslintResult[]}
  */
-function readReport(text) {
-  const raw = parseJson(text);
-  if (!Array.isArray(raw)) throw new Error('report is not a JSON array');
-  /** @type {unknown[]} */
-  const list = raw;
-  for (const r of list) {
-    const ok =
-      hasArrays(r, ['messages']) &&
-      typeof r.filePath === 'string' &&
-      optional(isNumber)(r.errorCount) &&
-      r.messages.every(isMessage);
-    if (!ok) throw new Error(`a result without filePath, messages or a message's text: ${JSON.stringify(r).slice(0, 200)}`);
-  }
-  return /** @type {EslintResult[]} */ (list);
-}
+const readReport = (text) => decodeOrThrow(eslintReport, parseJson(text));
 
 /** @type {import('../run.mjs').Check} */
 export const eslint = {

@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
 import { git } from '../git.mjs';
-import { isObject, optionalString, parseJson } from '../json.mjs';
+import { decodeOrThrow, listOf, number, optional, shape, string } from '../decode.mjs';
+import { parseJson } from '../json.mjs';
 
 // Gitleaks exits 1 for a scan error as well as for leaks by default; --exit-code 2 tells them apart.
 const LEAKS = 2;
@@ -21,10 +22,18 @@ const LOGGED_ERROR = /^\S+\s+(?:ERR|FTL)\s+(.*)$/m;
  *   file it scans, passed last after `--` so a file named `-…` is a path, not a flag
  */
 
-/**
- * A leak in gitleaks' JSON report: the fields the check reads; the rest is copied to the report.
- * @typedef {{ RuleID: string, File: string, StartLine: number, Commit?: string, Description?: string, Fingerprint?: string, [key: string]: unknown }} Leak
- */
+// A leak in gitleaks' JSON report: the fields the check reads; the rest is copied to the report.
+const gitleaksLeak = shape({
+  RuleID: string,
+  File: string,
+  StartLine: number,
+  Commit: optional(string),
+  Description: optional(string),
+  Fingerprint: optional(string),
+});
+const gitleaksReport = listOf(gitleaksLeak);
+
+/** @typedef {import('../decode.mjs').Infer<typeof gitleaksLeak>} Leak */
 
 /** @type {import('../run.mjs').Check} */
 export const gitleaks = {
@@ -93,16 +102,6 @@ function plan(ctx) {
 }
 
 
-/** @param {unknown} l @returns {l is Leak} */
-const isLeak = (l) =>
-  isObject(l) &&
-  typeof l.RuleID === 'string' &&
-  typeof l.File === 'string' &&
-  typeof l.StartLine === 'number' &&
-  optionalString(l.Commit) &&
-  optionalString(l.Description) &&
-  optionalString(l.Fingerprint);
-
 /**
  * A leak as a finding: line 0 means no line, and an empty commit means uncommitted work.
  * @param {Leak} l
@@ -117,19 +116,11 @@ const toFinding = (l) => ({
 });
 
 /**
- * The gitleaks report, checked: an array whose every leak has RuleID, File and StartLine.
+ * The gitleaks report, checked: an array whose every leak has RuleID, File and StartLine. A
+ * malformed one throws, naming the first bad field.
  * @param {string} text
- * @returns {Leak[]}
  */
-function readReport(text) {
-  const raw = parseJson(text);
-  if (!Array.isArray(raw)) throw new Error('report is not a JSON array');
-  /** @type {unknown[]} */
-  const items = raw;
-  const bad = items.find((l) => !isLeak(l));
-  if (bad !== undefined) throw new Error(`a leak without RuleID, File or StartLine: ${JSON.stringify(bad).slice(0, 200)}`);
-  return items.filter(isLeak);
-}
+const readReport = (text) => decodeOrThrow(gitleaksReport, parseJson(text));
 
 /**
  * The leaks one gitleaks run reported, or why its result cannot be trusted.

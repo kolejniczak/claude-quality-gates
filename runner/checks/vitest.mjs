@@ -1,43 +1,20 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tail, errorMessage } from '../exec.mjs';
-import { isObject, isString, listOf, optional, parseJson } from '../json.mjs';
+import { decode, formatFailure, integer, listOf, optional, shape, string } from '../decode.mjs';
+import { parseJson } from '../json.mjs';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { relativeTo } from './crap.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
 
-/**
- * The part of Vitest's JSON reporter output the check reads.
- * @typedef {{ fullName: string, status: string, failureMessages?: string[] }} VitestAssertion
- * @typedef {{ name: string, assertionResults?: VitestAssertion[] }} VitestFile
- * @typedef {{ numTotalTests: number, numFailedTests: number, testResults?: VitestFile[] }} VitestResults
- */
-
-/** @param {unknown} a @returns {a is VitestAssertion} */
-const isAssertion = (a) =>
-  isObject(a) &&
-  typeof a.fullName === 'string' &&
-  typeof a.status === 'string' &&
-  optional(listOf(isString))(a.failureMessages);
-
-/** @param {unknown} f @returns {f is VitestFile} */
-const isTestFile = (f) => isObject(f) && typeof f.name === 'string' && optional(listOf(isAssertion))(f.assertionResults);
-
-/** @param {unknown} r @returns {r is Record<string, unknown> & Pick<VitestResults, 'numTotalTests' | 'numFailedTests'>} */
-const hasTestCounts = (r) => isObject(r) && Number.isInteger(r.numTotalTests) && Number.isInteger(r.numFailedTests);
-
-/**
- * Vitest's results, checked: the test counts, and each test file's name and assertions.
- * @param {unknown} raw
- * @returns {VitestResults}
- */
-function checkResults(raw) {
-  if (!hasTestCounts(raw)) throw new Error('have no numTotalTests/numFailedTests');
-  if (!optional(listOf(isTestFile))(raw.testResults)) {
-    throw new Error('have a test file without a name, or an assertion without fullName and status');
-  }
-  return /** @type {VitestResults} */ (raw);
-}
+// The part of Vitest's JSON reporter output the check reads: the test counts, and each test
+// file's name and assertions.
+const vitestAssertion = shape({ fullName: string, status: string, failureMessages: optional(listOf(string)) });
+const vitestResults = shape({
+  numTotalTests: integer,
+  numFailedTests: integer,
+  testResults: optional(listOf(shape({ name: string, assertionResults: optional(listOf(vitestAssertion)) }))),
+});
 
 /** @type {import('../run.mjs').Check} */
 export const vitest = {
@@ -82,12 +59,9 @@ export const vitest = {
         } catch (e) {
           return { ...base, status: 'ERROR', error: `${pkg.path}: vitest (exit ${run.exitCode}) wrote no readable results: ${errorMessage(e)}. ${tail(run.stderr || run.stdout)}` };
         }
-        let results;
-        try {
-          results = checkResults(raw);
-        } catch (e) {
-          return { ...base, status: 'ERROR', error: `${pkg.path}: vitest results ${errorMessage(e)}` };
-        }
+        const decoded = decode(vitestResults, raw);
+        if (!decoded.ok) return { ...base, status: 'ERROR', error: `${pkg.path}: vitest results cannot be read: ${formatFailure(decoded)}` };
+        const results = decoded.value;
         const total = results.numTotalTests;
         const failed = results.numFailedTests;
         if (total === 0) return { ...base, status: 'ERROR', error: `${pkg.path}: vitest ran no tests (exit ${run.exitCode}); is test discovery broken?` };
