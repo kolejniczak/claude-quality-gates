@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { trackedFiles } from '../runner/mutation/common.mjs';
+import { trackedFiles } from '../runner/git.mjs';
 import { makeRepo } from './support/git-repo.mjs';
 
 test('trackedFiles lists tracked and untracked files, not ignored or staged-deleted ones', () => {

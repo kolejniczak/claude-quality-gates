@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileKind } from '../file-kinds.mjs';
 import { underPath } from '../glob.mjs';
-import { trackedFiles } from '../mutation/common.mjs';
+import { trackedFiles } from '../git.mjs';
 import { tail, errorMessage } from '../exec.mjs';
 import { hasArrays, isNumber, isObject, isString, nullable, optional, parseJson } from '../json.mjs';
 import { forChangedPackages, packageTool } from './ts-packages.mjs';
