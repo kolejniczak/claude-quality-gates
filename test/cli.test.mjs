@@ -73,6 +73,87 @@ describe('usage errors', () => {
   });
 });
 
+describe('which usage error wins when several apply', () => {
+  // Every case ends in a usage error before the run starts: from the flags, a rule, or the mutate
+  // path. None reaches the module caches, so one folder, in no git repo, serves them all.
+  const dir = mkdtempSync(join(tmpdir(), 'qg-rules-'));
+  const unknownName = (/** @type {string} */ prefix) => `${prefix}: nope; checks are ${CHECKS}`;
+  const messageOf = {
+    flag: UNKNOWN_FLAG,
+    stray: 'unexpected argument: report',
+    mutateFlags: 'mutate takes no --mode or --only',
+    targets: 'mutate takes one path or --all, not both',
+    all: '--all applies to mutate only',
+    mode: '--mode must be commit, push or manual',
+    base: '--base applies to --mode manual only',
+    unknownOnly: unknownName('unknown check'),
+    unknownRequired: unknownName('unknown check in --require'),
+    unselectedByMutate: '--require tsc is outside the checks this run selects: stryker-net, stryker-js',
+    outside: '../elsewhere is outside the repo',
+  };
+  const breaks = {
+    all: ['--all'],
+    base: ['--base', 'main'],
+    unknownOnly: ['--only', 'nope'],
+    unknownRequired: ['--require', 'nope'],
+    unselected: ['--only', 'eslint', '--require', 'tsc'],
+  };
+
+  test.each([
+    // A flag that does not parse beats every rule.
+    { argv: ['report', '--bogus'], winner: 'flag' },
+    { argv: ['mutate', '--mode', 'manual', '--bogus'], winner: 'flag' },
+    { argv: ['mutate', 'a', 'b', '--bogus'], winner: 'flag' },
+    { argv: [...breaks.all, '--bogus'], winner: 'flag' },
+    { argv: ['--mode', 'nightly', '--bogus'], winner: 'flag' },
+    { argv: ['--mode', 'commit', ...breaks.base, '--bogus'], winner: 'flag' },
+    { argv: ['--mode', 'manual', ...breaks.unknownOnly, '--bogus'], winner: 'flag' },
+    { argv: ['--mode', 'manual', ...breaks.unknownRequired, '--bogus'], winner: 'flag' },
+    { argv: ['--mode', 'manual', ...breaks.unselected, '--bogus'], winner: 'flag' },
+    { argv: ['mutate', '../elsewhere', '--bogus'], winner: 'flag' },
+    // Without mutate.
+    { argv: ['report', '--mode', 'manual', ...breaks.all], winner: 'stray' },
+    { argv: ['report'], winner: 'stray' },
+    { argv: ['report', '--mode', 'commit', ...breaks.base], winner: 'stray' },
+    { argv: ['report', '--mode', 'manual', ...breaks.unknownOnly], winner: 'stray' },
+    { argv: ['report', '--mode', 'manual', ...breaks.unknownRequired], winner: 'stray' },
+    { argv: ['report', '--mode', 'manual', ...breaks.unselected], winner: 'stray' },
+    { argv: [...breaks.all], winner: 'all' },
+    { argv: ['--mode', 'commit', ...breaks.base, ...breaks.all], winner: 'all' },
+    { argv: ['--mode', 'manual', ...breaks.unknownOnly, ...breaks.all], winner: 'all' },
+    { argv: ['--mode', 'manual', ...breaks.unknownRequired, ...breaks.all], winner: 'all' },
+    { argv: ['--mode', 'manual', ...breaks.unselected, ...breaks.all], winner: 'all' },
+    { argv: ['--mode', 'nightly', ...breaks.base], winner: 'mode' },
+    { argv: [...breaks.unknownOnly], winner: 'mode' },
+    { argv: [...breaks.unknownRequired], winner: 'mode' },
+    { argv: [...breaks.unselected], winner: 'mode' },
+    { argv: ['--mode', 'push', ...breaks.base, ...breaks.unknownOnly], winner: 'base' },
+    { argv: ['--mode', 'push', ...breaks.base, ...breaks.unknownRequired], winner: 'base' },
+    { argv: ['--mode', 'push', ...breaks.base, ...breaks.unselected], winner: 'base' },
+    { argv: ['--mode', 'manual', ...breaks.unknownOnly, ...breaks.unknownRequired], winner: 'unknownOnly' },
+    { argv: ['--mode', 'manual', ...breaks.unknownOnly, '--require', 'tsc'], winner: 'unknownOnly' },
+    { argv: ['--mode', 'manual', '--only', 'eslint', ...breaks.unknownRequired], winner: 'unknownRequired' },
+    // With mutate.
+    { argv: ['mutate', 'a', 'b', '--mode', 'manual'], winner: 'mutateFlags' },
+    { argv: ['mutate', '--mode', 'manual', ...breaks.unknownRequired], winner: 'mutateFlags' },
+    { argv: ['mutate', '--mode', 'manual', '--require', 'tsc'], winner: 'mutateFlags' },
+    { argv: ['mutate', '../elsewhere', '--mode', 'manual'], winner: 'mutateFlags' },
+    { argv: ['mutate', 'a', 'b', ...breaks.unknownRequired], winner: 'targets' },
+    { argv: ['mutate', 'a', 'b', '--require', 'tsc'], winner: 'targets' },
+    { argv: ['mutate', '../elsewhere', 'b'], winner: 'targets' },
+    { argv: ['mutate', ...breaks.unknownRequired], winner: 'unknownRequired' },
+    { argv: ['mutate', '../elsewhere', ...breaks.unknownRequired], winner: 'unknownRequired' },
+    { argv: ['mutate', '../elsewhere', '--require', 'tsc'], winner: 'unselectedByMutate' },
+    // An empty --mode or --only is no --mode or --only to mutate; an empty --base is still a --base.
+    { argv: ['mutate', '--mode', '', '../elsewhere'], winner: 'outside' },
+    { argv: ['mutate', '--only', '', '../elsewhere'], winner: 'outside' },
+    { argv: ['--mode', 'commit', '--base', ''], winner: 'base' },
+  ])('$argv fails with the $winner rule', async ({ argv, winner }) => {
+    const message = messageOf[/** @type {keyof typeof messageOf} */ (winner)];
+    expect(await cli(['--repo', dir, ...argv])).toMatchObject({ code: 2, output: `${message}\n${USAGE}` });
+  });
+});
+
 describe('finding the repo', () => {
   test.each([
     { name: 'exits 2', flags: [], code: 2, header: 'quality-gates mutate' },

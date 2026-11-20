@@ -74,32 +74,103 @@ function header({ mutateTarget, mode, repoRoot }, reportOnly) {
 function parseCli(argv, cwd) {
   const flags = parseFlags(argv);
   if ('usage' in flags) return flags;
-  const { values } = flags;
-  let { positionals } = flags;
-  const mutate = positionals[0] === 'mutate';
-  if (mutate) positionals = positionals.slice(1);
-  else if (positionals.length > 0) return { usage: `unexpected argument: ${positionals[0]}` };
-  let mode = values.mode;
-  let only = checkList(values.only);
-  const required = checkList(values.require);
-  if (mutate) {
-    if (values.mode || values.only) return { usage: 'mutate takes no --mode or --only' };
-    if (positionals.length > 1 || (positionals.length === 1 && values.all)) return { usage: 'mutate takes one path or --all, not both' };
-    mode = 'manual';
-    only = [...MUTATION_CHECKS];
-  } else if (values.all) {
-    return { usage: '--all applies to mutate only' };
-  }
-  if (mode !== 'commit' && mode !== 'push' && mode !== 'manual') return { usage: '--mode must be commit, push or manual' };
-  if (values.base !== undefined && mode !== 'manual') return { usage: '--base applies to --mode manual only' };
-  const selectionProblem = checkSelectionProblem(only, required);
-  if (selectionProblem) return { usage: selectionProblem };
+  const request = readRequest(flags);
+  const broken = RULES.find((rule) => rule.broken(request));
+  if (broken) return { usage: broken.usage(request) };
+  const { values, positionals, only, required } = request;
   const repoRoot = findRepoRoot(resolve(values.repo ?? cwd()));
+  // The --mode rule has passed, so the mode is one of the three.
+  const mode = /** @type {import('./config.mjs').Mode} */ (request.mode);
   /** @type {CliOptions} */
   const options = { repoRoot, mode, base: values.base, only, required };
-  if (!mutate) return { options };
+  if (!request.mutate) return { options };
   const target = resolveMutateTarget(repoRoot, positionals[0], values.all);
   return 'usage' in target ? target : { options: { ...options, mutateTarget: target } };
+}
+
+/**
+ * What an argument list asks for, before the rules check it. mutate fixes the mode and the checks.
+ * @typedef {object} Request
+ * @property {boolean} mutate
+ * @property {string[]} positionals the ones after `mutate`, when it is there
+ * @property {{ mode?: string, base?: string, repo?: string, only?: string, require?: string, all?: boolean }} values the flags as given
+ * @property {string | undefined} mode the mode the run would use: --mode, or manual for mutate
+ * @property {string[] | undefined} only the checks the run would select: --only, or the mutation checks for mutate
+ * @property {string[] | undefined} required
+ */
+
+/** @param {{ values: Request['values'], positionals: string[] }} flags @returns {Request} */
+function readRequest({ values, positionals }) {
+  const required = checkList(values.require);
+  if (positionals[0] !== 'mutate') return { mutate: false, positionals, values, mode: values.mode, only: checkList(values.only), required };
+  return { mutate: true, positionals: positionals.slice(1), values, mode: 'manual', only: [...MUTATION_CHECKS], required };
+}
+
+/**
+ * The rules an argument list must keep: each one's name, when it is broken, and the usage error it
+ * then gives. The first broken rule gives the error, so the order is part of the behaviour. A typo
+ * in --only or --require must not become a run of no checks that passes, nor a requirement of
+ * nothing, nor of a check that will never run.
+ * @type {{ name: string, broken: (r: Request) => boolean, usage: (r: Request) => string }[]}
+ */
+const RULES = [
+  {
+    name: 'no stray argument',
+    broken: (r) => !r.mutate && r.positionals.length > 0,
+    usage: (r) => `unexpected argument: ${r.positionals[0]}`,
+  },
+  {
+    name: 'mutate has no --mode or --only',
+    broken: (r) => r.mutate && Boolean(r.values.mode || r.values.only),
+    usage: () => 'mutate takes no --mode or --only',
+  },
+  {
+    name: 'mutate has at most one target',
+    broken: (r) => r.mutate && mutateTargets(r) > 1,
+    usage: () => 'mutate takes one path or --all, not both',
+  },
+  {
+    name: '--all only with mutate',
+    broken: (r) => !r.mutate && Boolean(r.values.all),
+    usage: () => '--all applies to mutate only',
+  },
+  {
+    name: 'a known --mode',
+    broken: (r) => !MODES.includes(r.mode ?? ''),
+    usage: () => '--mode must be commit, push or manual',
+  },
+  {
+    name: '--base only in manual mode',
+    broken: (r) => r.values.base !== undefined && r.mode !== 'manual',
+    usage: () => '--base applies to --mode manual only',
+  },
+  {
+    name: 'known --only checks',
+    broken: (r) => checkNamesProblem(r.only) !== undefined,
+    usage: (r) => `unknown check: ${checkNamesProblem(r.only)}`,
+  },
+  {
+    name: 'known --require checks',
+    broken: (r) => checkNamesProblem(r.required) !== undefined,
+    usage: (r) => `unknown check in --require: ${checkNamesProblem(r.required)}`,
+  },
+  {
+    name: '--require within --only',
+    broken: (r) => unselected(r).length > 0,
+    usage: (r) => `--require ${unselected(r).join(', ')} is outside the checks this run selects: ${r.only?.join(', ')}`,
+  },
+];
+
+const MODES = ['commit', 'push', 'manual'];
+
+/** How many things mutate is asked to run on: its paths, and --all. @param {Request} r */
+function mutateTargets({ positionals, values }) {
+  return positionals.length + (values.all ? 1 : 0);
+}
+
+/** The --require checks that --only leaves out; none when there is no --only. @param {Request} r */
+function unselected({ only, required }) {
+  return only ? (required ?? []).filter((name) => !only.includes(name)) : [];
 }
 
 /** The flags and positionals in an argument list, or why they do not parse. @param {string[]} argv */
@@ -160,23 +231,6 @@ function summarise(report, exit, log) {
 /** @param {string | undefined} value a comma-separated list of check names */
 function checkList(value) {
   return value?.split(',').map((s) => s.trim()).filter(Boolean);
-}
-
-/**
- * Why --only or --require is unusable; undefined when both are. A typo must not become a run of
- * no checks that passes, nor a requirement of nothing, nor of a check that will never run.
- * @param {string[] | undefined} only
- * @param {string[] | undefined} required
- * @returns {string | undefined}
- */
-function checkSelectionProblem(only, required) {
-  const unknownOnly = checkNamesProblem(only);
-  if (unknownOnly) return `unknown check: ${unknownOnly}`;
-  const unknownRequired = checkNamesProblem(required);
-  if (unknownRequired) return `unknown check in --require: ${unknownRequired}`;
-  const unselected = only ? (required ?? []).filter((name) => !only.includes(name)) : [];
-  if (unselected.length > 0) return `--require ${unselected.join(', ')} is outside the checks this run selects: ${only?.join(', ')}`;
-  return undefined;
 }
 
 /**
