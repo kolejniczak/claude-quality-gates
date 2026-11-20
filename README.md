@@ -364,9 +364,8 @@ each advisory must be listed under `[[IgnoredVulns]]`. Every result lists the ac
 
 ```sh
 npm install
-npm test           # vitest
-npm run typecheck  # tsc --checkJs over runner/, tools/, test/ and the root configs
-npx eslint .       # typescript-eslint recommendedTypeChecked over the same files
+npm run check      # typecheck, lint and tests: run it before every push
+npm run lint       # eslint alone (typescript-eslint recommendedTypeChecked)
 node runner/cli.mjs --mode manual --base main --report-only   # the gates, on the engine itself
 ```
 
