@@ -12,7 +12,9 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc -p jsconfig.json"
+    "typecheck": "tsc -p jsconfig.json",
+    "lint": "eslint .",
+    "check": "npm run typecheck && npm run lint && npm test"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
