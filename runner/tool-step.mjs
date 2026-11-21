@@ -120,7 +120,7 @@ async function partOf(part, run) {
   try {
     return await run();
   } catch (e) {
-    if (e instanceof Stop) throw new Stop(`${part}: ${e.message}`);
+    if (e instanceof Stop && e.outcome.status === 'ERROR') throw new Stop(`${part}: ${e.message}`);
     throw e;
   }
 }

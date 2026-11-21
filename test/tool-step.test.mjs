@@ -206,6 +206,12 @@ describe('toolStep', () => {
       expect(continued).toBe(false);
     });
 
+    test('a SKIP ends the check as it is: the part names only ERRORs', async () => {
+      const { ctx } = fakeContext();
+      const outcome = await toolStep(ctx, 'semgrep', (step) => step.within('review of Calc.cs', () => step.skip('no valid licence')));
+      expect(outcome).toEqual({ status: 'SKIP', skipReason: 'no valid licence', toolVersion: 'semgrep 1.2.3' });
+    });
+
     test("hands back the part's value, and throws on what the part throws that is not a step's ERROR", async () => {
       const { ctx } = fakeContext();
       const bug = new Error('bug');
