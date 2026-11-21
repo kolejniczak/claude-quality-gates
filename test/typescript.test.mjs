@@ -168,12 +168,16 @@ describe('tsc', () => {
 
 /** @param {object[]} report @param {number} code */
 const RECIPE_RULES = { '@typescript-eslint/no-floating-promises': ['error'], 'react-hooks/rules-of-hooks': ['error'] };
-/** @param {unknown} report @param {number} code @param {Record<string, unknown>} [rules] what --print-config shows */
-const eslintTool = (report, code, rules = RECIPE_RULES) =>
+/**
+ * @param {unknown} report @param {number} code @param {Record<string, unknown>} [rules] what --print-config shows
+ * @param {string} [say] code the lint run runs before it exits, such as printing to its streams
+ */
+const eslintTool = (report, code, rules = RECIPE_RULES, say = '') =>
   fake(
     'v9.17.0',
     `if (args.includes('--print-config') && !arg('--print-config').startsWith('./')) { console.error("Value for 'print-config' of type 'path::String' required."); process.exit(2); }
 if (args.includes('--print-config')) { console.log(JSON.stringify({ rules: ${JSON.stringify(rules)} })); process.exit(0); }
+${say}
 fs.writeFileSync(arg('--output-file'), ${JSON.stringify(JSON.stringify(report))}.replaceAll('{PKG}', process.cwd().replaceAll(path.sep, '/'))); process.exit(${code});`,
   );
 
@@ -241,34 +245,53 @@ describe('eslint', () => {
     expect(result('eslint')).toMatchObject({ status: 'PASS', details: { package: 'web', files: 1 } });
   });
 
-  test('a config error (exit 2) is ERROR, and so is a run that linted no files', async () => {
-    const crash = tsRepo({ eslint: fake('v9.17.0', `console.error('ESLint could not find an eslint.config.(js|mjs|cjs) file.'); process.exit(2);`) });
-    expect((await crash.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: matching(/exited 2.*eslint\.config/s) });
-    const empty = tsRepo({ eslint: eslintTool([], 0) });
-    expect((await empty.gate(only('eslint'))).result('eslint')).toMatchObject({ status: 'ERROR', error: matching(/linted no files/) });
+  test('a package with no TypeScript source file left is ERROR: there is no file to read its config for', async () => {
+    const repo = tsRepo({ eslint: eslintTool([lintResult([])], 0) });
+    repo.git('rm', '-q', 'web/src/app.ts');
+    repo.commitAll('delete app.ts');
+    const { result } = await repo.gate(['--mode', 'manual', '--base', 'HEAD~1', '--only', 'eslint']);
+    expect(outcome(result('eslint'))).toEqual(
+      wholeOutcome({ status: 'ERROR', toolVersion: 'eslint 9.17.0', error: 'web: no TypeScript source file to read the ESLint config for' }),
+    );
   });
 
   const unreadable = (/** @type {string} */ reason) => `web: eslint report cannot be read: ${reason}`;
+  // reportPath: whether the ERROR names the report (it does once eslint has run on the package).
   test.each([
-    { name: 'a report that is not an array', report: {}, error: unreadable('(root): must be array in {}') },
+    {
+      name: 'a config that cannot be printed',
+      tool: fake('v9.17.0', `console.log('Oops!'); console.error('ESLint could not find an eslint.config.(js|mjs|cjs) file.'); process.exit(2);`),
+      error: 'web: eslint --print-config src/app.ts exited 2: ESLint could not find an eslint.config.(js|mjs|cjs) file.',
+      reportPath: false,
+    },
+    {
+      name: 'a config error (exit 2)',
+      tool: eslintTool([], 2, RECIPE_RULES, `console.log('Linting...'); console.error('Oops! Something went wrong!');`),
+      error: 'web: eslint exited 2: Oops! Something went wrong!',
+      reportPath: true,
+    },
+    { name: 'a run that linted no files', tool: eslintTool([], 0), error: 'web: eslint linted no files', reportPath: true },
+    { name: 'exit 1 with no error in the report', tool: eslintTool([lintResult([])], 1), error: 'web: eslint exited 1 but its report lists no error', reportPath: true },
+    { name: 'a report that is not an array', tool: eslintTool({}, 1), error: unreadable('(root): must be array in {}'), reportPath: true },
     {
       name: 'a result without messages',
-      report: [{ filePath: 'src/app.ts', errorCount: 0 }],
+      tool: eslintTool([{ filePath: 'src/app.ts', errorCount: 0 }], 1),
       error: unreadable('/0/messages: is missing in {"filePath":"src/app.ts","errorCount":0}'),
+      reportPath: true,
     },
     {
       name: 'a message without text',
-      report: [{ filePath: 'src/app.ts', messages: [{ ruleId: 'semi', severity: 2, line: 1 }], errorCount: 1 }],
+      tool: eslintTool([{ filePath: 'src/app.ts', messages: [{ ruleId: 'semi', severity: 2, line: 1 }], errorCount: 1 }], 1),
       error: unreadable('/0/messages/0/message: is missing in {"ruleId":"semi","severity":2,"line":1}'),
+      reportPath: true,
     },
-  ])('$name is ERROR', async ({ report, error }) => {
-    const repo = tsRepo({ eslint: eslintTool(report, 1) });
+  ])('$name is ERROR', async ({ tool, error, reportPath }) => {
+    const repo = tsRepo({ eslint: tool });
     const { result, ran } = await repo.gate(only('eslint'));
-    expect(result('eslint')).toMatchObject({
-      status: 'ERROR',
-      error,
-      reportPath: String(ran().reportPath).replace(/result\.json$/, 'eslint/web.eslint.json'),
-    });
+    const report = String(ran().reportPath).replace(/result\.json$/, 'eslint/web.eslint.json');
+    expect(outcome(result('eslint'))).toEqual(
+      wholeOutcome({ status: 'ERROR', toolVersion: 'eslint 9.17.0', error, ...(reportPath ? { reportPath: report } : {}) }),
+    );
   });
 });
 
@@ -335,12 +358,17 @@ if (${r.coverage !== false}) {
 process.exit(${r.code ?? 0});`,
   );
 
-/** A fake vitest that writes `text` verbatim as its JSON results (no file when undefined) and exits `code`. */
-const vitestWrites = (/** @type {string | undefined} */ text, /** @type {number} */ code) =>
+/**
+ * A fake vitest that writes `text` verbatim as its JSON results (no file when undefined), prints
+ * "Running tests" to stdout and `stderr` (if given) to stderr, and exits `code`.
+ * @param {string | undefined} text @param {number} code @param {string} [stderr]
+ */
+const vitestWrites = (text, code, stderr) =>
   fake(
     'vitest/2.1.8 win32-x64 node-v24.18.0',
     `const text = ${JSON.stringify(text ?? null)};
 if (text !== null) fs.writeFileSync(args.find((a) => a.startsWith('--outputFile.json='))?.slice('--outputFile.json='.length), text);
+if (${stderr !== undefined}) { console.log('Running tests'); console.error(${JSON.stringify(stderr ?? '')}); }
 process.exit(${code});`,
   );
 
@@ -431,6 +459,36 @@ describe('vitest', () => {
       expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: ENOENT[^\n]+vitest\.json'\. $/) },
     },
     {
+      name: 'no results file, with output on both streams',
+      text: undefined,
+      code: 1,
+      stderr: 'Startup Error',
+      expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: ENOENT[^\n]+vitest\.json'\. Startup Error$/) },
+    },
+    {
+      name: 'a run with no tests',
+      text: json({ numTotalTests: 0, numFailedTests: 0 }),
+      code: 0,
+      expected: { status: 'ERROR', error: 'web: vitest ran no tests (exit 0); is test discovery broken?' },
+    },
+    {
+      name: 'a passing run that wrote no coverage',
+      text: json({ numTotalTests: 2, numFailedTests: 0 }),
+      code: 0,
+      expected: { status: 'ERROR', error: matching(/^web: vitest passed but wrote no Istanbul coverage \(\.metrics\/quality-gates\/[^)]+\/vitest\/web\/coverage\/coverage-final\.json\)$/) },
+    },
+    {
+      name: 'a non-zero exit with every test passing, with output on both streams',
+      text: json({ numTotalTests: 2, numFailedTests: 0, testResults: [] }),
+      code: 1,
+      stderr: 'ERROR: Coverage for lines (50%) does not meet global threshold (80%)',
+      expected: {
+        status: 'FAIL',
+        findings: [{ message: 'vitest exited 1 with 0 failed test(s): ERROR: Coverage for lines (50%) does not meet global threshold (80%)' }],
+        details: { package: 'web', tests: 2, failed: 0 },
+      },
+    },
+    {
       name: 'failed tests without testResults',
       text: json({ numTotalTests: 2, numFailedTests: 1 }),
       code: 1,
@@ -454,8 +512,8 @@ describe('vitest', () => {
       code: 1,
       expected: { status: 'FAIL', findings: [{ message: 'vitest exited 1 with 0 failed test(s): ' }], details: { package: 'web', tests: 2, failed: 0 } },
     },
-  ])('$name', async ({ text, code, expected }) => {
-    const repo = tsRepo({ vitest: vitestWrites(text, code) });
+  ])('$name', async ({ text, code, stderr, expected }) => {
+    const repo = tsRepo({ vitest: vitestWrites(text, code, stderr) });
     const { result, ran } = await repo.gate(only('vitest'));
     const run = ran();
     expect(result('vitest')).toEqual({
