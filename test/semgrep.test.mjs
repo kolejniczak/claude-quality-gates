@@ -140,9 +140,13 @@ describe('semgrep', () => {
 
   test('no report is ERROR naming the file it looked for', async () => {
     const repo = semgrepRepo({ semgrep: semgrep({ text: null }) });
-    const result = (await repo.gate(only)).result('semgrep');
-    const report = join(repo.root, String(result.reportPath));
-    expect(errorOutcome(result)).toEqual(semgrepError(`semgrep report cannot be read: ENOENT: no such file or directory, open '${report}'`));
+    const { result, ran } = await repo.gate(only);
+    const report = join(repo.root, String(ran().reportPath).replace(/result\.json$/, 'semgrep/semgrep.json'));
+    // The run wrote no report, so the outcome does not point at one.
+    expect(errorOutcome(result('semgrep'))).toEqual({
+      ...semgrepError(`semgrep report cannot be read: ENOENT: no such file or directory, open '${report}'`),
+      reportPath: null,
+    });
   });
 
   test('a missing semgrep is ERROR naming the install, even with nothing to scan', async () => {

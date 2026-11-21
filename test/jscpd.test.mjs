@@ -72,8 +72,6 @@ describe('jscpd check: every way it ends in ERROR', () => {
     { name: 'an exit code other than 0 or 1', code: 2, stderr: 'boom\n', error: 'jscpd exited 2: boom' },
     { name: 'an exit code other than 0 or 1, output on both streams', code: 2, stdout: 'scanning\n', stderr: 'boom\n', error: 'jscpd exited 2: scanning\nboom' },
     { name: 'an exit code other than 0 or 1, output on stdout only', code: 2, stdout: 'out\n', error: 'jscpd exited 2: out' },
-    { name: 'no report, exit 1', text: null, code: 1, stdout: 'scanning\n', stderr: 'out of memory\n', error: 'jscpd wrote no report (exit 1): scanning\nout of memory' },
-    { name: 'no report, exit 0', text: null, stderr: 'odd\n', error: 'jscpd wrote no report (exit 0): odd' },
     { name: 'a report that is not JSON', text: 'not json', stderr: 'warn\n', error: `jscpd report cannot be read: Unexpected token 'o', "not json" is not valid JSON` },
     { name: 'counts that disagree', text: report([clone(true)], { sources: 4, newClones: 0 }), error: 'jscpd counts 0 new clone(s) but marks 1 duplicate(s) isNew' },
     { name: 'exit 1 without a new clone', text: report([clone(false)], { sources: 4, newClones: 0 }), code: 1, stderr: 'odd\n', error: 'jscpd exited 1 without a new clone: odd' },
@@ -90,6 +88,14 @@ describe('jscpd check: every way it ends in ERROR', () => {
     const { repo, result } = await runJscpd({ text, code, stdout, stderr });
     const reportPath = `${jscpdDir(repo.root)}/jscpd-report.json`;
     expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'jscpd 5.4.2', reportPath }));
+  });
+
+  test.each([
+    { name: 'no report, exit 1', text: null, code: 1, stdout: 'scanning\n', stderr: 'out of memory\n', error: 'jscpd wrote no report (exit 1): scanning\nout of memory' },
+    { name: 'no report, exit 0', text: null, stderr: 'odd\n', error: 'jscpd wrote no report (exit 0): odd' },
+  ])('$name: ERROR, and no reportPath to the report it did not write', async ({ text, code, stdout, stderr, error }) => {
+    const { result } = await runJscpd({ text, code, stdout, stderr });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'jscpd 5.4.2' }));
   });
 
   test('a commit-mode run has no base commit to compare with', async () => {
