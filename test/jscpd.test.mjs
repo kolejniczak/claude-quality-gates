@@ -39,7 +39,7 @@ const jscpdDir = (root) => {
 };
 
 describe('jscpd check: every way it ends in ERROR', () => {
-  const BAD = 'jscpd report is malformed: ';
+  const BAD = 'jscpd report cannot be read: ';
   test.each([
     { name: 'a report that is not an object', text: 'null', error: `${BAD}(root): must be object in null` },
     { name: 'a report without statistics', text: JSON.stringify({ duplicates: [] }), error: `${BAD}/statistics: is missing in {"duplicates":[]}` },
@@ -70,9 +70,9 @@ describe('jscpd check: every way it ends in ERROR', () => {
       error: `${BAD}/duplicates/0/firstFile/start: is missing in {"name":"${'x'.repeat(191)}`,
     },
     { name: 'an exit code other than 0 or 1', code: 2, stderr: 'boom\n', error: 'jscpd exited 2: boom' },
-    { name: 'an exit code other than 0 or 1, output on both streams', code: 2, stdout: 'scanning\n', stderr: 'boom\n', error: 'jscpd exited 2: boom' },
+    { name: 'an exit code other than 0 or 1, output on both streams', code: 2, stdout: 'scanning\n', stderr: 'boom\n', error: 'jscpd exited 2: scanning\nboom' },
     { name: 'an exit code other than 0 or 1, output on stdout only', code: 2, stdout: 'out\n', error: 'jscpd exited 2: out' },
-    { name: 'a report that is not JSON', text: 'not json', stderr: 'warn\n', error: `jscpd report cannot be read (exit 0): Unexpected token 'o', "not json" is not valid JSON. warn` },
+    { name: 'a report that is not JSON', text: 'not json', stderr: 'warn\n', error: `jscpd report cannot be read: Unexpected token 'o', "not json" is not valid JSON` },
     { name: 'counts that disagree', text: report([clone(true)], { sources: 4, newClones: 0 }), error: 'jscpd counts 0 new clone(s) but marks 1 duplicate(s) isNew' },
     { name: 'exit 1 without a new clone', text: report([clone(false)], { sources: 4, newClones: 0 }), code: 1, stderr: 'odd\n', error: 'jscpd exited 1 without a new clone: odd' },
     {
@@ -81,7 +81,7 @@ describe('jscpd check: every way it ends in ERROR', () => {
       code: 1,
       stdout: 'scanned\n',
       stderr: 'odd\n',
-      error: 'jscpd exited 1 without a new clone: odd',
+      error: 'jscpd exited 1 without a new clone: scanned\nodd',
     },
     { name: 'exit 0 with a new clone', text: report([clone(true)], { sources: 4, newClones: 1 }), error: 'jscpd exited 0 with 1 new clone(s)' },
   ])('$name', async ({ text, code, stdout, stderr, error }) => {
