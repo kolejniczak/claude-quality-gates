@@ -5,6 +5,7 @@
 // there) on every outcome. A step
 // that fails ends the check with its ERROR; the check's code does not test for it.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeOrThrow } from './decode.mjs';
@@ -64,8 +65,7 @@ export async function toolStep(ctx, which, body) {
   const { label, command, toolVersion } = await resolved(ctx, which);
   /** @type {string | undefined} */
   let reportFile;
-  /** @type {import('./exec.mjs').ToolRun | undefined} the last run, which a missing report quotes */
-  let lastRun;
+  const runs = lastRuns();
   /** @type {Record<string, unknown> | undefined} what errorDetails set */
   let details;
   /** @type {ToolStep} */
@@ -76,7 +76,7 @@ export async function toolStep(ctx, which, body) {
     },
     async exec(args, { exitCodes, ...options } = {}) {
       const run = await ctx.exec(command, args, options);
-      lastRun = run;
+      runs.saw(run);
       if (outsideTable(exitCodes, run.exitCode)) throw new Stop(`${label} exited ${run.exitCode}: ${outputTail(run)}`);
       return run;
     },
@@ -92,10 +92,10 @@ export async function toolStep(ctx, which, body) {
     },
     readReport(decoder, file) {
       const named = required(reportFile, `${label}: readReport before reportAt`);
-      const run = required(lastRun, `${label}: readReport before exec`);
+      const run = required(runs.last(), `${label}: readReport before exec`);
       return readDecoded({ label, run }, file ?? named, decoder);
     },
-    within: partOf,
+    within: (part, run) => partOf(part, () => runs.within(run)),
   };
   const outcome = await outcomeOf(body, step, (stopped) => withDetails(stopped, details));
   return { ...outcome, toolVersion, ...writtenReport(ctx, reportFile) };
@@ -129,6 +129,33 @@ async function resolved(ctx, which) {
   if (typeof which === 'object') return which;
   const tool = await ctx.tool(which);
   return { label: which, command: tool.command, toolVersion: `${which} ${tool.version}` };
+}
+
+/**
+ * @typedef {{ run?: import('./exec.mjs').ToolRun, outer?: PartRuns }} PartRuns the last run of a
+ *   part, and the part it is in
+ */
+
+/**
+ * The last run, which a missing report quotes. Each part keeps its own, so parts that run side by
+ * side quote their own run; a part with none of its own, and the check outside its parts, quote
+ * the last run of all.
+ */
+function lastRuns() {
+  /** @type {AsyncLocalStorage<PartRuns>} */
+  const parts = new AsyncLocalStorage();
+  /** @type {import('./exec.mjs').ToolRun | undefined} */
+  let last;
+  return {
+    /** @param {import('./exec.mjs').ToolRun} run */
+    saw(run) {
+      last = run;
+      for (let part = parts.getStore(); part; part = part.outer) part.run = run;
+    },
+    last: () => parts.getStore()?.run ?? last,
+    /** @template T @param {() => T} run */
+    within: (run) => parts.run({ outer: parts.getStore() }, run),
+  };
 }
 
 /**

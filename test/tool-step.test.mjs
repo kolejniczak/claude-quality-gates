@@ -31,6 +31,14 @@ function fakeContext(run = {}, write) {
   return { ctx, calls, outDir };
 }
 
+/** A fake context whose every run says its first argument on stderr, and writes no report. */
+function sayingContext() {
+  const { ctx, outDir } = fakeContext();
+  /** @param {string[]} command @param {string[]} args */
+  const exec = (command, args) => ctx.exec(command, args).then((run) => ({ ...run, stderr: args[0] }));
+  return { ctx: { ...ctx, exec }, outDir };
+}
+
 /** A fake exec's report writer: writes `text` to the path after --output. @param {string} text */
 const writes = (text) => (/** @type {{ args: string[] }} */ { args }) => writeFileSync(args[args.indexOf('--output') + 1], text);
 
@@ -338,6 +346,46 @@ describe('toolStep', () => {
         }),
       );
       expect(outcome).toEqual({ status: 'ERROR', error: 'commits scan: semgrep wrote no report (exit 0): odd', toolVersion: 'semgrep 1.2.3' });
+    });
+
+    test('parts that run side by side each quote their own run when their report is missing', async () => {
+      const { ctx, outDir } = sayingContext();
+      /** @type {() => void} */
+      let secondRan = () => {};
+      const second = new Promise((resolve) => (secondRan = () => resolve(undefined)));
+      const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+        step.reportAt('semgrep.json');
+        await Promise.all([
+          step.within('first', async () => {
+            await step.exec(['first']);
+            await second;
+            return step.readReport(report, join(outDir, 'first.json'));
+          }),
+          step.within('second', async () => {
+            await step.exec(['second']);
+            secondRan();
+          }),
+        ]);
+        return { status: 'PASS' };
+      });
+      expect(outcome).toEqual({ status: 'ERROR', error: 'first: semgrep wrote no report (exit 0): first', toolVersion: 'semgrep 1.2.3' });
+    });
+
+    test("a part with no run of its own quotes the check's last run, and after the parts the check quotes the last of theirs", async () => {
+      const { ctx, outDir } = sayingContext();
+      /** @type {string[]} */
+      const errors = [];
+      const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+        step.reportAt('semgrep.json');
+        await step.exec(['whole']);
+        await step.within('reading', () => step.readReport(report, join(outDir, 'missing.json'))).catch((/** @type {Error} */ e) => errors.push(e.message));
+        await step.within('scan', () => step.exec(['scan']));
+        return { status: 'PASS', details: step.readReport(report) };
+      });
+      expect([errors, outcome]).toEqual([
+        ['reading: semgrep wrote no report (exit 0): whole'],
+        { status: 'ERROR', error: 'semgrep wrote no report (exit 0): scan', toolVersion: 'semgrep 1.2.3' },
+      ]);
     });
   });
 
