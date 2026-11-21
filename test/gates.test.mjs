@@ -37,6 +37,7 @@ fs.writeFileSync(path.join(out, 'demo.cobertura.xml'), xml);
 ${print}
 process.exit(${exitCode});`;
 const DOTNET = 'dotnet 10.0.400';
+const JSCPD_REPORT = matching(/^\.metrics\/quality-gates\/[\d_-]+-manual\/jscpd\/jscpd-report\.json$/);
 const COVERAGE_DIR = matching(/^\.metrics\/quality-gates\/[\d_-]+-manual\/dotnet-tests\/coverage$/);
 
 const only = (/** @type {string} */ checks) => ['--mode', 'manual', '--only', checks];
@@ -416,7 +417,14 @@ describe('jscpd', () => {
     const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
-    expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: 'jscpd report cannot be read: /duplicates/0/firstFile: is missing in {"lines":12,"isNew":true}' });
+    expect(outcome(result('jscpd'))).toEqual(
+      wholeOutcome({
+        status: 'ERROR',
+        error: 'jscpd report cannot be read: /duplicates/0/firstFile: is missing in {"lines":12,"isNew":true}',
+        toolVersion: 'jscpd 5.4.2',
+        reportPath: JSCPD_REPORT,
+      }),
+    );
   });
 });
 
