@@ -96,7 +96,9 @@ describe('tsc', () => {
         for (const file of projectFiles) r.write(`web/${file}`, '{}\n');
       },
     });
-    expect((await repo.gate(only('tsc'))).result('tsc')).toMatchObject({ status: 'PASS', details: { package: 'web', projects } });
+    expect(outcome((await repo.gate(only('tsc'))).result('tsc'))).toEqual(
+      wholeOutcome({ status: 'PASS', toolVersion: 'typescript 5.6.3', details: { package: 'web', projects } }),
+    );
   });
 
   const TYPE_ERROR = 'src/app.ts(1,14): error TS2322: Bad.';
@@ -368,7 +370,9 @@ describe('prettier', () => {
       { locked: WITH_PRETTIER },
     );
     const { result } = await unformatted.gate(only('prettier'));
-    expect(result('prettier')).toMatchObject({ status: 'FAIL', toolVersion: 'prettier 3.4.2', findings: [{ file: 'web/src/app.ts', message: 'not formatted with Prettier' }] });
+    expect(outcome(result('prettier'))).toEqual(
+      wholeOutcome({ status: 'FAIL', toolVersion: 'prettier 3.4.2', findings: [{ file: 'web/src/app.ts', message: 'not formatted with Prettier' }], details: { package: 'web' } }),
+    );
     expect(unformatted.calls('prettier').at(-1)).toEqual(['--check', '.']);
   });
 
