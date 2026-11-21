@@ -138,9 +138,9 @@ describe('gitleaks', () => {
   test('is ERROR when a scan writes no report', async () => {
     const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(null, 0, 'scanning commits\n', 'odd\n') } });
     changeCalcLine(repo, 5);
-    const { result, ran } = await repo.gate(only('gitleaks'));
-    const report = join(repo.root, String(ran().reportPath).replace(/result\.json$/, 'gitleaks/scans/commits.json'));
-    const error = `commits scan: gitleaks report cannot be read: ENOENT: no such file or directory, open '${report}'`;
+    const { result } = await repo.gate(only('gitleaks'));
+    // The tool step's "wrote no report", which quotes the run.
+    const error = 'commits scan: gitleaks wrote no report (exit 0): scanning commits\nodd';
     expect(outcome(result('gitleaks'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'gitleaks 8.30.1', error }));
   });
 

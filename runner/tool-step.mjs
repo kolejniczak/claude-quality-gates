@@ -27,8 +27,9 @@ import { parseJson } from './json.mjs';
  * @property {(run: import('./exec.mjs').ToolRun) => string} quote what an ERROR quotes from the
  *   run, for a check that writes its own message
  * @property {<T>(decoder: import('./decode.mjs').Decoder<T>, file?: string) => T} readReport the
- *   report at reportAt (or at `file`, a part's own report), decoded; one that cannot be read or
- *   decoded ends the check with ERROR. Either form before reportAt is a mistake in the check
+ *   report at reportAt (or at `file`, a part's own report), decoded; one the last run did not
+ *   write, or one that cannot be read or decoded, ends the check with ERROR. Either form before
+ *   reportAt or before exec is a mistake in the check
  * @property {(error: string) => never} fail ends the check with this ERROR, for a check that finds
  *   the failure in the tool's output itself
  * @property {(skipReason: string) => never} skip ends the check with this SKIP, for a check whose
@@ -60,6 +61,8 @@ export async function toolStep(ctx, which, body) {
   const { label, command, toolVersion } = await resolved(ctx, which);
   /** @type {string | undefined} */
   let reportFile;
+  /** @type {import('./exec.mjs').ToolRun | undefined} the last run, which a missing report quotes */
+  let lastRun;
   /** @type {ToolStep} */
   const step = {
     reportAt(file) {
@@ -68,6 +71,7 @@ export async function toolStep(ctx, which, body) {
     },
     async exec(args, { exitCodes, ...options } = {}) {
       const run = await ctx.exec(command, args, options);
+      lastRun = run;
       if (outsideTable(exitCodes, run.exitCode)) throw new Stop(`${label} exited ${run.exitCode}: ${outputTail(run)}`);
       return run;
     },
@@ -80,7 +84,8 @@ export async function toolStep(ctx, which, body) {
     },
     readReport(decoder, file) {
       if (reportFile === undefined) throw new Error(`${label}: readReport before reportAt`);
-      return readDecoded(label, file ?? reportFile, decoder);
+      if (lastRun === undefined) throw new Error(`${label}: readReport before exec`);
+      return readDecoded({ label, run: lastRun }, file ?? reportFile, decoder);
     },
     within: partOf,
   };
@@ -147,12 +152,15 @@ async function outcomeOf(body, step) {
 }
 
 /**
- * The report in `file`, decoded; one that cannot be read stops the check.
+ * The report in `file`, decoded. A report the run did not write, or one that cannot be read,
+ * stops the check; a missing one quotes the run that should have written it.
  * @template T
- * @param {string} label @param {string} file @param {import('./decode.mjs').Decoder<T>} decoder
+ * @param {{ label: string, run: import('./exec.mjs').ToolRun }} writer the tool and its last run
+ * @param {string} file @param {import('./decode.mjs').Decoder<T>} decoder
  * @returns {T}
  */
-function readDecoded(label, file, decoder) {
+function readDecoded({ label, run }, file, decoder) {
+  if (!existsSync(file)) throw new Stop(`${label} wrote no report (exit ${run.exitCode}): ${outputTail(run)}`);
   try {
     return decodeOrThrow(decoder, parseJson(readFileSync(file, 'utf8')));
   } catch (e) {
