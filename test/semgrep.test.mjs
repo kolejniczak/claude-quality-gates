@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { gateRepo, TS_AT_ROOT } from './support/gate-repo.mjs';
 import { anyOf, matching } from './support/match.mjs';
@@ -138,15 +137,11 @@ describe('semgrep', () => {
     expect(errorOutcome(await semgrepCheck({ text: 'not json' }))).toEqual(semgrepError(`semgrep report cannot be read: Unexpected token 'o', "not json" is not valid JSON`));
   });
 
-  test('no report is ERROR naming the file it looked for', async () => {
-    const repo = semgrepRepo({ semgrep: semgrep({ text: null }) });
-    const { result, ran } = await repo.gate(only);
-    const report = join(repo.root, String(ran().reportPath).replace(/result\.json$/, 'semgrep/semgrep.json'));
+  test('no report is ERROR quoting the exit code and the output of the run', async () => {
+    const repo = semgrepRepo({ semgrep: semgrep({ text: null, stdout: 'scanning\n', stderr: 'odd\n' }) });
+    const { result } = await repo.gate(only);
     // The run wrote no report, so the outcome does not point at one.
-    expect(errorOutcome(result('semgrep'))).toEqual({
-      ...semgrepError(`semgrep report cannot be read: ENOENT: no such file or directory, open '${report}'`),
-      reportPath: null,
-    });
+    expect(errorOutcome(result('semgrep'))).toEqual({ ...semgrepError('semgrep wrote no report (exit 0): scanning\nodd'), reportPath: null });
   });
 
   test('a missing semgrep is ERROR naming the install, even with nothing to scan', async () => {

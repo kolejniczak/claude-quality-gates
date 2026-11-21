@@ -5,7 +5,7 @@ import { validate } from './json-schema.mjs';
 import { errorMessage } from './exec.mjs';
 import { parseJson } from './json.mjs';
 
-export const CONFIG_PATH = '.claude/quality-gates.json';
+const CONFIG_PATH = '.claude/quality-gates.json';
 const SCHEMA = parseJson(readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8'));
 
 /**
@@ -163,7 +163,7 @@ export function gatedPaths(stacks) {
 }
 
 /** @param {unknown} value @returns {string} */
-export function canonicalJson(value) {
+function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value && typeof value === 'object') {
     const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -173,4 +173,4 @@ export function canonicalJson(value) {
 }
 
 /** @param {string} text */
-export const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');

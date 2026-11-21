@@ -72,7 +72,6 @@ async function testPackage(ctx, pkg, step) {
     ],
     { cwd: pkg.dir },
   );
-  if (!existsSync(resultsFile)) step.fail(`vitest (exit ${run.exitCode}) wrote no results: ${step.quote(run)}`);
   const results = step.readReport(vitestResults);
   const total = results.numTotalTests;
   const failed = results.numFailedTests;

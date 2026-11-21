@@ -15,15 +15,6 @@ export const parseJson = (text) => /** @type {unknown} */ (JSON.parse(text));
  */
 export const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/**
- * An object whose listed properties are arrays: the envelope of a tool report.
- * @template {string} K
- * @param {unknown} value
- * @param {K[]} keys
- * @returns {value is Record<string, unknown> & Record<K, unknown[]>}
- */
-export const hasArrays = (value, keys) => isObject(value) && keys.every((k) => Array.isArray(value[k]));
-
 /** @param {unknown} value @returns {string | undefined} */
 export const asString = (value) => (typeof value === 'string' ? value : undefined);
 
@@ -31,35 +22,67 @@ export const asString = (value) => (typeof value === 'string' ? value : undefine
 export const isString = (value) => typeof value === 'string';
 /** @param {unknown} value @returns {value is number} */
 export const isNumber = (value) => typeof value === 'number';
-/** @param {unknown} value @returns {value is boolean} */
-export const isBoolean = (value) => typeof value === 'boolean';
-
-/** @typedef {(value: unknown) => boolean} Check a test of one field's shape */
 
 /**
- * Absent, or what `check` accepts: an optional field that is present must be valid.
- * @param {Check} check
- * @returns {Check}
+ * JSON with comments and trailing commas, as tsconfig allows.
+ * @param {string} text
+ * @returns {unknown}
  */
-export const optional = (check) => (value) => value === undefined || check(value);
+export function parseJsonc(text) {
+  let out = '';
+  for (let i = 0; i < text.length; ) {
+    const [kept, next] = jsoncToken(text, i);
+    out += kept;
+    i = next;
+  }
+  return parseJson(out.replace(/,(\s*[}\]])/g, '$1'));
+}
+
+/** @typedef {[kept: string, next: number]} Token the text to keep, and the index after the token */
 
 /**
- * Null, or what `check` accepts.
- * @param {Check} check
- * @returns {Check}
+ * The token at `i`: a string, a comment, or one other character.
+ * @param {string} text
+ * @param {number} i
+ * @returns {Token}
  */
-export const nullable = (check) => (value) => value === null || check(value);
+function jsoncToken(text, i) {
+  if (text[i] === '"') return stringToken(text, i);
+  if (text.startsWith('//', i)) return lineComment(text, i);
+  if (text.startsWith('/*', i)) return blockComment(text, i);
+  return [text[i], i + 1];
+}
 
 /**
- * An array whose every item `check` accepts.
- * @param {Check} check
- * @returns {Check}
+ * A string, kept whole: a backslash escapes the next character, so `\"` does not end it.
+ * @param {string} text
+ * @param {number} start the opening quote
+ * @returns {Token}
  */
-export const listOf = (check) => (value) => Array.isArray(value) && value.every((v) => check(v));
+function stringToken(text, start) {
+  let i = start + 1;
+  while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+  return [text.slice(start, i + 1), i + 1];
+}
 
 /**
- * Absent, or a string.
- * @param {unknown} value
- * @returns {value is string | undefined}
+ * A line comment, dropped up to its newline, which is kept.
+ * @param {string} text
+ * @param {number} start
+ * @returns {Token}
  */
-export const optionalString = (value) => value === undefined || typeof value === 'string';
+function lineComment(text, start) {
+  const end = text.indexOf('\n', start);
+  return ['\n', end < 0 ? text.length : end + 1];
+}
+
+/**
+ * A block comment, dropped. One that is never closed drops the rest of the text.
+ * @param {string} text
+ * @param {number} start
+ * @returns {Token}
+ */
+function blockComment(text, start) {
+  const end = text.indexOf('*/', start + 2);
+  return ['', end < 0 ? text.length : end + 2];
+}

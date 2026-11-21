@@ -137,17 +137,22 @@ describe('toolStep', () => {
     expect(outcome).toEqual({ status: 'ERROR', error, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
   });
 
-  test('a report the run did not write is ERROR naming the file', async () => {
-    const { ctx, outDir } = fakeContext();
-    const outcome = await toolStep(ctx, 'semgrep', (step) => {
+  test('a report the run did not write is ERROR quoting the exit code and the output of the last run', async () => {
+    const { ctx } = fakeContext({ exitCode: 3, stdout: 'scanning\n', stderr: 'out of memory\n' });
+    const outcome = await toolStep(ctx, 'semgrep', async (step) => {
       step.reportAt('semgrep.json');
+      await step.exec(['--version']);
+      await step.exec(['scan']);
       return { status: 'PASS', details: step.readReport(report) };
     });
-    expect(outcome).toEqual({
-      status: 'ERROR',
-      error: `semgrep report cannot be read: ENOENT: no such file or directory, open '${join(outDir, 'semgrep.json')}'`,
-      toolVersion: 'semgrep 1.2.3',
-    });
+    expect(outcome).toEqual({ status: 'ERROR', error: 'semgrep wrote no report (exit 3): scanning\nout of memory', toolVersion: 'semgrep 1.2.3' });
+  });
+
+  test('readReport before any run is a mistake in the check, and throws', async () => {
+    const { ctx } = fakeContext();
+    await expect(toolStep(ctx, 'semgrep', (step) => (step.reportAt('semgrep.json'), { status: 'PASS', details: step.readReport(report) }))).rejects.toThrow(
+      new Error('semgrep: readReport before exec'),
+    );
   });
 
   test.each([
@@ -265,6 +270,18 @@ describe('toolStep', () => {
         }),
       );
       expect(outcome).toEqual({ status: 'ERROR', error: 'commits scan: semgrep report cannot be read: (root): must be object in []', toolVersion: 'semgrep 1.2.3' });
+    });
+
+    test("a part's report the run did not write is ERROR naming the part", async () => {
+      const { ctx, outDir } = fakeContext({ exitCode: 0, stderr: 'odd' });
+      const outcome = await toolStep(ctx, 'semgrep', (step) =>
+        step.within('commits scan', async () => {
+          step.reportAt('semgrep.json');
+          await step.exec([]);
+          return { status: 'PASS', details: step.readReport(report, join(outDir, 'scans-commits.json')) };
+        }),
+      );
+      expect(outcome).toEqual({ status: 'ERROR', error: 'commits scan: semgrep wrote no report (exit 0): odd', toolVersion: 'semgrep 1.2.3' });
     });
   });
 
