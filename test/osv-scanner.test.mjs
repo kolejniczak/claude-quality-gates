@@ -35,8 +35,8 @@ describe('osv-scanner check: exit codes, and reports it cannot read', () => {
   const CANNOT = 'osv-scanner report cannot be read: ';
   const PACKAGE = `${CANNOT}/results/0/packages/0`;
   test.each([
-    { name: 'an unknown exit code, with stderr', code: 2, stderr: 'boom\n', stdout: 'ignored\n', error: 'osv-scanner exited 2: boom' },
-    { name: 'an unknown exit code, falling back to stdout', code: 3, stdout: 'out\n', error: 'osv-scanner exited 3: out' },
+    { name: 'an unknown exit code, quoting stdout then stderr', code: 2, stderr: 'boom\n', stdout: 'scanning\n', error: 'osv-scanner exited 2: scanning\nboom' },
+    { name: 'an unknown exit code, with only stdout', code: 3, stdout: 'out\n', error: 'osv-scanner exited 3: out' },
     {
       name: 'exit 128: no packages',
       code: 128,
