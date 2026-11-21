@@ -491,13 +491,13 @@ describe('vitest', () => {
       // The regex covers only V8's JSON.parse message, whose wording can change with Node.
       expected: { status: 'ERROR', error: matching(/^web: vitest report cannot be read: [^\n]+$/) },
     },
-    { name: 'no results file', text: undefined, code: 1, expected: { status: 'ERROR', error: 'web: vitest (exit 1) wrote no results: ', reportPath: null } },
+    { name: 'no results file', text: undefined, code: 1, expected: { status: 'ERROR', error: 'web: vitest wrote no report (exit 1): ', reportPath: null } },
     {
       name: 'no results file, with output on both streams',
       text: undefined,
       code: 1,
       stderr: 'Startup Error',
-      expected: { status: 'ERROR', error: 'web: vitest (exit 1) wrote no results: Running tests\nStartup Error', reportPath: null },
+      expected: { status: 'ERROR', error: 'web: vitest wrote no report (exit 1): Running tests\nStartup Error', reportPath: null },
     },
     {
       name: 'a run with no tests',

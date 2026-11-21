@@ -108,19 +108,20 @@ function runPackage(ctx, pkg, tool, plan) {
 }
 
 /**
- * Writes the package's StrykerJS config, runs it and judges the report. A run that wrote no
- * report is judged by what it printed.
+ * Writes the package's StrykerJS config, runs it and judges the report. A run that says it found
+ * no mutant writes no report, so it is judged by what it printed.
  * @param {PackageRun} job @param {import('../tool-step.mjs').ToolStep} step
  * @returns {Promise<Outcome>}
  */
 async function mutatePackage(job, step) {
   const { ctx, pkg, plan, layout, dir } = job;
   mkdirSync(dir, { recursive: true });
-  const reportFile = step.reportAt(relative(ctx.outDir, reportFileIn(dir)));
+  step.reportAt(relative(ctx.outDir, reportFileIn(dir)));
   const configFile = join(dir, 'stryker.config.json');
   writeFileSync(configFile, `${JSON.stringify(strykerConfig(job), null, 2)}\n`);
   const run = await step.exec(['run', configFile], { exitCodes: [0, BREAK], cwd: layout.cwd });
-  if (!existsSync(reportFile)) return withoutReport(job, run, step);
+  const instrumented = zeroMutantFiles(run);
+  if (instrumented !== undefined) return withoutMutants(job, instrumented);
   const outcome = evaluateMutation({
     tool: 'StrykerJS',
     report: step.readReport(unknown),
@@ -208,17 +209,25 @@ function vitestOption({ ctx, pkg, layout }) {
 }
 
 /**
- * With nothing to mutate, StrykerJS still starts its dry run, finds no related test and stops
- * without a report. Its instrumenter has already said how many files it instrumented with no
- * mutant, and the mutation module judges that count. Without that line the missing report is ERROR.
- * @param {PackageRun} job @param {import('../exec.mjs').ToolRun} run @param {import('../tool-step.mjs').ToolStep} step
+ * How many files StrykerJS's instrumenter says it instrumented with no mutant; undefined when it
+ * does not say so. With nothing to mutate, StrykerJS still starts its dry run, finds no related
+ * test and stops without a report, so this line is all there is to judge.
+ * @param {import('../exec.mjs').ToolRun} run
+ */
+function zeroMutantFiles(run) {
+  const instrumented = /Instrumented (\d+) source file\(s\) with 0 mutant\(s\)/.exec(`${run.stdout}\n${run.stderr}`);
+  return instrumented ? Number(instrumented[1]) : undefined;
+}
+
+/**
+ * The outcome of a run that found no mutant in `instrumented` files: the mutation module judges
+ * that count.
+ * @param {PackageRun} job @param {number} instrumented
  * @returns {Outcome}
  */
-function withoutReport(job, run, step) {
-  const instrumented = /Instrumented (\d+) source file\(s\) with 0 mutant\(s\)/.exec(`${run.stdout}\n${run.stderr}`);
-  if (!instrumented) return step.fail(`StrykerJS wrote no report (exit ${run.exitCode}): ${step.quote(run)}`);
+function withoutMutants(job, instrumented) {
   const { ctx, plan } = job;
-  const outcome = evaluateZeroMutants({ tool: 'StrykerJS', instrumented: Number(instrumented[1]), requested: plan.files, audit: auditFiles(ctx, 'typescript', plan.files) });
+  const outcome = evaluateZeroMutants({ tool: 'StrykerJS', instrumented, requested: plan.files, audit: auditFiles(ctx, 'typescript', plan.files) });
   return withPackage(job, outcome);
 }
 
