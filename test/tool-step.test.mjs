@@ -150,9 +150,12 @@ describe('toolStep', () => {
     });
   });
 
-  test('readReport before reportAt is a mistake in the check, and throws', async () => {
+  test.each([
+    { name: "reportAt's file", file: undefined },
+    { name: "a part's own file", file: join(tmpdir(), 'scans-commits.json') },
+  ])('readReport of $name before reportAt is a mistake in the check, and throws', async ({ file }) => {
     const { ctx } = fakeContext();
-    await expect(toolStep(ctx, 'semgrep', (step) => ({ status: 'PASS', details: step.readReport(report) }))).rejects.toThrow(
+    await expect(toolStep(ctx, 'semgrep', (step) => ({ status: 'PASS', details: step.readReport(report, file) }))).rejects.toThrow(
       new Error('semgrep: readReport before reportAt'),
     );
   });
@@ -256,6 +259,7 @@ describe('toolStep', () => {
       const scan = join(outDir, 'scans-commits.json');
       const outcome = await toolStep(ctx, 'semgrep', (step) =>
         step.within('commits scan', async () => {
+          step.reportAt('semgrep.json');
           await step.exec(['--output', scan], { exitCodes: [0] });
           return { status: 'PASS', details: step.readReport(report, scan) };
         }),

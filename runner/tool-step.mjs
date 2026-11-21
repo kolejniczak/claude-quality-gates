@@ -28,7 +28,7 @@ import { parseJson } from './json.mjs';
  *   run, for a check that writes its own message
  * @property {<T>(decoder: import('./decode.mjs').Decoder<T>, file?: string) => T} readReport the
  *   report at reportAt (or at `file`, a part's own report), decoded; one that cannot be read or
- *   decoded ends the check with ERROR
+ *   decoded ends the check with ERROR. Either form before reportAt is a mistake in the check
  * @property {(error: string) => never} fail ends the check with this ERROR, for a check that finds
  *   the failure in the tool's output itself
  * @property {(skipReason: string) => never} skip ends the check with this SKIP, for a check whose
@@ -78,9 +78,9 @@ export async function toolStep(ctx, which, body) {
     skip(skipReason) {
       throw new Stop(skipReason, { status: 'SKIP', skipReason });
     },
-    readReport(decoder, file = reportFile) {
-      if (file === undefined) throw new Error(`${label}: readReport before reportAt`);
-      return readDecoded(label, file, decoder);
+    readReport(decoder, file) {
+      if (reportFile === undefined) throw new Error(`${label}: readReport before reportAt`);
+      return readDecoded(label, file ?? reportFile, decoder);
     },
     within: partOf,
   };
