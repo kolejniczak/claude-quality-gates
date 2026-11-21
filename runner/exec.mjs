@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
-import { KILL_SETTLE_MS, killProcessTree } from './process-tree.mjs';
+import { killProcessTree } from './process-tree.mjs';
 
 /**
  * Global tools the plugin pins, with how to install the pinned version. The runner never
@@ -88,8 +88,6 @@ function isFile(p) {
 
 /** How long a timed-out run waits for its process to close after the kill before giving up on it. */
 export const KILL_GRACE_MS = 3000;
-
-export { KILL_SETTLE_MS };
 
 /**
  * Run a command with a timeout. A timeout kills the whole process tree, and when the tree kill
