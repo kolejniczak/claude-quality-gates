@@ -1,9 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tail, errorMessage } from '../exec.mjs';
 import { git } from '../git.mjs';
-import { decodeOrThrow, listOf, number, optional, shape, string } from '../decode.mjs';
-import { parseJson } from '../json.mjs';
+import { listOf, number, optional, shape, string } from '../decode.mjs';
+import { toolStep } from '../tool-step.mjs';
 
 // Gitleaks exits 1 for a scan error as well as for leaks by default; --exit-code 2 tells them apart.
 const LEAKS = 2;
@@ -40,38 +39,70 @@ export const gitleaks = {
   name: 'gitleaks',
   kind: 'change-scoped',
   applies: () => true,
-  async run(ctx) {
-    // Resolve the tool first: an empty scope must not hide a missing or wrong tool.
-    const tool = await ctx.tool('gitleaks');
-    const toolVersion = `gitleaks ${tool.version}`;
-    const scans = plan(ctx);
-    if (scans.length === 0) {
-      const skipReason = ctx.scope.mode === 'manual' ? 'no commits and no uncommitted files in scope' : 'no commits in the push scope';
-      return { status: 'SKIP', skipReason, toolVersion };
-    }
-    const config = join(ctx.repoRoot, '.gitleaks.toml');
-    const common = ['--no-banner', '--redact', '--report-format', 'json', '--exit-code', String(LEAKS)];
-    if (existsSync(config)) common.push('--config', config);
-    const scanDir = join(ctx.outDir, 'scans');
-    mkdirSync(scanDir, { recursive: true });
-    const reportFile = join(ctx.outDir, 'gitleaks.json');
-    const base = { toolVersion, reportPath: ctx.rel(reportFile) };
-
-    /** @type {Map<string, Leak>} */
-    const leaks = new Map();
-    for (const scan of scans) {
-      const scanReport = join(scanDir, `${scan.name}.json`);
-      const run = await ctx.exec(tool.command, [...scan.args, ...common, '--report-path', scanReport, '--', scan.target], { env: { ...process.env, ...GIT_ENV } });
-      const found = readScan(run, scanReport);
-      if (typeof found === 'string') return { ...base, status: 'ERROR', error: `${scan.name} scan: ${found}` };
-      // `||`, not `??`: a report can hold Fingerprint "", and every such leak would share that key.
-      for (const l of found) leaks.set(l.Fingerprint || `${l.Commit}:${l.File}:${l.RuleID}:${l.StartLine}`, l);
-    }
-    writeFileSync(reportFile, `${JSON.stringify([...leaks.values()], null, 2)}\n`);
-    const findings = [...leaks.values()].map(toFinding);
-    return { ...base, status: findings.length ? 'FAIL' : 'PASS', findings, details: { scans: scans.map((s) => s.name) } };
-  },
+  // The tool step resolves gitleaks first: an empty scope must not hide a missing or wrong tool.
+  run: (ctx) => toolStep(ctx, 'gitleaks', (step) => scanAll(ctx, step)),
 };
+
+/**
+ * Runs every scan the scope needs and merges their leaks into one report; SKIP when there is
+ * nothing to scan.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @param {import('../tool-step.mjs').ToolStep} step
+ * @returns {Promise<import('../run.mjs').Outcome>}
+ */
+async function scanAll(ctx, step) {
+  const scans = plan(ctx);
+  if (scans.length === 0) {
+    const skipReason = ctx.scope.mode === 'manual' ? 'no commits and no uncommitted files in scope' : 'no commits in the push scope';
+    return { status: 'SKIP', skipReason };
+  }
+  const common = commonArgs(ctx.repoRoot);
+  const scanDir = join(ctx.outDir, 'scans');
+  mkdirSync(scanDir, { recursive: true });
+  const reportFile = step.reportAt('gitleaks.json');
+
+  /** @type {Map<string, Leak>} */
+  const leaks = new Map();
+  for (const scan of scans) {
+    const found = await step.within(`${scan.name} scan`, () => runScan(step, scan, common, join(scanDir, `${scan.name}.json`)));
+    // `||`, not `??`: a report can hold Fingerprint "", and every such leak would share that key.
+    for (const l of found) leaks.set(l.Fingerprint || `${l.Commit}:${l.File}:${l.RuleID}:${l.StartLine}`, l);
+  }
+  writeFileSync(reportFile, `${JSON.stringify([...leaks.values()], null, 2)}\n`);
+  const findings = [...leaks.values()].map(toFinding);
+  return { status: findings.length ? 'FAIL' : 'PASS', findings, details: { scans: scans.map((s) => s.name) } };
+}
+
+/**
+ * The flags every scan takes: JSON, redacted, leaks as exit 2, and the repo's config if it has one.
+ * @param {string} repoRoot
+ */
+function commonArgs(repoRoot) {
+  const config = join(repoRoot, '.gitleaks.toml');
+  const common = ['--no-banner', '--redact', '--report-format', 'json', '--exit-code', String(LEAKS)];
+  if (existsSync(config)) common.push('--config', config);
+  return common;
+}
+
+/**
+ * The leaks one gitleaks scan reported. A run whose result cannot be trusted (an ERR it logged, or
+ * an exit code its report contradicts) ends the check with ERROR.
+ * @param {import('../tool-step.mjs').ToolStep} step
+ * @param {Scan} scan
+ * @param {string[]} common
+ * @param {string} scanReport
+ * @returns {Promise<Leak[]>}
+ */
+async function runScan(step, scan, common, scanReport) {
+  const args = [...scan.args, ...common, '--report-path', scanReport, '--', scan.target];
+  const run = await step.exec(args, { exitCodes: [0, LEAKS], env: { ...process.env, ...GIT_ENV } });
+  const logged = LOGGED_ERROR.exec(`${run.stderr}\n${run.stdout}`.replace(ANSI, ''));
+  if (logged) step.fail(`gitleaks logged an error, so its result is not trusted: ${logged[1].trim()}`);
+  const leaks = step.readReport(gitleaksReport, scanReport);
+  if (run.exitCode === 0 && leaks.length > 0) step.fail(`gitleaks exited 0 but its report lists ${leaks.length} leak(s)`);
+  if (run.exitCode === LEAKS && leaks.length === 0) step.fail('gitleaks reported leaks but its report lists none');
+  return leaks;
+}
 
 /**
  * What to scan. A commit scans the index; a push the pushed commits; a manual run the commits and
@@ -101,7 +132,6 @@ function plan(ctx) {
   return scans;
 }
 
-
 /**
  * A leak as a finding: line 0 means no line, and an empty commit means uncommitted work.
  * @param {Leak} l
@@ -114,31 +144,3 @@ const toFinding = (l) => ({
   commit: l.Commit || undefined,
   message: `${l.RuleID}: ${l.Description || 'secret'}${l.Commit ? ` (commit ${l.Commit.slice(0, 12)})` : ' (uncommitted)'}`,
 });
-
-/**
- * The gitleaks report, checked: an array whose every leak has RuleID, File and StartLine. A
- * malformed one throws, naming the first bad field.
- * @param {string} text
- */
-const readReport = (text) => decodeOrThrow(gitleaksReport, parseJson(text));
-
-/**
- * The leaks one gitleaks run reported, or why its result cannot be trusted.
- * @param {import('../exec.mjs').ToolRun} run
- * @param {string} reportFile
- * @returns {Leak[] | string}
- */
-function readScan(run, reportFile) {
-  if (run.exitCode !== 0 && run.exitCode !== LEAKS) return `gitleaks exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}`;
-  const logged = LOGGED_ERROR.exec(`${run.stderr}\n${run.stdout}`.replace(ANSI, ''));
-  if (logged) return `gitleaks logged an error, so its result is not trusted: ${logged[1].trim()}`;
-  let leaks;
-  try {
-    leaks = readReport(readFileSync(reportFile, 'utf8'));
-  } catch (e) {
-    return `gitleaks report cannot be read: ${errorMessage(e)}`;
-  }
-  if (run.exitCode === 0 && leaks.length > 0) return `gitleaks exited 0 but its report lists ${leaks.length} leak(s)`;
-  if (run.exitCode === LEAKS && leaks.length === 0) return 'gitleaks reported leaks but its report lists none';
-  return leaks;
-}
