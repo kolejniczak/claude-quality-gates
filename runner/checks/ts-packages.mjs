@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { underPath } from '../glob.mjs';
 import { resolveNodeTool } from '../node-tools.mjs';
+import { toolStep } from '../tool-step.mjs';
 
 /**
  * @typedef {{ path: string, dir: string, changed: string[], deleted: string[] }} TsPackage
@@ -33,6 +34,21 @@ export function tsPackages(ctx) {
  */
 export function packageTool(ctx, pkg, npmName, bin) {
   return resolveNodeTool({ repoRoot: ctx.repoRoot, pkgDir: pkg.dir, pkg: npmName, bin, override: ctx.config.tools[bin]?.command });
+}
+
+/**
+ * Runs `body` for one package through the tool step with the package's tool. Every ERROR the step
+ * writes, and every one the check ends with through `step.fail`, starts with `<package>: `,
+ * written here once.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @param {TsPackage} pkg
+ * @param {{ label: string, tool: { command: string[] }, toolVersion: string }} which
+ *   label: the tool's name in the step's ERRORs
+ * @param {(step: import('../tool-step.mjs').ToolStep) => Promise<import('../run.mjs').Outcome>} body
+ * @returns {Promise<import('../run.mjs').Outcome>}
+ */
+export function packageStep(ctx, pkg, { label, tool, toolVersion }, body) {
+  return toolStep(ctx, { label, command: tool.command, toolVersion }, (step) => step.within(pkg.path, () => body(step)));
 }
 
 /**

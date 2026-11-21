@@ -8,9 +8,8 @@ import { trackedFiles } from '../git.mjs';
 import { auditFiles, targetLabel } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
 import { evaluateMutation, evaluateZeroMutants } from '../mutation/report.mjs';
-import { toolStep } from '../tool-step.mjs';
 import { relativeTo } from './crap.mjs';
-import { combine, inRepo, packageTool, tsPackages } from './ts-packages.mjs';
+import { combine, inRepo, packageStep, packageTool, tsPackages } from './ts-packages.mjs';
 
 // StrykerJS exits 1 both when the score is below thresholds.break and on its own errors, so a
 // 1 without a survivor is ERROR.
@@ -103,10 +102,9 @@ function nothingPlanned(target) {
  * @returns {Promise<Outcome>}
  */
 function runPackage(ctx, pkg, tool, plan) {
-  const resolved = { label: `${pkg.path}: StrykerJS`, command: tool.command, toolVersion: strykerVersion(tool) };
   /** @type {PackageRun} */
   const job = { ctx, pkg, plan, layout: layoutFor(ctx, pkg), dir: join(ctx.outDir, pkg.path.replaceAll('/', '_')) };
-  return toolStep(ctx, () => resolved, (step) => mutatePackage(job, step));
+  return packageStep(ctx, pkg, { label: 'StrykerJS', tool, toolVersion: strykerVersion(tool) }, (step) => mutatePackage(job, step));
 }
 
 /**
@@ -218,7 +216,7 @@ function vitestOption({ ctx, pkg, layout }) {
  */
 function withoutReport(job, run, step) {
   const instrumented = /Instrumented (\d+) source file\(s\) with 0 mutant\(s\)/.exec(`${run.stdout}\n${run.stderr}`);
-  if (!instrumented) return step.fail(`${job.pkg.path}: StrykerJS wrote no report (exit ${run.exitCode}): ${step.quote(run)}`);
+  if (!instrumented) return step.fail(`StrykerJS wrote no report (exit ${run.exitCode}): ${step.quote(run)}`);
   const { ctx, plan } = job;
   const outcome = evaluateZeroMutants({ tool: 'StrykerJS', instrumented: Number(instrumented[1]), requested: plan.files, audit: auditFiles(ctx, 'typescript', plan.files) });
   return withPackage(job, outcome);

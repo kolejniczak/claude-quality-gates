@@ -42,16 +42,30 @@ describe('toolStep', () => {
     expect(calls).toEqual([]);
   });
 
-  test('reportAt names a file in the output folder, and every outcome after it carries its path', async () => {
+  test('reportAt names a file in the output folder, and an outcome carries its path once the file is there', async () => {
     const { ctx, outDir } = fakeContext();
     /** @type {string[]} */
     const files = [];
     const outcome = await toolStep(ctx, 'semgrep', (step) => {
       files.push(step.reportAt('semgrep.json'));
+      writeFileSync(join(outDir, 'semgrep.json'), '{}');
       return { status: 'PASS' };
     });
     expect(files).toEqual([join(outDir, 'semgrep.json')]);
     expect(outcome).toEqual({ status: 'PASS', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+  });
+
+  test.each([
+    { name: 'the check returns', run: { exitCode: 0 }, ended: { status: 'PASS' } },
+    { name: 'a step ends the check', run: { exitCode: 2, stderr: 'crashed' }, ended: { status: 'ERROR', error: 'semgrep exited 2: crashed' } },
+  ])('an outcome does not point at a report the run never wrote: $name', async ({ run, ended }) => {
+    const { ctx } = fakeContext(run);
+    const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+      step.reportAt('semgrep.json');
+      await step.exec([], { exitCodes: [0] });
+      return { status: 'PASS' };
+    });
+    expect(outcome).toEqual({ ...ended, toolVersion: 'semgrep 1.2.3' });
   });
 
   test("exec runs the tool's command with the args and options, and hands back a run whose exit code is in the table", async () => {
@@ -86,7 +100,7 @@ describe('toolStep', () => {
       continued = true;
       return { status: 'PASS' };
     });
-    expect(outcome).toEqual({ status: 'ERROR', error, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+    expect(outcome).toEqual({ status: 'ERROR', error, toolVersion: 'semgrep 1.2.3' });
     expect(continued).toBe(false);
   });
 
@@ -133,13 +147,15 @@ describe('toolStep', () => {
       status: 'ERROR',
       error: `semgrep report cannot be read: ENOENT: no such file or directory, open '${join(outDir, 'semgrep.json')}'`,
       toolVersion: 'semgrep 1.2.3',
-      reportPath: 'semgrep.json',
     });
   });
 
-  test('readReport before reportAt is a mistake in the check, and throws', async () => {
+  test.each([
+    { name: "reportAt's file", file: undefined },
+    { name: "a part's own file", file: join(tmpdir(), 'scans-commits.json') },
+  ])('readReport of $name before reportAt is a mistake in the check, and throws', async ({ file }) => {
     const { ctx } = fakeContext();
-    await expect(toolStep(ctx, 'semgrep', (step) => ({ status: 'PASS', details: step.readReport(report) }))).rejects.toThrow(
+    await expect(toolStep(ctx, 'semgrep', (step) => ({ status: 'PASS', details: step.readReport(report, file) }))).rejects.toThrow(
       new Error('semgrep: readReport before reportAt'),
     );
   });
@@ -188,7 +204,7 @@ describe('toolStep', () => {
       continued = true;
       return { status: 'PASS' };
     });
-    expect(outcome).toEqual({ ...ended, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+    expect(outcome).toEqual({ ...ended, toolVersion: 'semgrep 1.2.3' });
     expect(continued).toBe(false);
   });
 
@@ -202,7 +218,7 @@ describe('toolStep', () => {
         continued = true;
         return { status: 'PASS' };
       });
-      expect(outcome).toEqual({ status: 'ERROR', error: 'commits scan: semgrep exited 2: fatal: bad revision', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+      expect(outcome).toEqual({ status: 'ERROR', error: 'commits scan: semgrep exited 2: fatal: bad revision', toolVersion: 'semgrep 1.2.3' });
       expect(continued).toBe(false);
     });
 
@@ -229,9 +245,11 @@ describe('toolStep', () => {
       const { ctx, outDir } = fakeContext({}, writes('{"counts":[3]}'));
       const scan = join(outDir, 'scans-commits.json');
       const outcome = await toolStep(ctx, 'semgrep', async (step) => {
-        step.reportAt('semgrep.json');
+        const merged = step.reportAt('semgrep.json');
         await step.exec(['--output', scan], { exitCodes: [0] });
-        return { status: 'PASS', details: step.readReport(report, scan) };
+        const details = step.readReport(report, scan);
+        writeFileSync(merged, JSON.stringify(details));
+        return { status: 'PASS', details };
       });
       expect(outcome).toEqual({ status: 'PASS', details: { counts: [3] }, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
     });
@@ -241,6 +259,7 @@ describe('toolStep', () => {
       const scan = join(outDir, 'scans-commits.json');
       const outcome = await toolStep(ctx, 'semgrep', (step) =>
         step.within('commits scan', async () => {
+          step.reportAt('semgrep.json');
           await step.exec(['--output', scan], { exitCodes: [0] });
           return { status: 'PASS', details: step.readReport(report, scan) };
         }),
@@ -270,10 +289,20 @@ describe('toolStep', () => {
       expect(outcome).toEqual({ status: 'PASS', toolVersion: 'dotnet 10.0.400' });
     });
 
+    test('is taken as it is, already resolved, as well as through a resolver', async () => {
+      const { ctx, calls } = fakeContext({ exitCode: 2, stdout: 'crashed' });
+      const outcome = await toolStep(ctx, dotnet, async (step) => {
+        await step.exec(['test'], { exitCodes: [0] });
+        return { status: 'PASS' };
+      });
+      expect(calls).toEqual([{ command: ['/sdk/dotnet'], args: ['test'], options: {} }]);
+      expect(outcome).toEqual({ status: 'ERROR', error: 'dotnet exited 2: crashed', toolVersion: 'dotnet 10.0.400' });
+    });
+
     test.each([
-      { name: 'an exit code not in the table', write: undefined, error: 'web: tsc exited 2: crashed' },
-      { name: 'a report that cannot be read', write: writes('not json'), error: `web: tsc report cannot be read: Unexpected token 'o', "not json" is not valid JSON` },
-    ])('names it by its label in the ERROR of $name', async ({ write, error }) => {
+      { name: 'an exit code not in the table', write: undefined, error: 'web: tsc exited 2: crashed', written: {} },
+      { name: 'a report that cannot be read', write: writes('not json'), error: `web: tsc report cannot be read: Unexpected token 'o', "not json" is not valid JSON`, written: { reportPath: 'tsc.json' } },
+    ])('names it by its label in the ERROR of $name', async ({ write, error, written }) => {
       const { ctx } = fakeContext({ exitCode: write ? 0 : 2, stdout: 'crashed' }, write);
       const tsc = { label: 'web: tsc', command: ['tsc'], toolVersion: 'typescript 5.6.3' };
       const outcome = await toolStep(ctx, () => Promise.resolve(tsc), async (step) => {
@@ -281,7 +310,7 @@ describe('toolStep', () => {
         await step.exec(['--output', file], { exitCodes: [0] });
         return { status: 'PASS', details: step.readReport(report) };
       });
-      expect(outcome).toEqual({ status: 'ERROR', error, toolVersion: 'typescript 5.6.3', reportPath: 'tsc.json' });
+      expect(outcome).toEqual({ status: 'ERROR', error, toolVersion: 'typescript 5.6.3', ...written });
     });
 
     test('a failure to resolve it throws, and the check\'s own code does not run', async () => {

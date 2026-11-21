@@ -14,7 +14,7 @@ export const tsc = {
     forChangedPackages(
       ctx,
       (pkg) => packageTool(ctx, pkg, 'typescript', 'tsc'),
-      (pkg, tool) => toolStep(ctx, () => packageTsc(pkg, tool), (step) => checkPackage(ctx, pkg, step)),
+      (pkg, tool) => toolStep(ctx, packageTsc(pkg, tool), (step) => checkPackage(ctx, pkg, step)),
       (tools) => `typescript ${[...new Set(tools.map((t) => t.version))].join(', ')}`,
     ),
 };

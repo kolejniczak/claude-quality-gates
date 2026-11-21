@@ -130,9 +130,9 @@ describe('gitleaks', () => {
   test.each(errorRuns.map((run) => [run.name, run]))('is ERROR on %s', async (_, { tool, report = '[]', code = 0, stdout, stderr, error }) => {
     const repo = gateRepo({ tools: { gitleaks: tool ?? gitleaksWrites(report, code, stdout, stderr) } });
     changeCalcLine(repo, 5);
-    const { result, ran } = await repo.gate(only('gitleaks'));
-    const reportPath = String(ran().reportPath).replace(/result\.json$/, 'gitleaks/gitleaks.json');
-    expect(outcome(result('gitleaks'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'gitleaks 8.30.1', error, reportPath }));
+    const { result } = await repo.gate(only('gitleaks'));
+    // The merged gitleaks.json is written only when every scan succeeds, so no ERROR points at it.
+    expect(outcome(result('gitleaks'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'gitleaks 8.30.1', error }));
   });
 
   const commit = '0123456789abcdef0123456789abcdef01234567';

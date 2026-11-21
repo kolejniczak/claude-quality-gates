@@ -16,7 +16,7 @@ const report = (duplicates, total) => JSON.stringify({ duplicates, statistics: {
 
 /**
  * Run the jscpd check on a feature branch that changes Calc.cs.
- * @param {{ text?: string, code?: number, stdout?: string, stderr?: string, argv?: string[],
+ * @param {{ text?: string | null, code?: number, stdout?: string, stderr?: string, argv?: string[],
  *   prepare?: (repo: ReturnType<typeof gateRepo>) => void }} options
  *   prepare: runs after the change is committed, before the gate
  */
@@ -88,6 +88,14 @@ describe('jscpd check: every way it ends in ERROR', () => {
     const { repo, result } = await runJscpd({ text, code, stdout, stderr });
     const reportPath = `${jscpdDir(repo.root)}/jscpd-report.json`;
     expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'jscpd 5.4.2', reportPath }));
+  });
+
+  test.each([
+    { name: 'no report, exit 1', text: null, code: 1, stdout: 'scanning\n', stderr: 'out of memory\n', error: 'jscpd wrote no report (exit 1): scanning\nout of memory' },
+    { name: 'no report, exit 0', text: null, stderr: 'odd\n', error: 'jscpd wrote no report (exit 0): odd' },
+  ])('$name: ERROR, and no reportPath to the report it did not write', async ({ text, code, stdout, stderr, error }) => {
+    const { result } = await runJscpd({ text, code, stdout, stderr });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'jscpd 5.4.2' }));
   });
 
   test('a commit-mode run has no base commit to compare with', async () => {

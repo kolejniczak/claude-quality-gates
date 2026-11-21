@@ -1,10 +1,11 @@
 // The tool step: what every check that runs a tool does the same way. It resolves the tool
 // before the check's own code runs (so an empty scope cannot hide a missing tool), runs it, turns
 // an exit code outside the check's table into ERROR with a tail of the output, reads the report
-// through a decoder, and puts the tool's version and the report's path on every outcome. A step
+// through a decoder, and puts the tool's version (and the report's path, once the report is
+// there) on every outcome. A step
 // that fails ends the check with its ERROR; the check's code does not test for it.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeOrThrow } from './decode.mjs';
 import { errorMessage, tail } from './exec.mjs';
@@ -20,14 +21,14 @@ import { parseJson } from './json.mjs';
  *   check resolves itself (not a pinned one): label names it in the ERRORs the step writes
  * @typedef {object} ToolStep
  * @property {(file: string) => string} reportAt the report's path in the check's output folder;
- *   from here on, every outcome carries it as reportPath
+ *   from here on, an outcome carries it as reportPath if the file is there when the check ends
  * @property {(args: string[], options?: ExecOptions) => Promise<import('./exec.mjs').ToolRun>} exec
  *   runs the tool; an exit code outside `exitCodes` ends the check with ERROR
  * @property {(run: import('./exec.mjs').ToolRun) => string} quote what an ERROR quotes from the
  *   run, for a check that writes its own message
  * @property {<T>(decoder: import('./decode.mjs').Decoder<T>, file?: string) => T} readReport the
  *   report at reportAt (or at `file`, a part's own report), decoded; one that cannot be read or
- *   decoded ends the check with ERROR
+ *   decoded ends the check with ERROR. Either form before reportAt is a mistake in the check
  * @property {(error: string) => never} fail ends the check with this ERROR, for a check that finds
  *   the failure in the tool's output itself
  * @property {(skipReason: string) => never} skip ends the check with this SKIP, for a check whose
@@ -47,25 +48,22 @@ class Stop extends Error {
 
 /**
  * The outcome of `body`, run with the resolved tool, with `toolVersion` and (once reportAt named
- * it) `reportPath` on it. A failed step's ERROR is the outcome; anything else thrown, a missing
+ * it, and only if the file is there when the check ends) `reportPath` on it. A failed step's ERROR is the outcome; anything else thrown, a missing
  * tool included, is thrown on.
  * @param {ToolContext} ctx
- * @param {keyof typeof import('./exec.mjs').PINNED | (() => ResolvedTool | Promise<ResolvedTool>)} which
- *   a pinned tool's name, or how the check resolves its own tool
+ * @param {keyof typeof import('./exec.mjs').PINNED | ResolvedTool | (() => ResolvedTool | Promise<ResolvedTool>)} which
+ *   a pinned tool's name, a tool the check resolved itself, or how the check resolves its own tool
  * @param {(step: ToolStep) => Outcome | Promise<Outcome>} body
  * @returns {Promise<Outcome>}
  */
 export async function toolStep(ctx, which, body) {
   const { label, command, toolVersion } = await resolved(ctx, which);
-  /** @type {{ toolVersion: string, reportPath?: string }} */
-  const base = { toolVersion };
   /** @type {string | undefined} */
   let reportFile;
   /** @type {ToolStep} */
   const step = {
     reportAt(file) {
       reportFile = join(ctx.outDir, file);
-      base.reportPath = ctx.rel(reportFile);
       return reportFile;
     },
     async exec(args, { exitCodes, ...options } = {}) {
@@ -80,14 +78,23 @@ export async function toolStep(ctx, which, body) {
     skip(skipReason) {
       throw new Stop(skipReason, { status: 'SKIP', skipReason });
     },
-    readReport(decoder, file = reportFile) {
-      if (file === undefined) throw new Error(`${label}: readReport before reportAt`);
-      return readDecoded(label, file, decoder);
+    readReport(decoder, file) {
+      if (reportFile === undefined) throw new Error(`${label}: readReport before reportAt`);
+      return readDecoded(label, file ?? reportFile, decoder);
     },
     within: partOf,
   };
-  return { ...(await outcomeOf(body, step)), ...base };
+  const outcome = await outcomeOf(body, step);
+  return { ...outcome, toolVersion, ...writtenReport(ctx, reportFile) };
 }
+
+/**
+ * `reportPath` for the report reportAt named, when the file is there: no outcome points at a
+ * report the run never wrote.
+ * @param {ToolContext} ctx @param {string | undefined} file
+ * @returns {{ reportPath?: string }}
+ */
+const writtenReport = (ctx, file) => (file !== undefined && existsSync(file) ? { reportPath: ctx.rel(file) } : {});
 
 /**
  * Whether a table is given and the exit code is not in it; a run killed by a signal (null) is in
@@ -106,6 +113,7 @@ function outsideTable(exitCodes, exitCode) {
  */
 async function resolved(ctx, which) {
   if (typeof which === 'function') return which();
+  if (typeof which === 'object') return which;
   const tool = await ctx.tool(which);
   return { label: which, command: tool.command, toolVersion: `${which} ${tool.version}` };
 }
