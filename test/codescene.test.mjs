@@ -547,8 +547,8 @@ describe('codescene', () => {
     ['an exit with only stdout', { stdout: 'auth broke on stdout', exit: 3 }, 'cs auth status exited 3: auth broke on stdout'],
     ['JSON that is not an object', ['signed_in'], 'cs auth status output cannot be read: ["signed_in"]'],
     ['output that is not JSON', { stdout: 'signed in', exit: 0 }, 'cs auth status output cannot be read: signed in'],
-    ['an exit with output on both streams', { stdout: 'checking', stderr: 'auth broke', exit: 3 }, 'cs auth status exited 3: auth broke'],
-    ['output that is not JSON, and a warning on stderr', { stdout: 'signed in', stderr: 'warn', exit: 0 }, 'cs auth status output cannot be read: signed in'],
+    ['an exit with output on both streams', { stdout: 'checking', stderr: 'auth broke', exit: 3 }, 'cs auth status exited 3: checking\nauth broke'],
+    ['output that is not JSON, and a warning on stderr', { stdout: 'signed in', stderr: 'warn', exit: 0 }, 'cs auth status output cannot be read: signed in\nwarn'],
   ])('cs auth status with %s is ERROR', async (_, auth, error) => {
     const repo = csRepo({ cs: cs({ auth }) });
     expect(await checked(repo)).toEqual(early({ status: 'ERROR', error }));
@@ -557,8 +557,8 @@ describe('codescene', () => {
   test.each([
     ['cs delta exiting with only stdout', { stdout: 'delta broke on stdout', exit: 2 }, 'cs delta exited 2: delta broke on stdout'],
     ['cs delta output without a results list', { metadata: {} }, 'cs delta output cannot be read (/results: is missing in {"metadata":{}}): {"metadata":{}}'],
-    ['cs delta exiting with output on both streams', { stdout: 'comparing', stderr: 'delta broke', exit: 2 }, 'cs delta exited 2: delta broke'],
-    ['cs delta output that is not JSON, and a warning on stderr', { stdout: 'not json', stderr: 'warn', exit: 0 }, `cs delta output cannot be read (${NOT_JSON}): not json`],
+    ['cs delta exiting with output on both streams', { stdout: 'comparing', stderr: 'delta broke', exit: 2 }, 'cs delta exited 2: comparing\ndelta broke'],
+    ['cs delta output that is not JSON, and a warning on stderr', { stdout: 'not json', stderr: 'warn', exit: 0 }, `cs delta output cannot be read (${NOT_JSON}): not json\nwarn`],
   ])('%s is ERROR', async (_, delta, error) => {
     const repo = csRepo({ cs: result(delta) });
     expect(await checked(repo)).toEqual(early({ status: 'ERROR', error }));
@@ -566,8 +566,8 @@ describe('codescene', () => {
 
   test.each([
     ['exiting with only stdout', { stdout: 'review broke on stdout', exit: 2 }, 'exited 2: review broke on stdout'],
-    ['exiting with output on both streams', { stdout: 'reviewing', stderr: 'review broke', exit: 2 }, 'exited 2: review broke'],
-    ['output that is not JSON, and a warning on stderr', { stdout: 'not json', stderr: 'warn', exit: 0 }, `output cannot be read (${NOT_JSON}): not json`],
+    ['exiting with output on both streams', { stdout: 'reviewing', stderr: 'review broke', exit: 2 }, 'exited 2: reviewing\nreview broke'],
+    ['output that is not JSON, and a warning on stderr', { stdout: 'not json', stderr: 'warn', exit: 0 }, `output cannot be read (${NOT_JSON}): not json\nwarn`],
   ])('cs review %s is ERROR naming the file', async (_, printed, error) => {
     const repo = csRepo({ cs: result(noIssues, { [calcFile]: printed }) });
     expect(await checked(repo)).toEqual(scoredError(`cs review ${calcFile} ${error}`, { scores: { [moneyFile]: 10 } }));
