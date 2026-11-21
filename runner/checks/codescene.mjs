@@ -71,13 +71,13 @@ async function measure(ctx, cs) {
  */
 
 /**
- * `measure` run with cs resolved, or the SKIP when cs is missing or its version run says it has
+ * `runWith` run with cs resolved, or the SKIP when cs is missing or its version run says it has
  * no licence. Either SKIP comes before cs is known, so it has no toolVersion.
  * @param {import('../run.mjs').CheckContext} ctx
- * @param {(tool: import('../tool-step.mjs').ResolvedTool) => Promise<import('../run.mjs').Outcome>} measure
+ * @param {(tool: import('../tool-step.mjs').ResolvedTool) => Promise<import('../run.mjs').Outcome>} runWith
  * @returns {Promise<import('../run.mjs').Outcome>}
  */
-async function withCs(ctx, measure) {
+async function withCs(ctx, runWith) {
   /** @type {{ command: string[], version: string }} */
   let tool;
   try {
@@ -85,7 +85,7 @@ async function withCs(ctx, measure) {
   } catch (e) {
     return { status: 'SKIP', skipReason: unresolvable(e) };
   }
-  return measure({ label: 'cs', command: tool.command, toolVersion: `cs ${tool.version}` });
+  return runWith({ label: 'cs', command: tool.command, toolVersion: `cs ${tool.version}` });
 }
 
 /** Why cs cannot measure, when resolving it failed for want of cs or of a licence; anything else is thrown. @param {unknown} e */
