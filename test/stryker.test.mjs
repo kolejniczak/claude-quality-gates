@@ -169,8 +169,11 @@ describe('stryker-net ERROR outcomes, whole', () => {
     [
       'a survivor without a location',
       { mutants: [{ id: '12Survived', mutatorName: 'Equality', status: 'Survived' }], exit: 2 },
-      { error: (/** @type {string} */ root) => `Stryker.NET's report is malformed: /files/${pointerKey(join(root, CALC))}/mutants/0/location: is missing in {"id":"12Survived","mutatorName":"Equality","status":"Survived"}`, details: planned() },
+      // The tool step decodes the report, so a malformed one is its "report cannot be read".
+      { error: (/** @type {string} */ root) => `Stryker.NET report cannot be read: /files/${pointerKey(join(root, CALC))}/mutants/0/location: is missing in {"id":"12Survived","mutatorName":"Equality","status":"Survived"}` },
     ],
+    ['a report without files', { report: '{"thresholds":{"high":100,"low":100}}' }, { error: 'Stryker.NET report cannot be read: /files: is missing in {"thresholds":{"high":100,"low":100}}' }],
+    ['a report whose thresholds are not numbers', { report: '{"thresholds":{"high":"100"},"files":{}}' }, { error: 'Stryker.NET report cannot be read: /thresholds/high: must be number in "100"' }],
     ['exit 0 with a survivor: the break threshold did not apply', { mutants: [mutant('Survived')], exit: 0 }, { error: 'Stryker.NET exited 0 with 1 survivor(s): the break threshold did not apply', details: planned() }],
   ])('%s', async (_, fake, { error, ...expected }) => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet(fake) });
@@ -610,7 +613,7 @@ describe('stryker-js', () => {
     [
       'a mutant without a location',
       strykerJs({ mutants: [{ id: '1Survived', mutatorName: 'ArrowFunction', status: 'Survived' }], exit: 1 }),
-      { error: `StrykerJS's report is malformed: /files/src~1app.ts/mutants/0/location: is missing in {"id":"1Survived","mutatorName":"ArrowFunction","status":"Survived"}`, details: { target: SCOPE, package: 'web', widened: null } },
+      { error: 'web: StrykerJS report cannot be read: /files/src~1app.ts/mutants/0/location: is missing in {"id":"1Survived","mutatorName":"ArrowFunction","status":"Survived"}', details: { target: SCOPE } },
     ],
   ])('%s is ERROR', async (_, stryker, expected) => {
     expect(await jsOutcome(jsRepo({ stryker }))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: TOOL_VERSION, reportPath: REPORT, ...expected }));

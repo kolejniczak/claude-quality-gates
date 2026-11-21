@@ -7,7 +7,7 @@
 // A suppression without a mutator and a reason, or a blanket `all`, also FAILs.
 // A run that writes no report because it found no mutant is judged here too: evaluateZeroMutants.
 
-import { decode, formatFailure, listOf, number, optional, recordOf, shape, string } from '../decode.mjs';
+import { decode, listOf, number, optional, recordOf, shape, string } from '../decode.mjs';
 
 /** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
 
@@ -28,7 +28,8 @@ const mutant = shape({
   replacement: optional(string),
   location: shape({ start: position, end: position }),
 });
-const mutationReport = shape({
+/** The report's decoder: a check reads the report through it (`step.readReport`). */
+export const mutationReport = shape({
   thresholds: optional(shape({ high: optional(number), low: optional(number) })),
   files: recordOf(shape({ mutants: optional(listOf(mutant)) })),
 });
@@ -41,17 +42,6 @@ const mutationReport = shape({
 
 /** @param {unknown} m */
 export const isMutant = (m) => decode(mutant, m).ok;
-
-/**
- * The report, checked; a string is the error message, naming the first bad field.
- * @param {string} tool
- * @param {unknown} report
- * @returns {MutationReport | string}
- */
-function readReport(tool, report) {
-  const result = decode(mutationReport, report);
-  return result.ok ? result.value : `${tool}'s report is malformed: ${formatFailure(result)}`;
-}
 
 // Statuses that mean a test run judged the mutant. Files outside the --mutate filter may still
 // list compile errors and ignored mutants.
@@ -73,7 +63,7 @@ const STATUS = /** @type {const} */ ({
  * The result of a mutation run: the first error in the order below, else SKIP, FAIL or PASS.
  * @param {{
  *   tool: string,
- *   report: unknown,
+ *   report: MutationReport,
  *   requested: string[],
  *   toRepo: (key: string) => string,
  *   exitCode: number | null,
@@ -82,9 +72,7 @@ const STATUS = /** @type {const} */ ({
  * }} input
  * @returns {Outcome}
  */
-export function evaluateMutation({ tool, report: raw, requested, toRepo, exitCode, breakExit, audit }) {
-  const report = readReport(tool, raw);
-  if (typeof report === 'string') return error(report);
+export function evaluateMutation({ tool, report, requested, toRepo, exitCode, breakExit, audit }) {
   const thresholds = thresholdProblem(tool, report);
   if (thresholds) return error(thresholds);
   const files = mutantsByRepoPath(report, toRepo);

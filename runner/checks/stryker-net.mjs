@@ -1,12 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { unknown } from '../decode.mjs';
 import { ToolMissingError, findOnPath } from '../exec.mjs';
 import { asString, isObject, parseJson } from '../json.mjs';
 import { trackedFiles } from '../git.mjs';
 import { auditFiles, targetLabel } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
-import { evaluateMutation } from '../mutation/report.mjs';
+import { evaluateMutation, mutationReport } from '../mutation/report.mjs';
 import { toolStep } from '../tool-step.mjs';
 import { relativeTo } from './crap.mjs';
 
@@ -61,7 +60,7 @@ async function mutate(ctx, step, { solution, pinned }) {
   if (banner !== pinned) return { status: 'ERROR', error: `Stryker.NET reports version ${banner ?? '(none)'}, but the tool manifest pins ${pinned}` };
   const outcome = evaluateMutation({
     tool: 'Stryker.NET',
-    report: step.readReport(unknown),
+    report: step.readReport(mutationReport),
     requested: plan.files,
     toRepo: (key) => relativeTo(ctx.repoRoot, key) ?? key,
     exitCode: run.exitCode,

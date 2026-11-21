@@ -165,38 +165,24 @@ describe('planMutation', () => {
   });
 });
 
+/** @typedef {import('../runner/mutation/report.mjs').MutationReport} MutationReport */
+
 /**
  * StrykerJS's outcome for a report, with an identity toRepo, break exit 1 and an empty audit.
- * @param {unknown} report @param {string[]} requested @param {number} exitCode
+ * @param {MutationReport} report @param {string[]} requested @param {number} exitCode
  */
 const evaluate = (report, requested = ['src/a.ts'], exitCode = 0) =>
   evaluateMutation({ tool: 'StrykerJS', report, requested, toRepo: (k) => k, exitCode, breakExit: 1, audit: { suppressions: [], problems: [] } });
 const thresholds = { high: 100, low: 100 };
 const zero = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
 
-describe('evaluateMutation: a malformed report', () => {
-  const position = { line: 1, column: 1 };
-
-  test('is ERROR naming the first bad field, with file keys escaped as JSON Pointer tokens', () => {
-    const mutant = { id: '1', status: 'Survived', mutatorName: 'Equality', location: { start: position } };
-    expect(evaluate({ thresholds, files: { 'src/a.ts': { mutants: [mutant] } } })).toEqual({
-      status: 'ERROR',
-      error: `StrykerJS's report is malformed: /files/src~1a.ts/mutants/0/location/end: is missing in {"start":{"line":1,"column":1}}`,
-    });
-  });
-
-  test('is ERROR when it has no files or its thresholds are not numbers', () => {
-    expect(evaluate({ thresholds })).toEqual({ status: 'ERROR', error: `StrykerJS's report is malformed: /files: is missing in {"thresholds":{"high":100,"low":100}}` });
-    expect(evaluate({ thresholds: { high: '100' }, files: {} })).toEqual({ status: 'ERROR', error: `StrykerJS's report is malformed: /thresholds/high: must be number in "100"` });
-  });
-});
-
 describe('evaluateMutation: the outcome of a well-formed report', () => {
   /** @param {string} id @param {string} status @param {number} line */
   const mutant = (id, status, line) =>
     ({ id, status, mutatorName: 'Equality', location: { start: { line, column: 7 }, end: { line, column: 9 } } });
 
-  test.each([
+  /** @type {{ name: string, report: MutationReport, requested: string[], exitCode: number, expected: unknown }[]} */
+  const runs = [
     {
       name: 'a report without thresholds is ERROR, as the configuration was not applied',
       report: { files: { 'src/a.ts': { mutants: [] } } },
@@ -261,7 +247,8 @@ describe('evaluateMutation: the outcome of a well-formed report', () => {
         details: { files: ['src/b.ts', 'src/a.ts'], counts: { ...zero, killed: 1, survived: 2, noCoverage: 1 }, newSuppressions: [], suppressions: 0 },
       },
     },
-  ])('$name', ({ report, requested, exitCode, expected }) => {
+  ];
+  test.each(runs)('$name', ({ report, requested, exitCode, expected }) => {
     expect(evaluate(report, requested, exitCode)).toEqual(expected);
   });
 });

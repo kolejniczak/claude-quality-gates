@@ -1,13 +1,12 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { unknown } from '../decode.mjs';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
 import { underPath } from '../glob.mjs';
 import { asString, isObject } from '../json.mjs';
 import { trackedFiles } from '../git.mjs';
 import { auditFiles, targetLabel } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
-import { evaluateMutation, evaluateZeroMutants } from '../mutation/report.mjs';
+import { evaluateMutation, evaluateZeroMutants, mutationReport } from '../mutation/report.mjs';
 import { relativeTo } from './crap.mjs';
 import { combine, inRepo, packageStep, packageTool, tsPackages } from './ts-packages.mjs';
 
@@ -124,7 +123,7 @@ async function mutatePackage(job, step) {
   if (instrumented !== undefined) return withoutMutants(job, instrumented);
   const outcome = evaluateMutation({
     tool: 'StrykerJS',
-    report: step.readReport(unknown),
+    report: step.readReport(mutationReport),
     requested: plan.files,
     toRepo: reportKeyToRepo(ctx, pkg, layout.repoSandbox),
     exitCode: run.exitCode,
