@@ -36,15 +36,18 @@ fs.writeFileSync(arg('--output-file'), ${JSON.stringify(text)});
 process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
 
 /**
- * A fake jscpd 5.4.2 that writes `report` as its JSON report (or `text` verbatim in its place),
- * writes `stdout` and `stderr` and exits `code`.
- * @param {{ report?: unknown, text?: string, code?: number, stdout?: string, stderr?: string }} options
+ * A fake jscpd 5.4.2 that writes `report` as its JSON report (or `text` verbatim in its place;
+ * `text: null` writes no report), writes `stdout` and `stderr` and exits `code`.
+ * @param {{ report?: unknown, text?: string | null, code?: number, stdout?: string, stderr?: string }} options
  */
 export const jscpdTool = ({ report, text = JSON.stringify(report), code = 0, stdout = '', stderr = '' }) => `if (args[0] === '--version') { console.log('jscpd 5.4.2'); process.exit(0); }
-const dir = arg('--output');
-fs.mkdirSync(dir, { recursive: true });
-fs.writeFileSync(path.join(dir, 'jscpd-report.json'), ${JSON.stringify(text)});
+${text === null ? '' : jscpdWrites(text)}
 process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
+
+/** The fake jscpd's lines that write `text` as its report. @param {string} text */
+const jscpdWrites = (text) => `const dir = arg('--output');
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, 'jscpd-report.json'), ${JSON.stringify(text)});`;
 
 /** A jscpd clone of 12 lines between Calc.cs and Other.cs. @param {boolean} isNew */
 export const clone = (isNew) => ({

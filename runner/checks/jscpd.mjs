@@ -106,8 +106,9 @@ export const jscpd = {
     // With no base commit (whole history) every clone is new: compare against the empty tree.
     const baseRef = commits.base ?? EMPTY_TREE;
     return toolStep(ctx, () => resolveJscpd(ctx), async (step) => {
-      step.reportAt('jscpd-report.json');
+      const reportFile = step.reportAt('jscpd-report.json');
       const run = await step.exec(jscpdArgs(policy, ctx.outDir, baseRef), { exitCodes: [0, 1] });
+      if (!existsSync(reportFile)) step.fail(`jscpd wrote no report (exit ${run.exitCode}): ${step.quote(run)}`);
       const report = step.readReport(jscpdReport);
       const fresh = report.duplicates.filter((d) => d.isNew === true);
       const error = trustProblem(step, { report, fresh, run }, policy.paths);
