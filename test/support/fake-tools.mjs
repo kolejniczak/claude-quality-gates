@@ -37,14 +37,14 @@ process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write(${JSON.str
 
 /**
  * A fake jscpd 5.4.2 that writes `report` as its JSON report (or `text` verbatim in its place),
- * writes `stderr` and exits `code`.
- * @param {{ report?: unknown, text?: string, code?: number, stderr?: string }} options
+ * writes `stdout` and `stderr` and exits `code`.
+ * @param {{ report?: unknown, text?: string, code?: number, stdout?: string, stderr?: string }} options
  */
-export const jscpdTool = ({ report, text = JSON.stringify(report), code = 0, stderr = '' }) => `if (args[0] === '--version') { console.log('jscpd 5.4.2'); process.exit(0); }
+export const jscpdTool = ({ report, text = JSON.stringify(report), code = 0, stdout = '', stderr = '' }) => `if (args[0] === '--version') { console.log('jscpd 5.4.2'); process.exit(0); }
 const dir = arg('--output');
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'jscpd-report.json'), ${JSON.stringify(text)});
-process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = ${code};`;
+process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
 
 /** A jscpd clone of 12 lines between Calc.cs and Other.cs. @param {boolean} isNew */
 export const clone = (isNew) => ({

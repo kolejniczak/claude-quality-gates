@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { auditExceptions } from '../runner/checks/osv-exceptions.mjs';
 import { osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
+import { outcome, wholeOutcome } from './support/outcome.mjs';
 
 // Characterisation tests for runner/checks/osv-scanner.mjs and osv-exceptions.mjs: the exit-code
 // branches of the run, the report reading and the exception audit, with whole values pinned. The happy paths are in
@@ -36,6 +37,12 @@ describe('osv-scanner check: exit codes, and reports it cannot read', () => {
   test.each([
     { name: 'an unknown exit code, with stderr', code: 2, stderr: 'boom\n', stdout: 'ignored\n', error: 'osv-scanner exited 2: boom' },
     { name: 'an unknown exit code, falling back to stdout', code: 3, stdout: 'out\n', error: 'osv-scanner exited 3: out' },
+    {
+      name: 'exit 128: no packages',
+      code: 128,
+      stderr: 'No package sources found\n',
+      error: 'osv-scanner found no packages under .: commit lock files (e.g. RestorePackagesWithLockFile) so it can see them',
+    },
     { name: 'exit 1 with no vulnerable package', code: 1, error: 'osv-scanner exited 1 but its report lists 0 vulnerable package(s)' },
     {
       name: 'exit 0 with a vulnerable package',
@@ -58,21 +65,14 @@ describe('osv-scanner check: exit codes, and reports it cannot read', () => {
     },
   ])('$name is ERROR', async ({ error, ...options }) => {
     const { result, reportPath } = await runOsv(options);
-    expect(result).toMatchObject({
-      status: 'ERROR',
-      error,
-      toolVersion: 'osv-scanner 2.7.1',
-      reportPath,
-      details: { config: null, exceptions: [] },
-      findings: [],
-    });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'osv-scanner 2.7.1', reportPath, details: { config: null, exceptions: [] } }));
   });
 });
 
 describe('osv-scanner check: a config it cannot read', () => {
   test('is ERROR before the tool runs, with no tool version or report', async () => {
     const { result } = await runOsv({ config: 'IgnoredVulns = [\n' });
-    expect(result).toMatchObject({ status: 'ERROR', error: 'osv-scanner.toml cannot be read: line 1: unsupported value [', toolVersion: null, reportPath: null, findings: [] });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error: 'osv-scanner.toml cannot be read: line 1: unsupported value [' }));
     expect(result).not.toHaveProperty('details');
   });
 });
