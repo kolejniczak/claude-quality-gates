@@ -34,6 +34,9 @@ import { parseJson } from './json.mjs';
  *   the failure in the tool's output itself
  * @property {(skipReason: string) => never} skip ends the check with this SKIP, for a check whose
  *   tool says it cannot measure (no licence, not logged in)
+ * @property {(details: Record<string, unknown>) => void} errorDetails the details every ERROR the
+ *   step ends the check with carries from here on (what the check was asked to do, say); an
+ *   outcome the check returns itself keeps its own
  * @property {<T>(part: string, run: () => T | Promise<T>) => Promise<T>} within runs one part of the
  *   check (one of several runs); a step's ERROR inside it is prefixed with `<part>: `
  */
@@ -63,6 +66,8 @@ export async function toolStep(ctx, which, body) {
   let reportFile;
   /** @type {import('./exec.mjs').ToolRun | undefined} the last run, which a missing report quotes */
   let lastRun;
+  /** @type {Record<string, unknown> | undefined} what errorDetails set */
+  let details;
   /** @type {ToolStep} */
   const step = {
     reportAt(file) {
@@ -82,6 +87,9 @@ export async function toolStep(ctx, which, body) {
     skip(skipReason) {
       throw new Stop(skipReason, { status: 'SKIP', skipReason });
     },
+    errorDetails(given) {
+      details = given;
+    },
     readReport(decoder, file) {
       const named = required(reportFile, `${label}: readReport before reportAt`);
       const run = required(lastRun, `${label}: readReport before exec`);
@@ -89,7 +97,7 @@ export async function toolStep(ctx, which, body) {
     },
     within: partOf,
   };
-  const outcome = await outcomeOf(body, step);
+  const outcome = await outcomeOf(body, step, (stopped) => withDetails(stopped, details));
   return { ...outcome, toolVersion, ...writtenReport(ctx, reportFile) };
 }
 
@@ -139,17 +147,25 @@ async function partOf(part, run) {
 }
 
 /**
- * The body's outcome, or the ERROR of the step that stopped it.
+ * The body's outcome, or (as `stopped` gives it) the outcome of the step that stopped it.
  * @param {Parameters<typeof toolStep>[2]} body @param {ToolStep} step
+ * @param {(outcome: Outcome) => Outcome} stopped
  */
-async function outcomeOf(body, step) {
+async function outcomeOf(body, step, stopped) {
   try {
     return await body(step);
   } catch (e) {
-    if (e instanceof Stop) return e.outcome;
+    if (e instanceof Stop) return stopped(e.outcome);
     throw e;
   }
 }
+
+/**
+ * A step's outcome, with errorDetails' details on it if it is an ERROR.
+ * @param {Outcome} outcome @param {Record<string, unknown> | undefined} details
+ * @returns {Outcome}
+ */
+const withDetails = (outcome, details) => (outcome.status === 'ERROR' && details !== undefined ? { ...outcome, details } : outcome);
 
 /**
  * The report in `file`, decoded. A report the run did not write, or one that cannot be read,

@@ -213,6 +213,62 @@ describe('toolStep', () => {
     expect(continued).toBe(false);
   });
 
+  describe('errorDetails: the details every ERROR the step ends the check with carries', () => {
+    const planned = { target: 'all critical paths', files: ['a.cs'] };
+    test.each([
+      { name: 'an exit code not in the table', run: { exitCode: 2, stderr: 'crashed' }, write: undefined, error: 'semgrep exited 2: crashed' },
+      { name: 'a report the run did not write', run: { exitCode: 0, stderr: 'odd' }, write: undefined, error: 'semgrep wrote no report (exit 0): odd' },
+      { name: 'a report that cannot be read', run: { exitCode: 0 }, write: writes('[]'), error: 'semgrep report cannot be read: (root): must be object in []' },
+    ])('$name', async ({ run, write, error }) => {
+      const { ctx } = fakeContext(run, write);
+      const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+        const file = step.reportAt('semgrep.json');
+        step.errorDetails(planned);
+        await step.exec(['--output', file], { exitCodes: [0] });
+        return { status: 'PASS', details: step.readReport(report) };
+      });
+      expect(outcome).toEqual({ status: 'ERROR', error, details: planned, toolVersion: 'semgrep 1.2.3', ...(write ? { reportPath: 'semgrep.json' } : {}) });
+    });
+
+    test("fail's ERROR, and one inside a part, carry them too", async () => {
+      const { ctx } = fakeContext();
+      const failed = await toolStep(ctx, 'semgrep', (step) => {
+        step.errorDetails(planned);
+        return step.fail('found nothing');
+      });
+      const inPart = await toolStep(ctx, 'semgrep', (step) => {
+        step.errorDetails(planned);
+        return step.within('commits scan', () => step.fail('found nothing'));
+      });
+      expect([failed, inPart]).toEqual([
+        { status: 'ERROR', error: 'found nothing', details: planned, toolVersion: 'semgrep 1.2.3' },
+        { status: 'ERROR', error: 'commits scan: found nothing', details: planned, toolVersion: 'semgrep 1.2.3' },
+      ]);
+    });
+
+    test('a SKIP, an outcome the check returns, and an ERROR before errorDetails do not carry them', async () => {
+      const { ctx } = fakeContext({ exitCode: 2, stderr: 'crashed' });
+      const skipped = await toolStep(ctx, 'semgrep', (step) => {
+        step.errorDetails(planned);
+        return step.skip('no valid licence');
+      });
+      const returned = await toolStep(ctx, 'semgrep', (step) => {
+        step.errorDetails(planned);
+        return { status: 'ERROR', error: 'its own' };
+      });
+      const before = await toolStep(ctx, 'semgrep', async (step) => {
+        await step.exec([], { exitCodes: [0] });
+        step.errorDetails(planned);
+        return { status: 'PASS' };
+      });
+      expect([skipped, returned, before]).toEqual([
+        { status: 'SKIP', skipReason: 'no valid licence', toolVersion: 'semgrep 1.2.3' },
+        { status: 'ERROR', error: 'its own', toolVersion: 'semgrep 1.2.3' },
+        { status: 'ERROR', error: 'semgrep exited 2: crashed', toolVersion: 'semgrep 1.2.3' },
+      ]);
+    });
+  });
+
   describe('within a part of the check (one of several runs)', () => {
     test("a step's ERROR names the part, and the check stops there", async () => {
       const { ctx } = fakeContext({ exitCode: 2, stderr: 'fatal: bad revision' });

@@ -51,11 +51,10 @@ async function mutate(ctx, step, { solution, pinned }) {
   }
   const audit = auditFiles(ctx, 'dotnet', plan.files);
   step.reportAt(join('stryker', 'reports', 'mutation-report.json'));
-  const run = await step.exec(strykerArgs(solution, plan.files, join(ctx.outDir, 'stryker')), { cwd: dirname(solution) });
   const plannedDetails = { target: targetLabel(target), widened: plan.widened };
-  if (run.exitCode !== 0 && run.exitCode !== BREAK) {
-    return { status: 'ERROR', error: `Stryker.NET exited ${run.exitCode}: ${step.quote(run)}`, details: { ...plannedDetails, files: plan.files } };
-  }
+  // The step's own ERRORs (an exit code outside the table, a report it cannot read) say what was planned.
+  step.errorDetails({ ...plannedDetails, files: plan.files });
+  const run = await step.exec(strykerArgs(solution, plan.files, join(ctx.outDir, 'stryker')), { cwd: dirname(solution), exitCodes: [0, BREAK] });
   const banner = /^Version: (\d+\.\d+\.\d+)/m.exec(run.stdout)?.[1];
   if (banner !== pinned) return { status: 'ERROR', error: `Stryker.NET reports version ${banner ?? '(none)'}, but the tool manifest pins ${pinned}` };
   const outcome = evaluateMutation({

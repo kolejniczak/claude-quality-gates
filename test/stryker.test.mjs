@@ -166,15 +166,17 @@ describe('stryker-net ERROR outcomes, whole', () => {
   /** The details of a run over Calc.cs, with the evaluated fields the outcome adds. @param {Record<string, unknown>} [evaluated] */
   const planned = (evaluated = {}) => ({ target: 'critical paths changed in scope', widened: null, ...evaluated });
   const KILLED = [mutant('Killed')];
+  // What the tool step's own ERRORs carry: the plan, with the files it asked for (errorDetails).
+  const STEP = planned({ files: [CALC] });
 
   test.each([
-    ['an exit code other than 0 or 2 quotes the output', { exit: 1, stderr: 'fatal: no project' }, { error: 'Stryker.NET exited 1: Version: 5.0.0\nfatal: no project', details: planned({ files: [CALC] }), reportPath: null }],
+    ['an exit code other than 0 or 2 quotes the output', { exit: 1, stderr: 'fatal: no project' }, { error: 'Stryker.NET exited 1: Version: 5.0.0\nfatal: no project', details: STEP, reportPath: null }],
     // The tool step's "wrote no report" (ticket 09, owner decision 2), which quotes the run.
-    ['exit 0 with no report', { mutants: KILLED, report: null, stderr: 'odd' }, { error: 'Stryker.NET wrote no report (exit 0): Version: 5.0.0\nodd', reportPath: null }],
-    ['exit 2 with no report', { mutants: KILLED, report: null, exit: 2 }, { error: 'Stryker.NET wrote no report (exit 2): Version: 5.0.0', reportPath: null }],
+    ['exit 0 with no report', { mutants: KILLED, report: null, stderr: 'odd' }, { error: 'Stryker.NET wrote no report (exit 0): Version: 5.0.0\nodd', details: STEP, reportPath: null }],
+    ['exit 2 with no report', { mutants: KILLED, report: null, exit: 2 }, { error: 'Stryker.NET wrote no report (exit 2): Version: 5.0.0', details: STEP, reportPath: null }],
     ['a banner version other than the manifest pin', { mutants: KILLED, version: '4.8.0' }, { error: 'Stryker.NET reports version 4.8.0, but the tool manifest pins 5.0.0' }],
     ['no version banner names the version as (none)', { mutants: KILLED, version: null }, { error: 'Stryker.NET reports version (none), but the tool manifest pins 5.0.0' }],
-    ['a report that is not JSON names the parse error', { report: '' }, { error: 'Stryker.NET report cannot be read: Unexpected end of JSON input' }],
+    ['a report that is not JSON names the parse error', { report: '' }, { error: 'Stryker.NET report cannot be read: Unexpected end of JSON input', details: STEP }],
     ['a requested file that is not in the report', { mutants: KILLED, files: ['app/src/Demo.Core/Other.cs'] }, { error: `${CALC} is not in the report: wrong file selection, or the file belongs to nothing Stryker.NET mutated`, details: planned() }],
     ['a file outside the plan with tested mutants', { mutants: KILLED, extra: { 'app/src/Demo.Core/Other.cs': [mutant('Killed', 3)] } }, { error: 'app/src/Demo.Core/Other.cs has tested mutants but was not asked for: the file selection is wider than planned', details: planned() }],
     ['a report whose thresholds are not 100', { mutants: KILLED, thresholds: { high: 80, low: 60 } }, { error: "Stryker.NET's report has thresholds high 80, low 60, not 100/100: the gate's configuration was not applied", details: planned() }],
@@ -182,10 +184,10 @@ describe('stryker-net ERROR outcomes, whole', () => {
       'a survivor without a location',
       { mutants: [{ id: '12Survived', mutatorName: 'Equality', status: 'Survived' }], exit: 2 },
       // The tool step decodes the report, so a malformed one is its "report cannot be read".
-      { error: (/** @type {string} */ root) => `Stryker.NET report cannot be read: /files/${pointerKey(join(root, CALC))}/mutants/0/location: is missing in {"id":"12Survived","mutatorName":"Equality","status":"Survived"}` },
+      { error: (/** @type {string} */ root) => `Stryker.NET report cannot be read: /files/${pointerKey(join(root, CALC))}/mutants/0/location: is missing in {"id":"12Survived","mutatorName":"Equality","status":"Survived"}`, details: STEP },
     ],
-    ['a report without files', { report: '{"thresholds":{"high":100,"low":100}}' }, { error: 'Stryker.NET report cannot be read: /files: is missing in {"thresholds":{"high":100,"low":100}}' }],
-    ['a report whose thresholds are not numbers', { report: '{"thresholds":{"high":"100"},"files":{}}' }, { error: 'Stryker.NET report cannot be read: /thresholds/high: must be number in "100"' }],
+    ['a report without files', { report: '{"thresholds":{"high":100,"low":100}}' }, { error: 'Stryker.NET report cannot be read: /files: is missing in {"thresholds":{"high":100,"low":100}}', details: STEP }],
+    ['a report whose thresholds are not numbers', { report: '{"thresholds":{"high":"100"},"files":{}}' }, { error: 'Stryker.NET report cannot be read: /thresholds/high: must be number in "100"', details: STEP }],
     ['exit 0 with a survivor: the break threshold did not apply', { mutants: [mutant('Survived')], exit: 0 }, { error: 'Stryker.NET exited 0 with 1 survivor(s): the break threshold did not apply', details: planned() }],
   ])('%s', async (_, fake, { error, ...expected }) => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet(fake) });
