@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
@@ -72,10 +72,41 @@ describe('tsc', () => {
     expect(repo.calls('tsc')).toContainEqual(['--showConfig', '-p', 'tsconfig.json']);
   });
 
+  /**
+   * Replaces web/tsconfig.json with `text`; null removes it, undefined leaves the default.
+   * @param {import('./support/gate-repo.mjs').GateRepo} repo @param {string | null | undefined} text
+   */
+  function writeTsconfig(repo, text) {
+    if (text === null) rmSync(join(repo.root, 'web/tsconfig.json'));
+    else if (text !== undefined) repo.write('web/tsconfig.json', text);
+  }
+
+  test.each([
+    ['a tsconfig.json with files of its own is the only project, whatever it references', '{ "include": ["src"], "references": [{ "path": "./app" }] }', [], ['tsconfig.json']],
+    [
+      'a reference to a directory gets /tsconfig.json appended; a reference to a file is kept',
+      '{ "files": [], "references": [{ "path": "./app" }, { "path": "lib/" }, { "path": "./tsconfig.node.json" }] }',
+      ['app/tsconfig.json', 'lib/tsconfig.json'],
+      ['app/tsconfig.json', 'lib/tsconfig.json', 'tsconfig.node.json'],
+    ],
+  ])('%s', async (_name, tsconfig, projectFiles, projects) => {
+    const repo = tsRepo({ tsc: tscFake('process.exit(0);') }, {
+      before: (r) => {
+        writeTsconfig(r, tsconfig);
+        for (const file of projectFiles) r.write(`web/${file}`, '{}\n');
+      },
+    });
+    expect((await repo.gate(only('tsc'))).result('tsc')).toMatchObject({ status: 'PASS', details: { package: 'web', projects } });
+  });
+
   const TYPE_ERROR = 'src/app.ts(1,14): error TS2322: Bad.';
   const NO_PATH = '{ "files": [], "references": [{ "prepend": true }] }\n';
   test.each([
     ['a solution tsconfig with a reference that has no path', tscFake('process.exit(0);'), NO_PATH, 'web: tsconfig.json has a reference without a path: {"prepend":true}'],
+    // null: the package has no tsconfig.json.
+    ['a package without a tsconfig.json', tscFake('process.exit(0);'), null, 'web: no tsconfig.json; set checks.tsc.projects'],
+    ['a tsconfig.json that is not an object', tscFake('process.exit(0);'), '[]', 'web: tsconfig.json is not a JSON object'],
+    ['a solution tsconfig whose references are not a list', tscFake('process.exit(0);'), '{ "files": [], "references": {} }', 'web: tsconfig.json references is not a list'],
     [
       'an option or project error (TS5xxx): tsc checked no code',
       tscFake(`console.log("error TS5058: The specified path does not exist: 'tsconfig.json'."); process.exit(1);`),
@@ -115,7 +146,7 @@ describe('tsc', () => {
       'web/tsconfig.json: tsc exited 2 with 0 diagnostic(s): crashed\nout of memory',
     ],
   ])('%s is ERROR', async (_name, tsc, tsconfig, error) => {
-    const repo = tsRepo({ tsc }, { before: (r) => tsconfig && r.write('web/tsconfig.json', tsconfig) });
+    const repo = tsRepo({ tsc }, { before: (r) => writeTsconfig(r, tsconfig) });
     const { result } = await repo.gate(only('tsc'));
     expect(outcome(result('tsc'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'typescript 5.6.3', error }));
   });
@@ -322,18 +353,25 @@ describe('prettier', () => {
     expect(result('prettier')).toMatchObject({ status: 'ERROR', error: matching(/prettier is not installed/) });
   });
 
-  test('FAILs listing each unformatted file; exit 2 is ERROR', async () => {
-    const withPrettier = { ...LOCKED, prettier: '3.4.2' };
+  const WITH_PRETTIER = { ...LOCKED, prettier: '3.4.2' };
+
+  test('FAILs listing each unformatted file', async () => {
     const unformatted = tsRepo(
       { prettier: fake('3.4.2', "console.log('Checking formatting...'); console.warn('[warn] src/app.ts'); console.warn('[warn] Code style issues found in the above file. Run Prettier with --write to fix.'); process.exit(1);") },
-      { locked: withPrettier },
+      { locked: WITH_PRETTIER },
     );
     const { result } = await unformatted.gate(only('prettier'));
     expect(result('prettier')).toMatchObject({ status: 'FAIL', toolVersion: 'prettier 3.4.2', findings: [{ file: 'web/src/app.ts', message: 'not formatted with Prettier' }] });
     expect(unformatted.calls('prettier').at(-1)).toEqual(['--check', '.']);
+  });
 
-    const broken = tsRepo({ prettier: fake('3.4.2', "console.error('[error] Invalid configuration'); process.exit(2);") }, { locked: withPrettier });
-    expect((await broken.gate(only('prettier'))).result('prettier')).toMatchObject({ status: 'ERROR', error: matching(/exited 2.*Invalid configuration/s) });
+  test.each([
+    ['exit 2, with output on both streams', "console.log('Checking formatting...'); console.error('[error] Invalid configuration'); process.exit(2);", 'web: prettier exited 2 listing 0 file(s): Checking formatting...\n\n[error] Invalid configuration'],
+    ['exit 1 without a file listed', "console.log('Checking formatting...'); process.exit(1);", 'web: prettier exited 1 listing 0 file(s): Checking formatting...'],
+    ['exit 0 with a file listed', "console.warn('[warn] src/app.ts'); process.exit(0);", 'web: prettier exited 0 listing 1 file(s): [warn] src/app.ts'],
+  ])('%s is ERROR', async (_name, body, error) => {
+    const repo = tsRepo({ prettier: fake('3.4.2', body) }, { locked: WITH_PRETTIER });
+    expect(outcome((await repo.gate(only('prettier'))).result('prettier'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'prettier 3.4.2', error }));
   });
 });
 

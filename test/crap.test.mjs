@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { crapScore, displayNames, evaluateCrap } from '../runner/checks/crap.mjs';
+import { crapScore, evaluateCrap } from '../runner/checks/crap.mjs';
 import { matching } from './support/match.mjs';
 
 const ROOT = 'C:\\repo';
@@ -313,8 +313,12 @@ function coberturaWith(m) {
  * @typedef {[number | string, number | string]} LineSpec  A <line>'s number and hits.
  * @typedef {{ name: string, signature?: string, complexity?: number, lines?: LineSpec[] }} MethodSpec
  *   An omitted complexity or lines leaves the attribute or element out.
- * @typedef {{ filename?: string, methods: MethodSpec[] }} ClassSpec  filename defaults to Calc.cs in the repo.
+ * @typedef {{ name?: string, filename?: string, methods: MethodSpec[] }} ClassSpec  name defaults to
+ *   Demo.Core.Calc and filename to Calc.cs in the repo; names are written as XML text (escaped).
  */
+
+/** `text` as an XML attribute value. @param {string} text */
+const xmlText = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 /**
  * A Demo.Core Cobertura report with the given classes.
@@ -327,11 +331,11 @@ function cobertura(path, classes) {
     const complexity = m.complexity === undefined ? '' : ` complexity="${m.complexity}"`;
     const lines = m.lines?.map(([n, h]) => `<line number="${n}" hits="${h}" branch="False" />`).join('');
     const body = lines === undefined ? '' : `<lines>${lines}</lines>`;
-    return `<method name="${m.name}" signature="${m.signature ?? '()'}"${complexity}>${body}</method>`;
+    return `<method name="${xmlText(m.name)}" signature="${m.signature ?? '()'}"${complexity}>${body}</method>`;
   };
   const classXml = classes.map(
     (c) =>
-      `<class name="Demo.Core.Calc" filename="${c.filename ?? `${ROOT}\\src\\Demo.Core\\Calc.cs`}"><methods>${c.methods.map(method).join('')}</methods></class>`,
+      `<class name="${xmlText(c.name ?? 'Demo.Core.Calc')}" filename="${c.filename ?? `${ROOT}\\src\\Demo.Core\\Calc.cs`}"><methods>${c.methods.map(method).join('')}</methods></class>`,
   );
   return {
     path,
@@ -430,7 +434,16 @@ describe('evaluateCrap: merging reports', () => {
   });
 });
 
-describe('displayNames', () => {
+describe('evaluateCrap: compiler names become source names', () => {
+  /**
+   * The class and method names a scored method gets from its raw Cobertura names.
+   * @param {string} rawClass @param {string} rawMethod
+   */
+  function displayed(rawClass, rawMethod) {
+    const report = cobertura('names.cobertura.xml', [{ name: rawClass, methods: [{ name: rawMethod, complexity: 1, lines: [[10, 1]] }] }]);
+    return run({ reports: [report] }).methods.map((m) => ({ className: m.className, method: m.method }));
+  }
+
   test.each([
     ['Ns.Program', '<Main>$', 'Ns.Program', 'Main'],
     ['Ns.Program', '<<Main>$>b__0_1', 'Ns.Program', 'Main (lambda 0_1)'],
@@ -438,10 +451,10 @@ describe('displayNames', () => {
     ['Ns.Calc.<>c__DisplayClass4_0', '<RunAsync>b__1', 'Ns.Calc', 'RunAsync (lambda 1)'],
     ['Ns.Calc.<Items>d__3', 'MoveNext', 'Ns.Calc', 'Items'],
   ])('%s::%s is %s.%s', (rawClass, rawMethod, className, method) => {
-    expect(displayNames(rawClass, rawMethod)).toEqual({ className, method });
+    expect(displayed(rawClass, rawMethod)).toEqual([{ className, method }]);
   });
 
   test('does not split a class name on a dot inside generic arguments', () => {
-    expect(displayNames('Ns.Box<Ns.Item>.<Run>d__2', 'MoveNext')).toEqual({ className: 'Ns.Box<Ns.Item>', method: 'Run' });
+    expect(displayed('Ns.Box<Ns.Item>.<Run>d__2', 'MoveNext')).toEqual([{ className: 'Ns.Box<Ns.Item>', method: 'Run' }]);
   });
 });

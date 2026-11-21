@@ -10,12 +10,12 @@ import { arrayContaining, matching, objectContaining } from './support/match.mjs
 import { outcome, wholeOutcome } from './support/outcome.mjs';
 
 /**
- * A fake gitleaks that writes `report` verbatim as its report, prints `stdout` and `stderr` and
+ * A fake gitleaks that writes `report` verbatim as its report (none when null), prints `stdout` and `stderr` and
  * exits `code`.
- * @param {string} report @param {number} code @param {string} [stdout] @param {string} [stderr]
+ * @param {string | null} report @param {number} code @param {string} [stdout] @param {string} [stderr]
  */
 const gitleaksWrites = (report, code, stdout = '', stderr = '') => `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-fs.writeFileSync(arg('--report-path'), ${JSON.stringify(report)}); process.stdout.write(${JSON.stringify(stdout)}); process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = ${code};`;
+${report === null ? '' : `fs.writeFileSync(arg('--report-path'), ${JSON.stringify(report)});`} process.stdout.write(${JSON.stringify(stdout)}); process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = ${code};`;
 
 /** A gitleaks report with one leak per field set, each with the fields a test changes. @param {Record<string, unknown>[]} fieldSets */
 const leakReport = (...fieldSets) =>
@@ -132,6 +132,15 @@ describe('gitleaks', () => {
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
     // The merged gitleaks.json is written only when every scan succeeds, so no ERROR points at it.
+    expect(outcome(result('gitleaks'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'gitleaks 8.30.1', error }));
+  });
+
+  test('is ERROR when a scan writes no report', async () => {
+    const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(null, 0, 'scanning commits\n', 'odd\n') } });
+    changeCalcLine(repo, 5);
+    const { result, ran } = await repo.gate(only('gitleaks'));
+    const report = join(repo.root, String(ran().reportPath).replace(/result\.json$/, 'gitleaks/scans/commits.json'));
+    const error = `commits scan: gitleaks report cannot be read: ENOENT: no such file or directory, open '${report}'`;
     expect(outcome(result('gitleaks'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'gitleaks 8.30.1', error }));
   });
 

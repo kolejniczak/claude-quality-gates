@@ -30,6 +30,9 @@ fs.mkdirSync(out, { recursive: true });
 ${o.exit === 1 ? '' : `fs.writeFileSync(path.join(out, 'mutation-report.json'), ${o.report === undefined ? 'JSON.stringify(report)' : JSON.stringify(o.report)});`}
 process.exit(${o.exit ?? 0});`;
 
+/** A report file key as a JSON pointer names it (RFC 6901: ~ is ~0, / is ~1). @param {string} key */
+const pointerKey = (key) => key.replaceAll('~', '~0').replaceAll('/', '~1');
+
 const mutant = (/** @type {string} */ status, line = 12, mutatorName = 'Equality') => ({ id: `${line}${status}`, mutatorName, status, location: { start: { line, column: 4 }, end: { line, column: 9 } } });
 
 /** @param {Record<string, string>} tools @param {Record<string, unknown>} [config] */
@@ -166,12 +169,13 @@ describe('stryker-net ERROR outcomes, whole', () => {
     [
       'a survivor without a location',
       { mutants: [{ id: '12Survived', mutatorName: 'Equality', status: 'Survived' }], exit: 2 },
-      { error: matching(/^Stryker\.NET's report is malformed: \/files\/.+\/mutants\/0\/location: is missing in \{"id":"12Survived","mutatorName":"Equality","status":"Survived"\}$/), details: planned() },
+      { error: (/** @type {string} */ root) => `Stryker.NET's report is malformed: /files/${pointerKey(join(root, CALC))}/mutants/0/location: is missing in {"id":"12Survived","mutatorName":"Equality","status":"Survived"}`, details: planned() },
     ],
     ['exit 0 with a survivor: the break threshold did not apply', { mutants: [mutant('Survived')], exit: 0 }, { error: 'Stryker.NET exited 0 with 1 survivor(s): the break threshold did not apply', details: planned() }],
-  ])('%s', async (_, fake, expected) => {
+  ])('%s', async (_, fake, { error, ...expected }) => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet(fake) });
-    expect(outcome((await repo.gate(only('stryker-net'))).result('stryker-net'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'dotnet-stryker 5.0.0', reportPath: REPORT, ...expected }));
+    const text = typeof error === 'function' ? error(repo.root) : error;
+    expect(outcome((await repo.gate(only('stryker-net'))).result('stryker-net'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'dotnet-stryker 5.0.0', reportPath: REPORT, error: text, ...expected }));
   });
 
   test('a report file outside the repo keeps its own path in the error', async () => {
@@ -603,6 +607,11 @@ describe('stryker-js', () => {
     ['exit 1 without a survivor', strykerJs({ mutants: [mutant('Killed', 1)], exit: 1 }), { error: 'StrykerJS exited 1 without a survivor; see command.log', details: { target: SCOPE, package: 'web', widened: null } }],
     ['a report that is not JSON', strykerJs({ report: '', log: 'boom' }), { error: 'web: StrykerJS report cannot be read: Unexpected end of JSON input', details: { target: SCOPE } }],
     ['no report and no instrumenter line', reportless('boom', 0), { error: 'web: StrykerJS wrote no report (exit 0): boom', details: { target: SCOPE }, reportPath: null }],
+    [
+      'a mutant without a location',
+      strykerJs({ mutants: [{ id: '1Survived', mutatorName: 'ArrowFunction', status: 'Survived' }], exit: 1 }),
+      { error: `StrykerJS's report is malformed: /files/src~1app.ts/mutants/0/location: is missing in {"id":"1Survived","mutatorName":"ArrowFunction","status":"Survived"}`, details: { target: SCOPE, package: 'web', widened: null } },
+    ],
   ])('%s is ERROR', async (_, stryker, expected) => {
     expect(await jsOutcome(jsRepo({ stryker }))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: TOOL_VERSION, reportPath: REPORT, ...expected }));
   });
@@ -615,6 +624,19 @@ describe('stryker-js', () => {
         toolVersion: TOOL_VERSION,
         error: 'StrykerJS instrumented 1 of 2 planned files: the mutate selection missed some',
         details: { target: SCOPE, package: 'web', widened: null },
+      }),
+    );
+  });
+
+  test('a run that says it found no mutant and still writes a report is SKIP, pointing at the report', async () => {
+    const stryker = strykerJs({ log: 'INFO Instrumenter Instrumented 1 source file(s) with 0 mutant(s)\n' });
+    expect(await jsOutcome(jsRepo({ stryker }))).toEqual(
+      wholeOutcome({
+        status: 'SKIP',
+        toolVersion: TOOL_VERSION,
+        reportPath: REPORT,
+        skipReason: '1 file in scope, but StrykerJS produced no mutant to test (0 evaluated)',
+        details: { target: SCOPE, ...ranDetails('web', {}) },
       }),
     );
   });
