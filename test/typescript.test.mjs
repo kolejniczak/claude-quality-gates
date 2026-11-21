@@ -366,7 +366,8 @@ describe('prettier', () => {
   });
 
   test.each([
-    ['exit 2, with output on both streams', "console.log('Checking formatting...'); console.error('[error] Invalid configuration'); process.exit(2);", 'web: prettier exited 2 listing 0 file(s): Checking formatting...\n\n[error] Invalid configuration'],
+    // The tool step's tail: stdout, then stderr, without the blank line between them.
+    ['exit 2, with output on both streams', "console.log('Checking formatting...'); console.error('[error] Invalid configuration'); process.exit(2);", 'web: prettier exited 2 listing 0 file(s): Checking formatting...\n[error] Invalid configuration'],
     ['exit 1 without a file listed', "console.log('Checking formatting...'); process.exit(1);", 'web: prettier exited 1 listing 0 file(s): Checking formatting...'],
     ['exit 0 with a file listed', "console.warn('[warn] src/app.ts'); process.exit(0);", 'web: prettier exited 0 listing 1 file(s): [warn] src/app.ts'],
   ])('%s is ERROR', async (_name, body, error) => {
