@@ -429,7 +429,8 @@ describe('vitest', () => {
     expect(result('vitest')).toMatchObject({ status: 'ERROR', error: matching(/no Istanbul coverage/) });
   });
 
-  const unreadable = (/** @type {string} */ reason) => ({ status: 'ERROR', error: `web: vitest results cannot be read: ${reason}` });
+  // The tool step's texts: an unreadable report, and an ERROR or finding that quotes stdout, then stderr.
+  const unreadable = (/** @type {string} */ reason) => ({ status: 'ERROR', error: `web: vitest report cannot be read: ${reason}` });
   const json = (/** @type {unknown} */ v) => JSON.stringify(v);
   test.each([
     { name: 'results that are not an object', text: json([]), code: 1, expected: unreadable('(root): must be object in []') },
@@ -450,21 +451,15 @@ describe('vitest', () => {
       text: 'not json',
       code: 1,
       // The regex covers only V8's JSON.parse message, whose wording can change with Node.
-      expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: [^\n]+\. $/) },
+      expected: { status: 'ERROR', error: matching(/^web: vitest report cannot be read: [^\n]+$/) },
     },
-    {
-      name: 'no results file',
-      text: undefined,
-      code: 1,
-      // The regex covers only the file system's ENOENT message, whose path and wording differ by OS.
-      expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: ENOENT[^\n]+vitest\.json'\. $/) },
-    },
+    { name: 'no results file', text: undefined, code: 1, expected: { status: 'ERROR', error: 'web: vitest (exit 1) wrote no results: ' } },
     {
       name: 'no results file, with output on both streams',
       text: undefined,
       code: 1,
       stderr: 'Startup Error',
-      expected: { status: 'ERROR', error: matching(/^web: vitest \(exit 1\) wrote no readable results: ENOENT[^\n]+vitest\.json'\. Startup Error$/) },
+      expected: { status: 'ERROR', error: 'web: vitest (exit 1) wrote no results: Running tests\nStartup Error' },
     },
     {
       name: 'a run with no tests',
@@ -485,7 +480,7 @@ describe('vitest', () => {
       stderr: 'ERROR: Coverage for lines (50%) does not meet global threshold (80%)',
       expected: {
         status: 'FAIL',
-        findings: [{ message: 'vitest exited 1 with 0 failed test(s): ERROR: Coverage for lines (50%) does not meet global threshold (80%)' }],
+        findings: [{ message: 'vitest exited 1 with 0 failed test(s): Running tests\nERROR: Coverage for lines (50%) does not meet global threshold (80%)' }],
         details: { package: 'web', tests: 2, failed: 0 },
       },
     },
