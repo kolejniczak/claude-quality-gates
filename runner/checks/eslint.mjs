@@ -28,7 +28,7 @@ export const eslint = {
     forChangedPackages(
       ctx,
       (pkg) => packageTool(ctx, pkg, 'eslint', 'eslint'),
-      (pkg, tool) => toolStep(ctx, () => packageEslint(pkg, tool), (step) => lintPackage(ctx, pkg, step)),
+      (pkg, tool) => toolStep(ctx, packageEslint(pkg, tool), (step) => lintPackage(ctx, pkg, step)),
       (tools) => `eslint ${[...new Set(tools.map((t) => t.version))].join(', ')}`,
     ),
 };

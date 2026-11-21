@@ -106,7 +106,7 @@ function runPackage(ctx, pkg, tool, plan) {
   const resolved = { label: `${pkg.path}: StrykerJS`, command: tool.command, toolVersion: strykerVersion(tool) };
   /** @type {PackageRun} */
   const job = { ctx, pkg, plan, layout: layoutFor(ctx, pkg), dir: join(ctx.outDir, pkg.path.replaceAll('/', '_')) };
-  return toolStep(ctx, () => resolved, (step) => mutatePackage(job, step));
+  return toolStep(ctx, resolved, (step) => mutatePackage(job, step));
 }
 
 /**

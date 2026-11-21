@@ -27,7 +27,7 @@ export const strykerNet = {
     // Resolve the tool first: an empty scope must not hide a missing Stryker.
     const pinned = manifestVersion(ctx.repoRoot, dirname(solution));
     const tool = { label: 'Stryker.NET', command: strykerCommand(ctx.config.tools), toolVersion: `dotnet-stryker ${pinned}` };
-    return toolStep(ctx, () => tool, (step) => mutate(ctx, step, { solution, pinned }));
+    return toolStep(ctx, tool, (step) => mutate(ctx, step, { solution, pinned }));
   },
 };
 

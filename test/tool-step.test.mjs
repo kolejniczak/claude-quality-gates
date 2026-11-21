@@ -285,6 +285,16 @@ describe('toolStep', () => {
       expect(outcome).toEqual({ status: 'PASS', toolVersion: 'dotnet 10.0.400' });
     });
 
+    test('is taken as it is, already resolved, as well as through a resolver', async () => {
+      const { ctx, calls } = fakeContext({ exitCode: 2, stdout: 'crashed' });
+      const outcome = await toolStep(ctx, dotnet, async (step) => {
+        await step.exec(['test'], { exitCodes: [0] });
+        return { status: 'PASS' };
+      });
+      expect(calls).toEqual([{ command: ['/sdk/dotnet'], args: ['test'], options: {} }]);
+      expect(outcome).toEqual({ status: 'ERROR', error: 'dotnet exited 2: crashed', toolVersion: 'dotnet 10.0.400' });
+    });
+
     test.each([
       { name: 'an exit code not in the table', write: undefined, error: 'web: tsc exited 2: crashed', written: {} },
       { name: 'a report that cannot be read', write: writes('not json'), error: `web: tsc report cannot be read: Unexpected token 'o', "not json" is not valid JSON`, written: { reportPath: 'tsc.json' } },

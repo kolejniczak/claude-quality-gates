@@ -46,7 +46,7 @@ export const codescene = {
   async run(ctx) {
     const unusable = unusableWaivers(ctx);
     if (unusable.length) return { status: 'ERROR', error: unusable.join('; ') };
-    return withCs(ctx, (tool) => toolStep(ctx, () => tool, (step) => measure(ctx, csCli(step))));
+    return withCs(ctx, (tool) => toolStep(ctx, tool, (step) => measure(ctx, csCli(step))));
   },
 };
 

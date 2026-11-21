@@ -38,7 +38,7 @@ export const vitest = {
         }
         return { ...tool, coverageVersion: coverage.version };
       },
-      (pkg, tool) => toolStep(ctx, () => packageVitest(pkg, tool), (step) => testPackage(ctx, pkg, step)),
+      (pkg, tool) => toolStep(ctx, packageVitest(pkg, tool), (step) => testPackage(ctx, pkg, step)),
       (tools) => [...new Set(tools.map(versions))].join('; '),
     ),
 };
