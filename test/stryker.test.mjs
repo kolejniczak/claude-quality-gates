@@ -159,7 +159,7 @@ describe('stryker-net ERROR outcomes, whole', () => {
     ['an exit code other than 0 or 2 quotes the output', { exit: 1, stderr: 'fatal: no project' }, { error: 'Stryker.NET exited 1: Version: 5.0.0\nfatal: no project', details: planned({ files: [CALC] }) }],
     ['a banner version other than the manifest pin', { mutants: KILLED, version: '4.8.0' }, { error: 'Stryker.NET reports version 4.8.0, but the tool manifest pins 5.0.0' }],
     ['no version banner names the version as (none)', { mutants: KILLED, version: null }, { error: 'Stryker.NET reports version (none), but the tool manifest pins 5.0.0' }],
-    ['a report that is not JSON names the parse error', { report: '' }, { error: 'Stryker.NET report cannot be read (exit 0): Unexpected end of JSON input' }],
+    ['a report that is not JSON names the parse error', { report: '' }, { error: 'Stryker.NET report cannot be read: Unexpected end of JSON input' }],
     ['a requested file that is not in the report', { mutants: KILLED, files: ['app/src/Demo.Core/Other.cs'] }, { error: `${CALC} is not in the report: wrong file selection, or the file belongs to nothing Stryker.NET mutated`, details: planned() }],
     ['a file outside the plan with tested mutants', { mutants: KILLED, extra: { 'app/src/Demo.Core/Other.cs': [mutant('Killed', 3)] } }, { error: 'app/src/Demo.Core/Other.cs has tested mutants but was not asked for: the file selection is wider than planned', details: planned() }],
     ['a report whose thresholds are not 100', { mutants: KILLED, thresholds: { high: 80, low: 60 } }, { error: "Stryker.NET's report has thresholds high 80, low 60, not 100/100: the gate's configuration was not applied", details: planned() }],
