@@ -83,9 +83,9 @@ export async function toolStep(ctx, which, body) {
       throw new Stop(skipReason, { status: 'SKIP', skipReason });
     },
     readReport(decoder, file) {
-      if (reportFile === undefined) throw new Error(`${label}: readReport before reportAt`);
-      if (lastRun === undefined) throw new Error(`${label}: readReport before exec`);
-      return readDecoded({ label, run: lastRun }, file ?? reportFile, decoder);
+      const named = required(reportFile, `${label}: readReport before reportAt`);
+      const run = required(lastRun, `${label}: readReport before exec`);
+      return readDecoded({ label, run }, file ?? named, decoder);
     },
     within: partOf,
   };
@@ -159,13 +159,33 @@ async function outcomeOf(body, step) {
  * @param {string} file @param {import('./decode.mjs').Decoder<T>} decoder
  * @returns {T}
  */
-function readDecoded({ label, run }, file, decoder) {
-  if (!existsSync(file)) throw new Stop(`${label} wrote no report (exit ${run.exitCode}): ${outputTail(run)}`);
+function readDecoded(writer, file, decoder) {
+  mustBeWritten(writer, file);
+  const { label } = writer;
   try {
     return decodeOrThrow(decoder, parseJson(readFileSync(file, 'utf8')));
   } catch (e) {
     throw new Stop(`${label} report cannot be read: ${errorMessage(e)}`);
   }
+}
+
+/**
+ * Stops the check when the run did not write `file`, quoting the run.
+ * @param {{ label: string, run: import('./exec.mjs').ToolRun }} writer @param {string} file
+ */
+function mustBeWritten({ label, run }, file) {
+  if (!existsSync(file)) throw new Stop(`${label} wrote no report (exit ${run.exitCode}): ${outputTail(run)}`);
+}
+
+/**
+ * `value`; without it, the check called a step out of order, which is a mistake in the check.
+ * @template T
+ * @param {T | undefined} value @param {string} mistake
+ * @returns {T}
+ */
+function required(value, mistake) {
+  if (value === undefined) throw new Error(mistake);
+  return value;
 }
 
 /**
