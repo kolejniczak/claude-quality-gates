@@ -55,7 +55,7 @@ describe('lockedPackage', () => {
         foo: {
           name: 'foo',
           version: '1.2.3',
-          bin: { foo: 'bin/foo.js', bad: 1 },
+          bin: { foo: 'bin/foo.js' },
           exports: { '.': { import: './index.mjs', require: './index.cjs' }, './deep': { import: { default: './deep.mjs' } } },
           main: 'index.js',
         },
@@ -81,10 +81,22 @@ describe('lockedPackage', () => {
   test.each([
     ['a string bin and string exports', { bin: 'cli.js', exports: './index.mjs' }, { bin: 'cli.js', exports: './index.mjs' }],
     ['an export target that is neither a string nor an object, which is dropped', { exports: { '.': './a.mjs', './n': 1, './z': null } }, { exports: { '.': './a.mjs' } }],
-    ['bin and exports of other types, which are left out', { bin: 1, exports: 1 }, {}],
+    ['a main of false (no entry point), read as none', { main: false }, {}],
   ])('reads %s', (_, fields, expected) => {
     const dir = fooDir(fields);
     expect(lockedPackage(dir, dir, 'foo').manifest).toStrictEqual({ version: '1.2.3', main: undefined, ...expected });
+  });
+
+  // These were read leniently: a field of the wrong type was left out (a numeric version then failed as a version mismatch).
+  test.each([
+    ['a numeric version', { version: 5 }, '/version: must be string in 5'],
+    ['a numeric main', { main: 1 }, '/main: must be string or boolean in 1'],
+    ['a numeric bin', { bin: 1 }, '/bin: must be string or object in 1'],
+    ['a bin with a numeric script', { bin: { foo: 'bin/foo.js', bad: 1 } }, '/bin/bad: must be string in 1'],
+    ['numeric exports', { exports: 1 }, '/exports: must be string or object in 1'],
+  ])('an installed package.json with %s cannot be read', (_, fields, reason) => {
+    const dir = fooDir(fields);
+    expect(() => lockedPackage(dir, dir, 'foo')).toThrow(nodeToolError(`${join(dir, 'node_modules', 'foo', 'package.json')} cannot be read: ${reason}`));
   });
 
   test('an installed package.json that is not a JSON object is a NodeToolError', () => {

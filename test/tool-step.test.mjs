@@ -37,7 +37,7 @@ const writes = (text) => (/** @type {{ args: string[] }} */ { args }) => writeFi
 describe('toolStep', () => {
   test("an outcome carries the tool's version; one returned before reportAt has no reportPath", async () => {
     const { ctx, calls } = fakeContext();
-    const outcome = await toolStep(ctx, 'semgrep', () => Promise.resolve({ status: 'SKIP', skipReason: 'nothing to scan' }));
+    const outcome = await toolStep(ctx, 'semgrep', () => ({ status: 'SKIP', skipReason: 'nothing to scan' }));
     expect(outcome).toEqual({ status: 'SKIP', skipReason: 'nothing to scan', toolVersion: 'semgrep 1.2.3' });
     expect(calls).toEqual([]);
   });
@@ -48,7 +48,7 @@ describe('toolStep', () => {
     const files = [];
     const outcome = await toolStep(ctx, 'semgrep', (step) => {
       files.push(step.reportAt('semgrep.json'));
-      return Promise.resolve({ status: 'PASS' });
+      return { status: 'PASS' };
     });
     expect(files).toEqual([join(outDir, 'semgrep.json')]);
     expect(outcome).toEqual({ status: 'PASS', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
@@ -127,7 +127,7 @@ describe('toolStep', () => {
     const { ctx, outDir } = fakeContext();
     const outcome = await toolStep(ctx, 'semgrep', (step) => {
       step.reportAt('semgrep.json');
-      return Promise.resolve({ status: 'PASS', details: step.readReport(report) });
+      return { status: 'PASS', details: step.readReport(report) };
     });
     expect(outcome).toEqual({
       status: 'ERROR',
@@ -139,7 +139,7 @@ describe('toolStep', () => {
 
   test('readReport before reportAt is a mistake in the check, and throws', async () => {
     const { ctx } = fakeContext();
-    await expect(toolStep(ctx, 'semgrep', (step) => Promise.resolve({ status: 'PASS', details: step.readReport(report) }))).rejects.toThrow(
+    await expect(toolStep(ctx, 'semgrep', (step) => ({ status: 'PASS', details: step.readReport(report) }))).rejects.toThrow(
       new Error('semgrep: readReport before reportAt'),
     );
   });
@@ -160,7 +160,7 @@ describe('toolStep', () => {
   test('without an exit-code table, exec hands back every run, a killed one included', async () => {
     const { ctx } = fakeContext({ exitCode: null, stdout: 'out' });
     const outcome = await toolStep(ctx, 'semgrep', async (step) => {
-      const run = await step.exec([], {});
+      const run = await step.exec([]);
       return { status: 'PASS', details: { exitCode: run.exitCode, stdout: run.stdout } };
     });
     expect(outcome).toEqual({ status: 'PASS', details: { exitCode: null, stdout: 'out' }, toolVersion: 'semgrep 1.2.3' });
@@ -169,7 +169,7 @@ describe('toolStep', () => {
   test('quote gives the output an ERROR quotes, for a check that writes its own message', async () => {
     const { ctx } = fakeContext({ exitCode: 3, stdout: 'Build started.', stderr: 'host crashed\n' });
     const outcome = await toolStep(ctx, 'semgrep', async (step) => {
-      const run = await step.exec([], {});
+      const run = await step.exec([]);
       return { status: 'FAIL', findings: [{ message: `exited ${run.exitCode}: ${step.quote(run)}` }] };
     });
     expect(outcome).toEqual({ status: 'FAIL', findings: [{ message: 'exited 3: Build started.\nhost crashed' }], toolVersion: 'semgrep 1.2.3' });
@@ -183,7 +183,7 @@ describe('toolStep', () => {
       step.reportAt('semgrep.json');
       checkProject(step);
       continued = true;
-      return Promise.resolve({ status: 'PASS' });
+      return { status: 'PASS' };
     });
     expect(outcome).toEqual({ status: 'ERROR', error: 'web/tsconfig.json: TS5058: no such file', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
     expect(continued).toBe(false);
@@ -198,7 +198,7 @@ describe('toolStep', () => {
       const order = [];
       const resolve = () => {
         order.push('resolve');
-        return Promise.resolve(dotnet);
+        return dotnet;
       };
       const outcome = await toolStep(ctx, resolve, async (step) => {
         order.push('body');

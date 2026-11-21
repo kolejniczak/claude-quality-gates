@@ -20,7 +20,8 @@ vi.mock('../runner/process-tree.mjs', async (importOriginal) => ({
   killProcessTree,
 }));
 
-const { KILL_GRACE_MS, KILL_SETTLE_MS, findOnPath, runTool } = await import('../runner/exec.mjs');
+const { KILL_GRACE_MS, findOnPath, runTool } = await import('../runner/exec.mjs');
+const { KILL_SETTLE_MS } = await import('../runner/process-tree.mjs');
 
 afterEach(() => {
   restorePlatform();

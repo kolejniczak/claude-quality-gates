@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { ToolMissingError, parseVersion, runTool, errorMessage } from './exec.mjs';
-import { boolean, decode, formatFailure, optional, recordOf, shape, string, unknown } from './decode.mjs';
+import { boolean, decode, formatFailure, oneOf, optional, recordOf, shape, string, unknown } from './decode.mjs';
 import { asString, isObject, parseJson } from './json.mjs';
 
 export class NodeToolError extends Error {}
@@ -28,16 +28,23 @@ const OTHER_LOCKS = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock'];
 /** How many tree problems the error lists before counting the rest. */
 const SHOWN_PROBLEMS = 5;
 
-/** @param {[string, unknown]} entry @returns {entry is [string, string]} */
-const isStringEntry = (entry) => typeof entry[1] === 'string';
-
 const flag = optional(boolean);
 /** A package-lock.json entry (lockfileVersion 2 or 3): the parts the runner reads. */
 const lockEntry = shape({ version: optional(string), optional: flag, link: flag, dev: flag });
 /** @typedef {import('./decode.mjs').Infer<typeof lockEntry>} LockEntry */
 const lockPackages = shape({ packages: recordOf(lockEntry) });
-/** Any JSON object; an installed package.json is read field by field after. */
+/** Any JSON object. */
 const jsonObject = recordOf(unknown);
+/**
+ * An installed package.json: the fields the runner reads. A main of false is npm's "no entry
+ * point". Export targets stay unknown: real ones nest conditions, and readExports picks them out.
+ */
+const packageJson = shape({
+  version: optional(string),
+  main: optional(oneOf(string, boolean)),
+  bin: optional(oneOf(string, recordOf(string))),
+  exports: optional(oneOf(string, recordOf(unknown))),
+});
 
 /** @param {string} path @param {string} reason */
 const unreadable = (path, reason) => new NodeToolError(`${path} cannot be read: ${reason}`);
@@ -87,14 +94,8 @@ function asLock(raw, path) {
   return { lockfileVersion: lock.lockfileVersion, packages: decodeFile(path, lockPackages, lock).packages };
 }
 
-/** @param {unknown} v @returns {Record<string, string> | undefined} */
-const strings = (v) => (isObject(v) ? Object.fromEntries(Object.entries(v).filter(isStringEntry)) : undefined);
-
 /** @param {unknown} v @returns {string | ExportConditions | undefined} */
 const exportTarget = (v) => (typeof v === 'string' ? v : isObject(v) ? { import: asString(v.import), default: asString(v.default) } : undefined);
-
-/** @param {unknown} bin @returns {PackageManifest['bin']} */
-const readBin = (bin) => (typeof bin === 'string' ? bin : strings(bin));
 
 /**
  * @param {readonly [string, string | ExportConditions | undefined]} entry
@@ -104,28 +105,27 @@ const hasTarget = (entry) => entry[1] !== undefined;
 
 /**
  * The exports of a manifest, without the targets of an unexpected type.
- * @param {unknown} exports
+ * @param {string | Record<string, unknown> | undefined} exports
  * @returns {PackageManifest['exports']}
  */
 function readExports(exports) {
-  if (typeof exports === 'string') return exports;
-  if (!isObject(exports)) return undefined;
+  if (exports === undefined || typeof exports === 'string') return exports;
   const targets = Object.entries(exports).map(([key, value]) => /** @type {const} */ ([key, exportTarget(value)]));
   return Object.fromEntries(targets.filter(hasTarget));
 }
 
 /**
- * Read an installed package.json, keeping the fields the runner reads where they have the
- * expected type (an export condition that is not a string, for one, is left out).
+ * Read an installed package.json: the fields the runner reads, decoded (one of the wrong type
+ * cannot be read), and of its exports only the targets the runner reads (an export condition that
+ * is not a string, for one, is left out).
  * @param {string} path
  * @returns {PackageManifest}
  */
 function readManifest(path) {
-  const raw = decodeFile(path, jsonObject, parseJson(readFileSync(path, 'utf8')));
+  const raw = decodeFile(path, packageJson, parseJson(readFileSync(path, 'utf8')));
   /** @type {PackageManifest} */
-  const manifest = { version: asString(raw.version), main: asString(raw.main) };
-  const bin = readBin(raw.bin);
-  if (bin !== undefined) manifest.bin = bin;
+  const manifest = { version: raw.version, main: asString(raw.main) };
+  if (raw.bin !== undefined) manifest.bin = raw.bin;
   const exports = readExports(raw.exports);
   if (exports !== undefined) manifest.exports = exports;
   return manifest;

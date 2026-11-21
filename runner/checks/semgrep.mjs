@@ -61,8 +61,7 @@ export const semgrep = {
       // failure. Semgrep on Windows needs UTF-8 mode.
       await step.exec(args, { exitCodes: [0], env: { ...process.env, PYTHONUTF8: '1' } });
       const report = step.readReport(semgrepReport);
-      const error = unscanned(report, files);
-      if (error) return { status: 'ERROR', error };
+      failUnlessAllScanned(step, report, files);
 
       // Findings on changed lines fail; the rest of a touched file is counted, not judged.
       const failing = report.results.filter((r) => touchesChange(ctx.scope.changes, r));
@@ -72,22 +71,22 @@ export const semgrep = {
 };
 
 /**
- * Why semgrep did not look at all of `files`, if it did not: a file it could not parse or a rule
- * that failed, or a file it skipped.
+ * Ends the check with ERROR unless semgrep looked at all of `files`: it reported an error (a file
+ * it could not parse, or a rule that failed), or it skipped a file.
+ * @param {import('../tool-step.mjs').ToolStep} step
  * @param {SemgrepReport} report
  * @param {string[]} files
- * @returns {string | undefined}
  */
-const unscanned = (report, files) => {
+function failUnlessAllScanned(step, report, files) {
   const problems = report.errors.filter((e) => e.level !== 'info');
   if (problems.length > 0) {
     const shown = problems.slice(0, 5).map((e) => `${errorType(e)} in ${e.path ?? e.rule_id ?? '?'}: ${e.message ?? ''}`.trim());
-    return `semgrep reported ${problems.length} error(s): ${shown.join('; ')}`;
+    step.fail(`semgrep reported ${problems.length} error(s): ${shown.join('; ')}`);
   }
   const scanned = new Set((report.paths?.scanned ?? []).map((p) => p.replaceAll('\\', '/')));
   const missed = files.filter((f) => !scanned.has(f));
-  return missed.length > 0 ? `semgrep did not scan ${missed.join(', ')} (ignored or too large?)` : undefined;
-};
+  if (missed.length > 0) step.fail(`semgrep did not scan ${missed.join(', ')} (ignored or too large?)`);
+}
 
 /**
  * Whether a result touches a changed line: a whole-file change touches every result, and a result with no end covers its start line only.
