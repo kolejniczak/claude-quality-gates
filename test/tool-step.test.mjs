@@ -192,6 +192,57 @@ describe('toolStep', () => {
     expect(continued).toBe(false);
   });
 
+  describe('within a part of the check (one of several runs)', () => {
+    test("a step's ERROR names the part, and the check stops there", async () => {
+      const { ctx } = fakeContext({ exitCode: 2, stderr: 'fatal: bad revision' });
+      let continued = false;
+      const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+        step.reportAt('semgrep.json');
+        await step.within('commits scan', () => step.exec([], { exitCodes: [0] }));
+        continued = true;
+        return { status: 'PASS' };
+      });
+      expect(outcome).toEqual({ status: 'ERROR', error: 'commits scan: semgrep exited 2: fatal: bad revision', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+      expect(continued).toBe(false);
+    });
+
+    test("hands back the part's value, and throws on what the part throws that is not a step's ERROR", async () => {
+      const { ctx } = fakeContext();
+      const bug = new Error('bug');
+      /** @type {unknown[]} */
+      const seen = [];
+      const run = toolStep(ctx, 'semgrep', async (step) => {
+        seen.push(await step.within('staged scan', () => 42));
+        return step.within('unstaged scan', () => Promise.reject(bug));
+      });
+      await expect(run).rejects.toBe(bug);
+      expect(seen).toEqual([42]);
+    });
+
+    test("readReport reads the part's own report, and the outcome keeps the check's reportPath", async () => {
+      const { ctx, outDir } = fakeContext({}, writes('{"counts":[3]}'));
+      const scan = join(outDir, 'scans-commits.json');
+      const outcome = await toolStep(ctx, 'semgrep', async (step) => {
+        step.reportAt('semgrep.json');
+        await step.exec(['--output', scan], { exitCodes: [0] });
+        return { status: 'PASS', details: step.readReport(report, scan) };
+      });
+      expect(outcome).toEqual({ status: 'PASS', details: { counts: [3] }, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+    });
+
+    test("a part's report that cannot be read is ERROR naming the part", async () => {
+      const { ctx, outDir } = fakeContext({}, writes('[]'));
+      const scan = join(outDir, 'scans-commits.json');
+      const outcome = await toolStep(ctx, 'semgrep', (step) =>
+        step.within('commits scan', async () => {
+          await step.exec(['--output', scan], { exitCodes: [0] });
+          return { status: 'PASS', details: step.readReport(report, scan) };
+        }),
+      );
+      expect(outcome).toEqual({ status: 'ERROR', error: 'commits scan: semgrep report cannot be read: (root): must be object in []', toolVersion: 'semgrep 1.2.3' });
+    });
+  });
+
   describe('a tool the check resolves itself', () => {
     const dotnet = { label: 'dotnet', command: ['/sdk/dotnet'], toolVersion: 'dotnet 10.0.400' };
 
