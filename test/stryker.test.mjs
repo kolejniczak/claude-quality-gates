@@ -14,9 +14,9 @@ const MANIFEST = JSON.stringify({ version: 1, isRoot: true, tools: { 'dotnet-str
 /**
  * A fake Stryker.NET: prints its banner, then writes a mutation-testing-elements report with the
  * given mutants for every file it was asked to mutate (`-m **\/<path>`). `version: null` prints no
- * banner; `report` is written as the report's text in place of the report; `stderr` is printed
- * to stderr after the banner.
- * @param {{ mutants?: object[], exit?: number, thresholds?: object, files?: string[] | null, version?: string | null, extra?: Record<string, object[]>, report?: string, stderr?: string }} o
+ * banner; `report` is written as the report's text in place of the report (`report: null`, or
+ * exit 1, writes none); `stderr` is printed to stderr after the banner.
+ * @param {{ mutants?: object[], exit?: number, thresholds?: object, files?: string[] | null, version?: string | null, extra?: Record<string, object[]>, report?: string | null, stderr?: string }} o
  */
 const strykerNet = (o = {}) => `${o.version === null ? '' : `console.log('Version: ${o.version ?? '5.0.0'}');`}
 ${o.stderr === undefined ? '' : `process.stderr.write(${JSON.stringify(o.stderr)});`}
@@ -27,8 +27,17 @@ const report = { schemaVersion: '2', thresholds: ${JSON.stringify(o.thresholds ?
     .map(([f, mutants]) => [path.join(process.cwd(), '..', f), { language: 'cs', source: '', mutants }])) };
 const out = path.join(arg('-O'), 'reports');
 fs.mkdirSync(out, { recursive: true });
-${o.exit === 1 ? '' : `fs.writeFileSync(path.join(out, 'mutation-report.json'), ${o.report === undefined ? 'JSON.stringify(report)' : JSON.stringify(o.report)});`}
+${reportWrite(o)}
 process.exit(${o.exit ?? 0});`;
+
+/**
+ * The fake Stryker.NET's line that writes its report, or none.
+ * @param {{ exit?: number, report?: string | null }} o
+ */
+function reportWrite({ exit, report }) {
+  if (exit === 1 || report === null) return '';
+  return `fs.writeFileSync(path.join(out, 'mutation-report.json'), ${report === undefined ? 'JSON.stringify(report)' : JSON.stringify(report)});`;
+}
 
 /** A report file key as a JSON pointer names it (RFC 6901: ~ is ~0, / is ~1). @param {string} key */
 const pointerKey = (key) => key.replaceAll('~', '~0').replaceAll('/', '~1');
@@ -160,6 +169,9 @@ describe('stryker-net ERROR outcomes, whole', () => {
 
   test.each([
     ['an exit code other than 0 or 2 quotes the output', { exit: 1, stderr: 'fatal: no project' }, { error: 'Stryker.NET exited 1: Version: 5.0.0\nfatal: no project', details: planned({ files: [CALC] }), reportPath: null }],
+    // The tool step's "wrote no report" (ticket 09, owner decision 2), which quotes the run.
+    ['exit 0 with no report', { mutants: KILLED, report: null, stderr: 'odd' }, { error: 'Stryker.NET wrote no report (exit 0): Version: 5.0.0\nodd', reportPath: null }],
+    ['exit 2 with no report', { mutants: KILLED, report: null, exit: 2 }, { error: 'Stryker.NET wrote no report (exit 2): Version: 5.0.0', reportPath: null }],
     ['a banner version other than the manifest pin', { mutants: KILLED, version: '4.8.0' }, { error: 'Stryker.NET reports version 4.8.0, but the tool manifest pins 5.0.0' }],
     ['no version banner names the version as (none)', { mutants: KILLED, version: null }, { error: 'Stryker.NET reports version (none), but the tool manifest pins 5.0.0' }],
     ['a report that is not JSON names the parse error', { report: '' }, { error: 'Stryker.NET report cannot be read: Unexpected end of JSON input' }],

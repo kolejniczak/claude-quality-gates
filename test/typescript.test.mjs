@@ -302,6 +302,13 @@ describe('eslint', () => {
       error: 'web: eslint exited 2: Linting...\nOops! Something went wrong!',
       reportPath: true,
     },
+    {
+      // The tool step's "wrote no report" (ticket 09, owner decision 2), which quotes the run.
+      name: 'a run that wrote no report',
+      tool: eslintTool([], 0, RECIPE_RULES, `console.log('Linting...'); console.error('odd'); process.exit(0);`),
+      error: 'web: eslint wrote no report (exit 0): Linting...\nodd',
+      reportPath: false,
+    },
     { name: 'a run that linted no files', tool: eslintTool([], 0), error: 'web: eslint linted no files', reportPath: true },
     { name: 'exit 1 with no error in the report', tool: eslintTool([lintResult([])], 1), error: 'web: eslint exited 1 but its report lists no error', reportPath: true },
     { name: 'a report that is not an array', tool: eslintTool({}, 1), error: unreadable('(root): must be array in {}'), reportPath: true },

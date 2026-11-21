@@ -69,6 +69,18 @@ describe('osv-scanner check: exit codes, and reports it cannot read', () => {
   });
 });
 
+describe('osv-scanner check: a run that wrote no report', () => {
+  // The tool step's "wrote no report" (ticket 09, owner decision 2): it quotes the run, and the
+  // outcome names no report.
+  test.each([
+    { name: 'exit 0', code: 0, stdout: 'scanning\n', error: 'osv-scanner wrote no report (exit 0): scanning\nodd' },
+    { name: 'exit 1', code: 1, stdout: '', error: 'osv-scanner wrote no report (exit 1): odd' },
+  ])('$name is ERROR quoting the run', async ({ code, stdout, error }) => {
+    const { result } = await runOsv({ text: null, code, stdout, stderr: 'odd\n' });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'osv-scanner 2.7.1', details: { config: null, exceptions: [] } }));
+  });
+});
+
 describe('osv-scanner check: a config it cannot read', () => {
   test('is ERROR before the tool runs, with no tool version or report', async () => {
     const { result } = await runOsv({ config: 'IgnoredVulns = [\n' });
