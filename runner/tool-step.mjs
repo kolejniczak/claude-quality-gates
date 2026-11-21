@@ -30,16 +30,18 @@ import { parseJson } from './json.mjs';
  *   decoded ends the check with ERROR
  * @property {(error: string) => never} fail ends the check with this ERROR, for a check that finds
  *   the failure in the tool's output itself
+ * @property {(skipReason: string) => never} skip ends the check with this SKIP, for a check whose
+ *   tool says it cannot measure (no licence, not logged in)
  * @property {<T>(part: string, run: () => T | Promise<T>) => Promise<T>} within runs one part of the
  *   check (one of several runs); a step's ERROR inside it is prefixed with `<part>: `
  */
 
-/** An ERROR that ends the check: thrown by a step, caught only by toolStep. */
+/** An ERROR (or a SKIP) that ends the check: thrown by a step, caught only by toolStep. */
 class Stop extends Error {
-  /** @param {string} error */
-  constructor(error) {
+  /** @param {string} error @param {Outcome} [outcome] */
+  constructor(error, outcome = { status: 'ERROR', error }) {
     super(error);
-    this.outcome = /** @type {Outcome} */ ({ status: 'ERROR', error });
+    this.outcome = outcome;
   }
 }
 
@@ -74,6 +76,9 @@ export async function toolStep(ctx, which, body) {
     quote: outputTail,
     fail(error) {
       throw new Stop(error);
+    },
+    skip(skipReason) {
+      throw new Stop(skipReason, { status: 'SKIP', skipReason });
     },
     readReport(decoder, file = reportFile) {
       if (file === undefined) throw new Error(`${label}: readReport before reportAt`);
@@ -115,7 +120,7 @@ async function partOf(part, run) {
   try {
     return await run();
   } catch (e) {
-    if (e instanceof Stop) throw new Stop(`${part}: ${e.message}`);
+    if (e instanceof Stop && e.outcome.status === 'ERROR') throw new Stop(`${part}: ${e.message}`);
     throw e;
   }
 }

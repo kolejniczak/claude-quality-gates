@@ -175,9 +175,12 @@ describe('toolStep', () => {
     expect(outcome).toEqual({ status: 'FAIL', findings: [{ message: 'exited 3: Build started.\nhost crashed' }], toolVersion: 'semgrep 1.2.3' });
   });
 
-  test('fail ends the check with its ERROR, from wherever in the check it is called', async () => {
+  test.each([
+    { name: 'fail ends the check with its ERROR', end: 'fail', ended: { status: 'ERROR', error: 'web/tsconfig.json: TS5058: no such file' } },
+    { name: 'skip ends the check with its SKIP', end: 'skip', ended: { status: 'SKIP', skipReason: 'web/tsconfig.json: TS5058: no such file' } },
+  ])('$name, from wherever in the check it is called', async ({ end, ended }) => {
     const { ctx } = fakeContext();
-    const checkProject = (/** @type {import('../runner/tool-step.mjs').ToolStep} */ step) => step.fail('web/tsconfig.json: TS5058: no such file');
+    const checkProject = (/** @type {import('../runner/tool-step.mjs').ToolStep} */ step) => step[/** @type {'fail' | 'skip'} */ (end)]('web/tsconfig.json: TS5058: no such file');
     let continued = false;
     const outcome = await toolStep(ctx, 'semgrep', (step) => {
       step.reportAt('semgrep.json');
@@ -185,7 +188,7 @@ describe('toolStep', () => {
       continued = true;
       return { status: 'PASS' };
     });
-    expect(outcome).toEqual({ status: 'ERROR', error: 'web/tsconfig.json: TS5058: no such file', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
+    expect(outcome).toEqual({ ...ended, toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
     expect(continued).toBe(false);
   });
 
@@ -201,6 +204,12 @@ describe('toolStep', () => {
       });
       expect(outcome).toEqual({ status: 'ERROR', error: 'commits scan: semgrep exited 2: fatal: bad revision', toolVersion: 'semgrep 1.2.3', reportPath: 'semgrep.json' });
       expect(continued).toBe(false);
+    });
+
+    test('a SKIP ends the check as it is: the part names only ERRORs', async () => {
+      const { ctx } = fakeContext();
+      const outcome = await toolStep(ctx, 'semgrep', (step) => step.within('review of Calc.cs', () => step.skip('no valid licence')));
+      expect(outcome).toEqual({ status: 'SKIP', skipReason: 'no valid licence', toolVersion: 'semgrep 1.2.3' });
     });
 
     test("hands back the part's value, and throws on what the part throws that is not a step's ERROR", async () => {

@@ -1,9 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
-import { PINNED, tail, errorMessage } from '../exec.mjs';
-import { boolean, decode, formatFailure, listOf, number, optional, shape, string } from '../decode.mjs';
-import { parseJson } from '../json.mjs';
+import { PINNED } from '../exec.mjs';
+import { boolean, listOf, number, optional, shape, string } from '../decode.mjs';
+import { toolStep } from '../tool-step.mjs';
 
 /** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
 
@@ -44,42 +44,30 @@ const jscpdArgs = (policy, outDir, baseRef) => [
   ...flag('--min-tokens', policy.minTokens),
 ];
 
-/** The end of what jscpd printed, stderr first. @param {import('../exec.mjs').ToolRun} run */
-const toolOutput = (run) => tail(run.stderr || run.stdout);
-
 /**
- * The report jscpd wrote, read and checked, or the error that stops the check: an exit code other
- * than 0 or 1, a report that cannot be read, or one without the expected shape.
- * @param {string} reportFile
- * @param {import('../exec.mjs').ToolRun} run
- * @returns {{ report: JscpdReport } | { error: string }}
+ * jscpd, pinned; without one configured or on PATH, npx starts the pinned version.
+ * @param {import('../run.mjs').CheckContext} ctx
+ * @returns {Promise<import('../tool-step.mjs').ResolvedTool>}
  */
-function loadReport(reportFile, run) {
-  if (run.exitCode !== 0 && run.exitCode !== 1) return { error: `jscpd exited ${run.exitCode}: ${toolOutput(run)}` };
-  let raw;
-  try {
-    raw = parseJson(readFileSync(reportFile, 'utf8'));
-  } catch (e) {
-    return { error: `jscpd report cannot be read (exit ${run.exitCode}): ${errorMessage(e)}. ${toolOutput(run)}` };
-  }
-  const result = decode(jscpdReport, raw);
-  return result.ok ? { report: result.value } : { error: `jscpd report is malformed: ${formatFailure(result)}` };
+async function resolveJscpd(ctx) {
+  const tool = await ctx.tool('jscpd', ['npx', '--yes', `jscpd@${PINNED.jscpd.version}`]);
+  return { label: 'jscpd', command: tool.command, toolVersion: `jscpd ${tool.version}` };
 }
 
 /**
  * Why a well-formed report still cannot be trusted, checked in this order: it analysed no files,
  * its counts disagree, or the exit code disagrees with the count of new clones.
- * @param {JscpdReport} report
- * @param {JscpdDuplicate[]} fresh the duplicates marked isNew
- * @param {import('../exec.mjs').ToolRun} run
+ * @param {import('../tool-step.mjs').ToolStep} step
+ * @param {{ report: JscpdReport, fresh: JscpdDuplicate[], run: import('../exec.mjs').ToolRun }} scan
+ *   fresh: the duplicates marked isNew
  * @param {string[]} paths
  * @returns {string | undefined}
  */
-function trustProblem(report, fresh, run, paths) {
+function trustProblem(step, { report, fresh, run }, paths) {
   const { newClones, sources } = report.statistics.total;
   if (!sources) return `jscpd analysed no files under ${paths.join(', ')}`;
   if (fresh.length !== newClones) return `jscpd counts ${newClones} new clone(s) but marks ${fresh.length} duplicate(s) isNew`;
-  if (run.exitCode === 1 && newClones === 0) return `jscpd exited 1 without a new clone: ${toolOutput(run)}`;
+  if (run.exitCode === 1 && newClones === 0) return `jscpd exited 1 without a new clone: ${step.quote(run)}`;
   if (run.exitCode === 0 && newClones > 0) return `jscpd exited 0 with ${newClones} new clone(s)`;
   return undefined;
 }
@@ -117,23 +105,20 @@ export const jscpd = {
     if (!commits) return { status: 'ERROR', error: 'jscpd needs a base commit; it runs on push and manual scopes only' };
     // With no base commit (whole history) every clone is new: compare against the empty tree.
     const baseRef = commits.base ?? EMPTY_TREE;
-    const tool = await ctx.tool('jscpd', ['npx', '--yes', `jscpd@${PINNED.jscpd.version}`]);
-    const run = await ctx.exec(tool.command, jscpdArgs(policy, ctx.outDir, baseRef));
-    const reportFile = join(ctx.outDir, 'jscpd-report.json');
-    const base = { toolVersion: `jscpd ${tool.version}`, reportPath: ctx.rel(reportFile) };
-    const loaded = loadReport(reportFile, run);
-    if ('error' in loaded) return { ...base, status: 'ERROR', error: loaded.error };
-    const { report } = loaded;
-    const fresh = report.duplicates.filter((d) => d.isNew === true);
-    const error = trustProblem(report, fresh, run, policy.paths);
-    if (error) return { ...base, status: 'ERROR', error };
-    const findings = fresh.map((d) => cloneFinding(d, ctx.repoRoot, policy.paths));
-    const { newClones, sources } = report.statistics.total;
-    return {
-      ...base,
-      status: findings.length ? 'FAIL' : 'PASS',
-      findings,
-      details: { baseline: baseRef, clones: report.duplicates.length, newClones, sources },
-    };
+    return toolStep(ctx, () => resolveJscpd(ctx), async (step) => {
+      step.reportAt('jscpd-report.json');
+      const run = await step.exec(jscpdArgs(policy, ctx.outDir, baseRef), { exitCodes: [0, 1] });
+      const report = step.readReport(jscpdReport);
+      const fresh = report.duplicates.filter((d) => d.isNew === true);
+      const error = trustProblem(step, { report, fresh, run }, policy.paths);
+      if (error) step.fail(error);
+      const findings = fresh.map((d) => cloneFinding(d, ctx.repoRoot, policy.paths));
+      const { newClones, sources } = report.statistics.total;
+      return {
+        status: findings.length ? 'FAIL' : 'PASS',
+        findings,
+        details: { baseline: baseRef, clones: report.duplicates.length, newClones, sources },
+      };
+    });
   },
 };

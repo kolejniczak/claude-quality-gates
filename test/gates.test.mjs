@@ -416,7 +416,7 @@ describe('jscpd', () => {
     const repo = gateRepo({ tools: { jscpd: jscpdTool({ report, code: 1 }) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('jscpd'));
-    expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: 'jscpd report is malformed: /duplicates/0/firstFile: is missing in {"lines":12,"isNew":true}' });
+    expect(result('jscpd')).toMatchObject({ status: 'ERROR', error: 'jscpd report cannot be read: /duplicates/0/firstFile: is missing in {"lines":12,"isNew":true}' });
   });
 });
 

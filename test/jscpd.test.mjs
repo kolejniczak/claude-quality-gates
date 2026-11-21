@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { EMPTY_TREE } from '../runner/git.mjs';
 import { clone, jscpdTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
+import { outcome, wholeOutcome } from './support/outcome.mjs';
 
 // Characterisation tests for runner/checks/jscpd.mjs: each branch of the check, with its status,
 // whole error text, tool version and report path pinned. The happy paths are in gates.test.mjs.
@@ -15,12 +16,12 @@ const report = (duplicates, total) => JSON.stringify({ duplicates, statistics: {
 
 /**
  * Run the jscpd check on a feature branch that changes Calc.cs.
- * @param {{ text?: string, code?: number, stderr?: string, argv?: string[],
+ * @param {{ text?: string, code?: number, stdout?: string, stderr?: string, argv?: string[],
  *   prepare?: (repo: ReturnType<typeof gateRepo>) => void }} options
  *   prepare: runs after the change is committed, before the gate
  */
-async function runJscpd({ text = report([], { sources: 4, newClones: 0 }), code = 0, stderr = '', argv = MANUAL, prepare = () => {} }) {
-  const repo = gateRepo({ tools: { jscpd: jscpdTool({ text, code, stderr }) } });
+async function runJscpd({ text = report([], { sources: 4, newClones: 0 }), code = 0, stdout = '', stderr = '', argv = MANUAL, prepare = () => {} }) {
+  const repo = gateRepo({ tools: { jscpd: jscpdTool({ text, code, stdout, stderr }) } });
   const base = repo.git('rev-parse', 'HEAD');
   repo.git('checkout', '-q', '-b', 'feature');
   repo.write('app/src/Demo.Core/Calc.cs', 'class Calc {}\n');
@@ -38,7 +39,7 @@ const jscpdDir = (root) => {
 };
 
 describe('jscpd check: every way it ends in ERROR', () => {
-  const BAD = 'jscpd report is malformed: ';
+  const BAD = 'jscpd report cannot be read: ';
   test.each([
     { name: 'a report that is not an object', text: 'null', error: `${BAD}(root): must be object in null` },
     { name: 'a report without statistics', text: JSON.stringify({ duplicates: [] }), error: `${BAD}/statistics: is missing in {"duplicates":[]}` },
@@ -69,14 +70,24 @@ describe('jscpd check: every way it ends in ERROR', () => {
       error: `${BAD}/duplicates/0/firstFile/start: is missing in {"name":"${'x'.repeat(191)}`,
     },
     { name: 'an exit code other than 0 or 1', code: 2, stderr: 'boom\n', error: 'jscpd exited 2: boom' },
-    { name: 'a report that is not JSON', text: 'not json', stderr: 'warn\n', error: `jscpd report cannot be read (exit 0): Unexpected token 'o', "not json" is not valid JSON. warn` },
+    { name: 'an exit code other than 0 or 1, output on both streams', code: 2, stdout: 'scanning\n', stderr: 'boom\n', error: 'jscpd exited 2: scanning\nboom' },
+    { name: 'an exit code other than 0 or 1, output on stdout only', code: 2, stdout: 'out\n', error: 'jscpd exited 2: out' },
+    { name: 'a report that is not JSON', text: 'not json', stderr: 'warn\n', error: `jscpd report cannot be read: Unexpected token 'o', "not json" is not valid JSON` },
     { name: 'counts that disagree', text: report([clone(true)], { sources: 4, newClones: 0 }), error: 'jscpd counts 0 new clone(s) but marks 1 duplicate(s) isNew' },
     { name: 'exit 1 without a new clone', text: report([clone(false)], { sources: 4, newClones: 0 }), code: 1, stderr: 'odd\n', error: 'jscpd exited 1 without a new clone: odd' },
+    {
+      name: 'exit 1 without a new clone, output on both streams',
+      text: report([clone(false)], { sources: 4, newClones: 0 }),
+      code: 1,
+      stdout: 'scanned\n',
+      stderr: 'odd\n',
+      error: 'jscpd exited 1 without a new clone: scanned\nodd',
+    },
     { name: 'exit 0 with a new clone', text: report([clone(true)], { sources: 4, newClones: 1 }), error: 'jscpd exited 0 with 1 new clone(s)' },
-  ])('$name', async ({ text, code, stderr, error }) => {
-    const { repo, result } = await runJscpd({ text, code, stderr });
+  ])('$name', async ({ text, code, stdout, stderr, error }) => {
+    const { repo, result } = await runJscpd({ text, code, stdout, stderr });
     const reportPath = `${jscpdDir(repo.root)}/jscpd-report.json`;
-    expect(result).toMatchObject({ status: 'ERROR', error, toolVersion: 'jscpd 5.4.2', reportPath, findings: [] });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'jscpd 5.4.2', reportPath }));
   });
 
   test('a commit-mode run has no base commit to compare with', async () => {
@@ -90,13 +101,7 @@ describe('jscpd check: every way it ends in ERROR', () => {
         repo.git('add', '-A');
       },
     });
-    expect(result).toMatchObject({
-      status: 'ERROR',
-      error: 'jscpd needs a base commit; it runs on push and manual scopes only',
-      toolVersion: null,
-      reportPath: null,
-      findings: [],
-    });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error: 'jscpd needs a base commit; it runs on push and manual scopes only' }));
   });
 });
 
