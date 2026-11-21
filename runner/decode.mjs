@@ -291,7 +291,7 @@ export const decode = (decoder, value) => decoder.run(value, []);
 export const formatFailure = ({ pointer, message, snippet }) => `${pointer || '(root)'}: ${message} in ${snippet}`;
 
 /** A value that failed a decoder; the message is the formatted failure. */
-export class ShapeError extends Error {
+class ShapeError extends Error {
   /** @param {Failure} failure */
   constructor(failure) {
     super(formatFailure(failure));

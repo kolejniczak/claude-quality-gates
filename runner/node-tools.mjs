@@ -179,7 +179,7 @@ export function findLock(repoRoot, pkgDir) {
  * @param {string} pkgDir absolute
  * @param {string} name
  */
-export function lockedVersion(lockFile, pkgDir, name) {
+function lockedVersion(lockFile, pkgDir, name) {
   const versions = nodeModulesPrefixes(lockFile.dir, pkgDir).map((prefix) => lockFile.lock.packages[prefix + name]?.version);
   return versions.find(Boolean) ?? null;
 }

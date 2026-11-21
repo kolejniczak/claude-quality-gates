@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { errorMessage } from '../exec.mjs';
-import { isObject, parseJson } from '../json.mjs';
+import { isObject, parseJson, parseJsonc } from '../json.mjs';
 import { toolStep } from '../tool-step.mjs';
 import { forChangedPackages, inRepo, packageTool } from './ts-packages.mjs';
 
@@ -103,7 +103,7 @@ async function isStrict(step, pkg, project, where) {
  * @param {string} pkgDir
  * @returns {string[]}
  */
-export function defaultProjects(pkgDir) {
+function defaultProjects(pkgDir) {
   const root = join(pkgDir, 'tsconfig.json');
   if (!existsSync(root)) throw new Error('no tsconfig.json; set checks.tsc.projects');
   const config = parseJsonc(readFileSync(root, 'utf8'));
@@ -163,68 +163,4 @@ function parseDiagnostics(output) {
     if (general) out.push({ code: general[1], text: general[2] });
   }
   return out;
-}
-
-/**
- * JSON with comments and trailing commas, as tsconfig allows.
- * @param {string} text
- * @returns {unknown}
- */
-export function parseJsonc(text) {
-  let out = '';
-  for (let i = 0; i < text.length; ) {
-    const [kept, next] = jsoncToken(text, i);
-    out += kept;
-    i = next;
-  }
-  return parseJson(out.replace(/,(\s*[}\]])/g, '$1'));
-}
-
-/** @typedef {[kept: string, next: number]} Token the text to keep, and the index after the token */
-
-/**
- * The token at `i`: a string, a comment, or one other character.
- * @param {string} text
- * @param {number} i
- * @returns {Token}
- */
-function jsoncToken(text, i) {
-  if (text[i] === '"') return stringToken(text, i);
-  if (text.startsWith('//', i)) return lineComment(text, i);
-  if (text.startsWith('/*', i)) return blockComment(text, i);
-  return [text[i], i + 1];
-}
-
-/**
- * A string, kept whole: a backslash escapes the next character, so `\"` does not end it.
- * @param {string} text
- * @param {number} start the opening quote
- * @returns {Token}
- */
-function stringToken(text, start) {
-  let i = start + 1;
-  while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
-  return [text.slice(start, i + 1), i + 1];
-}
-
-/**
- * A line comment, dropped up to its newline, which is kept.
- * @param {string} text
- * @param {number} start
- * @returns {Token}
- */
-function lineComment(text, start) {
-  const end = text.indexOf('\n', start);
-  return ['\n', end < 0 ? text.length : end + 1];
-}
-
-/**
- * A block comment, dropped. One that is never closed drops the rest of the text.
- * @param {string} text
- * @param {number} start
- * @returns {Token}
- */
-function blockComment(text, start) {
-  const end = text.indexOf('*/', start + 2);
-  return ['', end < 0 ? text.length : end + 2];
 }
