@@ -585,26 +585,12 @@ describe('stryker-js', () => {
   const jsOutcome = async (repo) => outcome((await repo.gate(only('stryker-js'))).result('stryker-js'));
 
   test.each([
-    ['an exit code other than 0 or 1 quotes the output', strykerJs({ exit: 2, log: 'boom', stderr: 'bad' }), { error: 'web: StrykerJS exited 2: boombad', details: { target: SCOPE } }],
+    ['an exit code other than 0 or 1 quotes the output', strykerJs({ exit: 2, log: 'boom', stderr: 'bad' }), { error: 'web: StrykerJS exited 2: boom\nbad', details: { target: SCOPE } }],
     ['exit 1 without a survivor', strykerJs({ mutants: [mutant('Killed', 1)], exit: 1 }), { error: 'StrykerJS exited 1 without a survivor; see command.log', details: { target: SCOPE, package: 'web', widened: null } }],
-    ['a report that is not JSON', strykerJs({ report: '', log: 'boom' }), { error: 'web: StrykerJS report cannot be read (exit 0): Unexpected end of JSON input. boom', details: { target: SCOPE } }],
+    ['a report that is not JSON', strykerJs({ report: '', log: 'boom' }), { error: 'web: StrykerJS report cannot be read: Unexpected end of JSON input', details: { target: SCOPE } }],
+    ['no report and no instrumenter line', reportless('boom', 0), { error: 'web: StrykerJS wrote no report (exit 0): boom', details: { target: SCOPE } }],
   ])('%s is ERROR', async (_, stryker, expected) => {
     expect(await jsOutcome(jsRepo({ stryker }))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: TOOL_VERSION, reportPath: REPORT, ...expected }));
-  });
-
-  test('no report and no instrumenter line is ERROR saying the report cannot be read', async () => {
-    const repo = jsRepo({ stryker: reportless('boom', 0) });
-    const result = await jsOutcome(repo);
-    const report = join(repo.root, String(result.reportPath));
-    expect(result).toEqual(
-      wholeOutcome({
-        status: 'ERROR',
-        toolVersion: TOOL_VERSION,
-        reportPath: REPORT,
-        error: `web: StrykerJS report cannot be read (exit 0): ENOENT: no such file or directory, open '${report}'. boom`,
-        details: { target: SCOPE },
-      }),
-    );
   });
 
   test('a report-less run passes the instrumented file count on to the mutation module, which judges it', async () => {
@@ -613,6 +599,7 @@ describe('stryker-js', () => {
       wholeOutcome({
         status: 'ERROR',
         toolVersion: TOOL_VERSION,
+        reportPath: REPORT,
         error: 'StrykerJS instrumented 1 of 2 planned files: the mutate selection missed some',
         details: { target: SCOPE, package: 'web', widened: null },
       }),
@@ -624,6 +611,7 @@ describe('stryker-js', () => {
       wholeOutcome({
         status: 'SKIP',
         toolVersion: TOOL_VERSION,
+        reportPath: REPORT,
         skipReason: '1 file in scope, but StrykerJS produced no mutant to test (0 evaluated)',
         details: { target: SCOPE, ...ranDetails('web', {}) },
       }),
