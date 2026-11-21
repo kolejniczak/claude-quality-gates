@@ -25,10 +25,13 @@ import { parseJson } from './json.mjs';
  *   runs the tool; an exit code outside `exitCodes` ends the check with ERROR
  * @property {(run: import('./exec.mjs').ToolRun) => string} quote what an ERROR quotes from the
  *   run, for a check that writes its own message
- * @property {<T>(decoder: import('./decode.mjs').Decoder<T>) => T} readReport the report at
- *   reportAt, decoded; one that cannot be read or decoded ends the check with ERROR
+ * @property {<T>(decoder: import('./decode.mjs').Decoder<T>, file?: string) => T} readReport the
+ *   report at reportAt (or at `file`, a part's own report), decoded; one that cannot be read or
+ *   decoded ends the check with ERROR
  * @property {(error: string) => never} fail ends the check with this ERROR, for a check that finds
  *   the failure in the tool's output itself
+ * @property {<T>(part: string, run: () => T | Promise<T>) => Promise<T>} within runs one part of the
+ *   check (one of several runs); a step's ERROR inside it is prefixed with `<part>: `
  */
 
 /** An ERROR that ends the check: thrown by a step, caught only by toolStep. */
@@ -72,10 +75,11 @@ export async function toolStep(ctx, which, body) {
     fail(error) {
       throw new Stop(error);
     },
-    readReport(decoder) {
-      if (reportFile === undefined) throw new Error(`${label}: readReport before reportAt`);
-      return readDecoded(label, reportFile, decoder);
+    readReport(decoder, file = reportFile) {
+      if (file === undefined) throw new Error(`${label}: readReport before reportAt`);
+      return readDecoded(label, file, decoder);
     },
+    within: partOf,
   };
   return { ...(await outcomeOf(body, step)), ...base };
 }
@@ -99,6 +103,21 @@ async function resolved(ctx, which) {
   if (typeof which === 'function') return which();
   const tool = await ctx.tool(which);
   return { label: which, command: tool.command, toolVersion: `${which} ${tool.version}` };
+}
+
+/**
+ * What `run` gives; a step's ERROR inside it names the part.
+ * @template T
+ * @param {string} part @param {() => T | Promise<T>} run
+ * @returns {Promise<T>}
+ */
+async function partOf(part, run) {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof Stop) throw new Stop(`${part}: ${e.message}`);
+    throw e;
+  }
 }
 
 /**
