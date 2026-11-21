@@ -96,7 +96,9 @@ describe('tsc', () => {
         for (const file of projectFiles) r.write(`web/${file}`, '{}\n');
       },
     });
-    expect((await repo.gate(only('tsc'))).result('tsc')).toMatchObject({ status: 'PASS', details: { package: 'web', projects } });
+    expect(outcome((await repo.gate(only('tsc'))).result('tsc'))).toEqual(
+      wholeOutcome({ status: 'PASS', toolVersion: 'typescript 5.6.3', details: { package: 'web', projects } }),
+    );
   });
 
   const TYPE_ERROR = 'src/app.ts(1,14): error TS2322: Bad.';
@@ -302,6 +304,13 @@ describe('eslint', () => {
       error: 'web: eslint exited 2: Linting...\nOops! Something went wrong!',
       reportPath: true,
     },
+    {
+      // The tool step's "wrote no report" (ticket 09, owner decision 2), which quotes the run.
+      name: 'a run that wrote no report',
+      tool: eslintTool([], 0, RECIPE_RULES, `console.log('Linting...'); console.error('odd'); process.exit(0);`),
+      error: 'web: eslint wrote no report (exit 0): Linting...\nodd',
+      reportPath: false,
+    },
     { name: 'a run that linted no files', tool: eslintTool([], 0), error: 'web: eslint linted no files', reportPath: true },
     { name: 'exit 1 with no error in the report', tool: eslintTool([lintResult([])], 1), error: 'web: eslint exited 1 but its report lists no error', reportPath: true },
     { name: 'a report that is not an array', tool: eslintTool({}, 1), error: unreadable('(root): must be array in {}'), reportPath: true },
@@ -361,7 +370,9 @@ describe('prettier', () => {
       { locked: WITH_PRETTIER },
     );
     const { result } = await unformatted.gate(only('prettier'));
-    expect(result('prettier')).toMatchObject({ status: 'FAIL', toolVersion: 'prettier 3.4.2', findings: [{ file: 'web/src/app.ts', message: 'not formatted with Prettier' }] });
+    expect(outcome(result('prettier'))).toEqual(
+      wholeOutcome({ status: 'FAIL', toolVersion: 'prettier 3.4.2', findings: [{ file: 'web/src/app.ts', message: 'not formatted with Prettier' }], details: { package: 'web' } }),
+    );
     expect(unformatted.calls('prettier').at(-1)).toEqual(['--check', '.']);
   });
 
