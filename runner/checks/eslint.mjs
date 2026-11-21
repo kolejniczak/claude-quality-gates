@@ -5,8 +5,7 @@ import { underPath } from '../glob.mjs';
 import { trackedFiles } from '../git.mjs';
 import { listOf, nullable, number, optional, shape, string } from '../decode.mjs';
 import { isObject, parseJson } from '../json.mjs';
-import { toolStep } from '../tool-step.mjs';
-import { forChangedPackages, packageTool } from './ts-packages.mjs';
+import { forChangedPackages, packageStep, packageTool } from './ts-packages.mjs';
 import { relativeTo } from './crap.mjs';
 import { dependsOn } from './prettier.mjs';
 
@@ -28,17 +27,10 @@ export const eslint = {
     forChangedPackages(
       ctx,
       (pkg) => packageTool(ctx, pkg, 'eslint', 'eslint'),
-      (pkg, tool) => toolStep(ctx, packageEslint(pkg, tool), (step) => lintPackage(ctx, pkg, step)),
+      (pkg, tool) => packageStep(ctx, pkg, { label: 'eslint', tool, toolVersion: `eslint ${tool.version}` }, (step) => lintPackage(ctx, pkg, step)),
       (tools) => `eslint ${[...new Set(tools.map((t) => t.version))].join(', ')}`,
     ),
 };
-
-/**
- * The package's eslint, as the tool step takes it.
- * @param {import('./ts-packages.mjs').TsPackage} pkg @param {{ command: string[], version: string }} tool
- * @returns {import('../tool-step.mjs').ResolvedTool}
- */
-const packageEslint = (pkg, tool) => ({ label: `${pkg.path}: eslint`, command: tool.command, toolVersion: `eslint ${tool.version}` });
 
 /**
  * Lints the package: every message is a finding, and so is a recipe rule its config leaves off.
@@ -53,9 +45,9 @@ async function lintPackage(ctx, pkg, step) {
   // ESLint: 0 = clean, 1 = lint errors, 2 = configuration or internal error.
   const run = await step.exec(['.', '--format', 'json', '--output-file', reportFile], { exitCodes: [0, 1], cwd: pkg.dir });
   const results = step.readReport(eslintReport);
-  if (results.length === 0) step.fail(`${pkg.path}: eslint linted no files`);
+  if (results.length === 0) step.fail('eslint linted no files');
   const errors = results.reduce((n, r) => n + (r.errorCount ?? 0), 0);
-  if (run.exitCode === 1 && errors === 0) step.fail(`${pkg.path}: eslint exited 1 but its report lists no error`);
+  if (run.exitCode === 1 && errors === 0) step.fail('eslint exited 1 but its report lists no error');
   // Warnings fail too, as TreatWarningsAsErrors does in the .NET recipe.
   /** @type {import('../run.mjs').Finding[]} */
   const findings = results.flatMap((r) =>
@@ -90,10 +82,10 @@ const SENTINELS = [
 async function recipeProblems(ctx, pkg, step) {
   const own = (/** @type {string} */ f) => fileKind('typescript', f) === 'source';
   const sample = pkg.changed.find(own) ?? trackedFiles(ctx.repoRoot).find((f) => underPath(pkg.path, f) && own(f));
-  if (!sample) return step.fail(`${pkg.path}: no TypeScript source file to read the ESLint config for`);
+  if (!sample) return step.fail('no TypeScript source file to read the ESLint config for');
   const file = relative(pkg.dir, join(ctx.repoRoot, sample)).replaceAll('\\', '/');
   const run = await step.exec(['--print-config', `./${file}`], { cwd: pkg.dir });
-  const rules = printedRules(run.stdout) ?? step.fail(`${pkg.path}: eslint --print-config ${file} exited ${run.exitCode}: ${step.quote(run)}`);
+  const rules = printedRules(run.stdout) ?? step.fail(`eslint --print-config ${file} exited ${run.exitCode}: ${step.quote(run)}`);
   const manifest = parseJson(readFileSync(join(pkg.dir, 'package.json'), 'utf8'));
   const usesReact = isObject(manifest) && dependsOn(manifest, 'react');
   return SENTINELS.filter((s) => (!s.react || usesReact) && !isOn(rules[s.rule])).map((s) => ({
