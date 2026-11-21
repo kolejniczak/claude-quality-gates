@@ -110,7 +110,8 @@ describe('gitleaks', () => {
       code: 3,
       stdout: 'scanning commits',
       stderr: 'unknown flag --bogus',
-      error: 'commits scan: gitleaks exited 3: unknown flag --bogus',
+      // The tail rule of the tool step: stdout, then stderr.
+      error: 'commits scan: gitleaks exited 3: scanning commits\nunknown flag --bogus',
     },
     { name: 'an exit code other than 0 or 2, with only stdout', report: '[]', code: 3, stdout: 'unknown flag --bogus', error: 'commits scan: gitleaks exited 3: unknown flag --bogus' },
     { name: 'exit 0 with leaks in the report', report: leakReport({}), code: 0, stdout: '', error: 'commits scan: gitleaks exited 0 but its report lists 1 leak(s)' },
