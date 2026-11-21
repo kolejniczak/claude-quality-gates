@@ -659,7 +659,7 @@ describe('stryker-js', () => {
     ['exports as a string', { exports: './dist/main.js' }, 'dist/main.js'],
     ['an import condition for "."', { exports: { '.': { import: './esm/index.js', default: './lib/index.js' } } }, 'esm/index.js'],
     ['a default condition for "."', { exports: { '.': { require: './cjs/index.cjs', default: './lib/index.js' } } }, 'lib/index.js'],
-    ['main, since package.json reading drops an exports that is neither a string nor an object', { exports: 5, main: 'lib/main.js' }, 'lib/main.js'],
+    ['main, when there are no exports', { main: 'lib/main.js' }, 'lib/main.js'],
     ['no exports and no main, so index.js', {}, 'index.js'],
   ])('sandbox "repo" loads the Vitest runner from %s', async (_, fields, entry) => {
     const { repo, result, runner } = await sandboxRun(fields, { [entry]: 'export const strykerPlugins = [];\n' });
@@ -669,6 +669,7 @@ describe('stryker-js', () => {
 
   test.each([
     ['an exports "." that names no entry (package.json reading drops a number)', { exports: { '.': 5 } }, (/** @type {string} */ runner) => `@stryker-mutator/vitest-runner's package.json has no import or default entry for "." in exports (${join(runner, 'package.json')})`],
+    ['an exports that is neither a string nor an object, which package.json reading refuses', { exports: 5, main: 'lib/main.js' }, (/** @type {string} */ runner) => `${join(runner, 'package.json')} cannot be read: /exports: must be string or object in 5`],
     ['a main file that does not exist', { main: './gone.js' }, (/** @type {string} */ runner) => `@stryker-mutator/vitest-runner's entry ./gone.js does not exist in ${runner}. Run: npm ci`],
   ])('sandbox "repo" with %s is ERROR saying so', async (_, fields, error) => {
     const { result, runner } = await sandboxRun(fields);
