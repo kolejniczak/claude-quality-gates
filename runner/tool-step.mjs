@@ -29,14 +29,16 @@ import { parseJson } from './json.mjs';
  *   reportAt, decoded; one that cannot be read or decoded ends the check with ERROR
  * @property {(error: string) => never} fail ends the check with this ERROR, for a check that finds
  *   the failure in the tool's output itself
+ * @property {(skipReason: string) => never} skip ends the check with this SKIP, for a check whose
+ *   tool says it cannot measure (no licence, not logged in)
  */
 
-/** An ERROR that ends the check: thrown by a step, caught only by toolStep. */
+/** An ERROR (or a SKIP) that ends the check: thrown by a step, caught only by toolStep. */
 class Stop extends Error {
-  /** @param {string} error */
-  constructor(error) {
+  /** @param {string} error @param {Outcome} [outcome] */
+  constructor(error, outcome = { status: 'ERROR', error }) {
     super(error);
-    this.outcome = /** @type {Outcome} */ ({ status: 'ERROR', error });
+    this.outcome = outcome;
   }
 }
 
@@ -71,6 +73,9 @@ export async function toolStep(ctx, which, body) {
     quote: outputTail,
     fail(error) {
       throw new Stop(error);
+    },
+    skip(skipReason) {
+      throw new Stop(skipReason, { status: 'SKIP', skipReason });
     },
     readReport(decoder) {
       if (reportFile === undefined) throw new Error(`${label}: readReport before reportAt`);
