@@ -180,19 +180,21 @@ describe('stryker-net ERROR outcomes, whole', () => {
     ['a requested file that is not in the report', { mutants: KILLED, files: ['app/src/Demo.Core/Other.cs'] }, { error: `${CALC} is not in the report: wrong file selection, or the file belongs to nothing Stryker.NET mutated`, details: planned() }],
     ['a file outside the plan with tested mutants', { mutants: KILLED, extra: { 'app/src/Demo.Core/Other.cs': [mutant('Killed', 3)] } }, { error: 'app/src/Demo.Core/Other.cs has tested mutants but was not asked for: the file selection is wider than planned', details: planned() }],
     ['a report whose thresholds are not 100', { mutants: KILLED, thresholds: { high: 80, low: 60 } }, { error: "Stryker.NET's report has thresholds high 80, low 60, not 100/100: the gate's configuration was not applied", details: planned() }],
-    [
-      'a survivor without a location',
-      { mutants: [{ id: '12Survived', mutatorName: 'Equality', status: 'Survived' }], exit: 2 },
-      // The tool step decodes the report, so a malformed one is its "report cannot be read".
-      { error: (/** @type {string} */ root) => `Stryker.NET report cannot be read: /files/${pointerKey(join(root, CALC))}/mutants/0/location: is missing in {"id":"12Survived","mutatorName":"Equality","status":"Survived"}`, details: STEP },
-    ],
     ['a report without files', { report: '{"thresholds":{"high":100,"low":100}}' }, { error: 'Stryker.NET report cannot be read: /files: is missing in {"thresholds":{"high":100,"low":100}}', details: STEP }],
     ['a report whose thresholds are not numbers', { report: '{"thresholds":{"high":"100"},"files":{}}' }, { error: 'Stryker.NET report cannot be read: /thresholds/high: must be number in "100"', details: STEP }],
     ['exit 0 with a survivor: the break threshold did not apply', { mutants: [mutant('Survived')], exit: 0 }, { error: 'Stryker.NET exited 0 with 1 survivor(s): the break threshold did not apply', details: planned() }],
-  ])('%s', async (_, fake, { error, ...expected }) => {
+  ])('%s', async (_, fake, expected) => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet(fake) });
-    const text = typeof error === 'function' ? error(repo.root) : error;
-    expect(outcome((await repo.gate(only('stryker-net'))).result('stryker-net'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'dotnet-stryker 5.0.0', reportPath: REPORT, error: text, ...expected }));
+    expect(outcome((await repo.gate(only('stryker-net'))).result('stryker-net'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'dotnet-stryker 5.0.0', reportPath: REPORT, ...expected }));
+  });
+
+  test('a survivor without a location: the error points at the file by its key in the report', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [{ id: '12Survived', mutatorName: 'Equality', status: 'Survived' }], exit: 2 }) });
+    // The tool step decodes the report, so a malformed one is its "report cannot be read".
+    const error = `Stryker.NET report cannot be read: /files/${pointerKey(join(repo.root, CALC))}/mutants/0/location: is missing in {"id":"12Survived","mutatorName":"Equality","status":"Survived"}`;
+    expect(outcome((await repo.gate(only('stryker-net'))).result('stryker-net'))).toEqual(
+      wholeOutcome({ status: 'ERROR', toolVersion: 'dotnet-stryker 5.0.0', reportPath: REPORT, error, details: STEP }),
+    );
   });
 
   test('a report file outside the repo keeps its own path in the error', async () => {
