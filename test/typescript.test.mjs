@@ -257,17 +257,18 @@ describe('eslint', () => {
 
   const unreadable = (/** @type {string} */ reason) => `web: eslint report cannot be read: ${reason}`;
   // reportPath: whether the ERROR names the report (it does once eslint has run on the package).
+  // An ERROR that quotes eslint's output quotes stdout, then stderr (the tool step's tail rule).
   test.each([
     {
       name: 'a config that cannot be printed',
       tool: fake('v9.17.0', `console.log('Oops!'); console.error('ESLint could not find an eslint.config.(js|mjs|cjs) file.'); process.exit(2);`),
-      error: 'web: eslint --print-config src/app.ts exited 2: ESLint could not find an eslint.config.(js|mjs|cjs) file.',
+      error: 'web: eslint --print-config src/app.ts exited 2: Oops!\nESLint could not find an eslint.config.(js|mjs|cjs) file.',
       reportPath: false,
     },
     {
       name: 'a config error (exit 2)',
       tool: eslintTool([], 2, RECIPE_RULES, `console.log('Linting...'); console.error('Oops! Something went wrong!');`),
-      error: 'web: eslint exited 2: Oops! Something went wrong!',
+      error: 'web: eslint exited 2: Linting...\nOops! Something went wrong!',
       reportPath: true,
     },
     { name: 'a run that linted no files', tool: eslintTool([], 0), error: 'web: eslint linted no files', reportPath: true },
