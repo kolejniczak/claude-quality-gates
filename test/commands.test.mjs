@@ -1,18 +1,26 @@
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { findOnPath } from '../runner/exec.mjs';
 import { describe, expect, test } from 'vitest';
 import { runnerArgv } from '../runner/commands.mjs';
-import { GITLEAKS } from './support/fake-tools.mjs';
+import { GITLEAKS, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
+import { pathTools } from './support/path-tools.mjs';
 
 const ENTRY = resolve('runner/commands.mjs');
 const CHECK_USAGE = 'usage: /quality-gates:check [--base <ref>] [--only <check,...>] [--require <check,...>]';
 const MUTATE_USAGE = 'usage: /quality-gates:mutate [path | --all]';
+const INIT_USAGE = 'usage: /quality-gates:init [--apply <id>]';
 
-/** Run the plugin's command entry the way a skill's shell line does: from the repo, with argv. @param {string} cwd @param {string[]} args */
-function entry(cwd, args) {
-  const r = spawnSync(process.execPath, [ENTRY, ...args], { cwd, encoding: 'utf8' });
+/**
+ * Run the plugin's command entry the way a skill's shell line does: from the repo, with argv.
+ * @param {string} cwd @param {string[]} args @param {NodeJS.ProcessEnv} [env]
+ */
+function entry(cwd, args, env) {
+  const r = spawnSync(process.execPath, [ENTRY, ...args], { cwd, encoding: 'utf8', env });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -43,7 +51,7 @@ describe('what each command hands the runner', () => {
   });
 
   test('an unknown command is refused', () => {
-    expect(() => runnerArgv('audit', [])).toThrow(new Error('unknown command: audit; commands are check, mutate'));
+    expect(() => runnerArgv('audit', [])).toThrow(new Error('unknown command: audit; commands are check, mutate, init'));
   });
 });
 
@@ -56,6 +64,10 @@ describe('the entry, run from the repo Claude works in', () => {
     { name: 'check with --mode', args: ['check', '--mode', 'commit'], stdout: `check runs in this repo on the push checks; it takes no --mode or --repo\n${CHECK_USAGE}\n` },
     { name: 'check with --mode=', args: ['check', '--mode=commit'], stdout: `check runs in this repo on the push checks; it takes no --mode or --repo\n${CHECK_USAGE}\n` },
     { name: 'check with --repo', args: ['check', '--repo', '..'], stdout: `check runs in this repo on the push checks; it takes no --mode or --repo\n${CHECK_USAGE}\n` },
+    { name: 'init with a stray argument', args: ['init', 'please'], stdout: `unexpected argument: please\n${INIT_USAGE}\n` },
+    { name: 'init with an unknown flag', args: ['init', '--force'], stdout: `unexpected argument: --force\n${INIT_USAGE}\n` },
+    { name: 'init with --apply and no id', args: ['init', '--apply'], stdout: `--apply needs the id the preview printed\n${INIT_USAGE}\n` },
+    { name: 'init with two ids', args: ['init', '--apply', 'a', 'b'], stdout: `unexpected argument: b\n${INIT_USAGE}\n` },
   ])('$name shows the usage error with the command usage, and exits 0', ({ args, stdout }) => {
     const repo = gateRepo();
     expect(entry(repo.root, args)).toEqual({ status: 0, stdout, stderr: '' });
@@ -63,7 +75,7 @@ describe('the entry, run from the repo Claude works in', () => {
 
   test('an unknown command exits 2 with the message', () => {
     const repo = gateRepo();
-    expect(entry(repo.root, ['audit'])).toEqual({ status: 2, stdout: '', stderr: 'unknown command: audit; commands are check, mutate\n' });
+    expect(entry(repo.root, ['audit'])).toEqual({ status: 2, stdout: '', stderr: 'unknown command: audit; commands are check, mutate, init\n' });
   });
 
   test('check runs the manual scope in the working directory, and a SKIP stays a SKIP with its reason', () => {
@@ -103,6 +115,34 @@ describe('the entry, run from the repo Claude works in', () => {
         'report  .metrics/quality-gates/RUN/result.json',
         '',
       ],
+    });
+  });
+
+
+  test('init outside a git repo says so and runs nothing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qg-no-repo-'));
+    expect(entry(dir, ['init'])).toEqual({ status: 0, stdout: `init runs in a git repo; ${dir} is in none\n${INIT_USAGE}\n`, stderr: '' });
+  });
+
+  test('init previews in the working directory, and --apply with the preview id writes there', () => {
+    const repo = gateRepo();
+    const top = resolve(repo.git('rev-parse', '--show-toplevel'));
+    const bin = pathTools({ 'osv-scanner': osvTool() });
+    const others = Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PATH');
+    const env = { ...Object.fromEntries(others), PATH: [bin, dirname(/** @type {string} */ (findOnPath('git')))].join(delimiter) };
+    const preview = entry(join(repo.root, 'docs'), ['init'], env);
+    const last = preview.stdout.trimEnd().split('\n').at(-1) ?? '';
+    expect({ status: preview.status, stderr: preview.stderr, first: preview.stdout.split('\n')[0], last }).toEqual({
+      status: 0,
+      stderr: '',
+      first: `quality-gates init in ${top} (preview: nothing is written)`,
+      last: matching(/^To write these changes, run: \/quality-gates:init --apply [0-9a-f]{12}$/),
+    });
+
+    expect(entry(join(repo.root, 'docs'), ['init', '--apply', last.split(' ').at(-1) ?? ''], env)).toEqual({
+      status: 0,
+      stderr: '',
+      stdout: `quality-gates init in ${top}\nwrote .gitignore\nwrote .editorconfig\nwrote app/.config/dotnet-tools.json\nwrote .metrics/quality-gates/osv-adoption.txt\n`,
     });
   });
 });
