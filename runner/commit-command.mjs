@@ -7,7 +7,9 @@
 //           is now, or in a repo the hook cannot name; `reason` says why and what to do instead
 //   unsure  the line mentions git and commit but cannot be read reliably; the hook gates the
 //           working directory anyway
-// A line that does not contain both "git" and "commit", in any case, is none without being parsed.
+// A line that does not contain both "git" and "commit", in any case and ignoring quotes and
+// backslashes, is none without being parsed. A command substitution is read as a line of its own:
+// one that is not none makes the line unsure.
 
 import { Unparsable, splitCommands } from './shell-words.mjs';
 
@@ -24,10 +26,15 @@ const NONE = { kind: 'none' };
 
 /** Commands that only run their arguments; the command after them is the one that runs. */
 const TRANSPARENT = new Set(['env', 'command', 'exec', 'nohup', 'time', 'builtin']);
+/** Shell reserved words that may start a command; the command after them is the one that runs. */
+const RESERVED = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!']);
 /** Commands that run a command line or command given as arguments, which this module does not follow. */
-const RUNNERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'eval', 'xargs', 'timeout', 'sudo', 'nice', 'watch', 'pwsh', 'powershell', 'cmd', 'wsl', 'source', '.']);
+const RUNNERS = new Set([
+  'bash', 'sh', 'zsh', 'dash', 'ksh', 'eval', 'xargs', 'timeout', 'sudo', 'nice', 'watch', 'pwsh', 'powershell', 'cmd', 'wsl', 'source', '.',
+  'find', 'parallel', 'npx', 'node', 'python', 'python3', 'py', 'perl', 'ruby',
+]);
 /** git subcommands that leave the index alone, so they may run before a commit in the same line. */
-const READ_ONLY = new Set([
+const INDEX_KEEPING = new Set([
   'status', 'diff', 'log', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'cat-file', 'describe',
   'blame', 'grep', 'shortlog', 'reflog', 'fetch', 'remote', 'branch', 'tag', 'config', 'version', 'help', 'push', 'commit',
 ]);
@@ -39,7 +46,7 @@ const OTHER_REPO_VARIABLES = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FIL
  * @returns {CommitRequest}
  */
 export function recogniseCommit(command) {
-  if (!mentionsCommit(command)) return NONE;
+  if (!mentionsCommit(command.replace(/["'\\]/g, ''))) return NONE;
   try {
     const dirs = commitDirs(splitCommands(command));
     return dirs.length > 0 ? { kind: 'gate', dirs } : NONE;
@@ -61,10 +68,22 @@ const mentionsCommit = (text) => /git/i.test(text) && /commit/i.test(text);
 function commitDirs(commands) {
   const walk = { cwd: '.', /** @type {string | null} */ indexChanger: null, /** @type {string[]} */ dirs: [] };
   for (const words of commands) {
+    words.forEach(refuseCommitInSubstitution);
     const { assigned, rest } = withoutPrefixes(words);
     if (rest.length > 0) visit(walk, assigned, rest);
   }
   return [...new Set(walk.dirs)];
+}
+
+/**
+ * A word whose command substitution runs anything but a plain command line without a commit is
+ * one this module does not follow.
+ * @param {Word} word
+ */
+function refuseCommitInSubstitution(word) {
+  if (word.substitutions.some((inner) => recogniseCommit(inner).kind !== 'none')) {
+    throw new Unparsable(`git run inside a command substitution: ${word.raw}`);
+  }
 }
 
 /**
@@ -96,7 +115,8 @@ const VISITORS = {
 };
 
 /**
- * Drop leading variable assignments and transparent commands (with env's own assignments).
+ * Drop leading variable assignments, reserved words and transparent commands (with env's own
+ * assignments). A transparent command given options is one this module does not follow.
  * @param {Word[]} words
  * @returns {{ assigned: string[], rest: Word[] }}
  */
@@ -104,13 +124,16 @@ function withoutPrefixes(words) {
   /** @type {string[]} */
   const assigned = [];
   let i = 0;
-  for (; i < words.length; i += 1) {
+  for (; i < words.length && isPrefix(words[i].text); i += 1) {
     const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(words[i].text);
     if (assignment) assigned.push(assignment[1]);
-    else if (!TRANSPARENT.has(words[i].text)) break;
+    else if (words[i + 1]?.text.startsWith('-') && TRANSPARENT.has(words[i].text)) refuseToFollow(`${words[i].text} with options`, words);
   }
   return { assigned, rest: words.slice(i) };
 }
+
+/** Whether a word is an assignment, a reserved word or a transparent command. @param {string} text */
+const isPrefix = (text) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(text) || RESERVED.has(text) || TRANSPARENT.has(text);
 
 /** The command a word runs, as a lower-case name without its directory or .exe. @param {Word} word */
 function commandName(word) {
@@ -148,14 +171,9 @@ function refuseToFollow(name, words) {
  * @param {Walk} walk @param {string[]} assigned @param {GitCall} call
  */
 function visitGit(walk, assigned, call) {
-  const subcommand = subcommandName(call.subcommand);
+  const subcommand = call.subcommand && literal(call.subcommand);
   if (subcommand === 'commit') walk.dirs.push(checkedCommitDir(walk, assigned, call));
-  else if (subcommand && !READ_ONLY.has(subcommand)) walk.indexChanger ??= subcommand;
-}
-
-/** @param {Word | undefined} word @returns {string | undefined} */
-function subcommandName(word) {
-  return word && literal(word);
+  else if (subcommand && !INDEX_KEEPING.has(subcommand)) walk.indexChanger ??= subcommand;
 }
 
 /**
@@ -211,9 +229,18 @@ function readGitOption(call, words, i) {
   if (!GIT_VALUE_OPTIONS.has(name)) throw new Unparsable(`an unknown git option: ${words[i].text}`);
   if (GIT_OTHER_REPO.has(name)) call.otherRepo = name;
   if (attached !== undefined) return i + 1;
-  const value = words[i + 1];
-  if (name === '-C') call.dir = joinDir(call.dir, directoryValue(value));
+  readGitValue(call, name, words[i + 1]);
   return i + 2;
+}
+
+/**
+ * The value of a git option given as the next word: -C moves the call; -c alias.* defines a
+ * subcommand this module cannot read.
+ * @param {GitCall} call @param {string} name @param {Word | undefined} value
+ */
+function readGitValue(call, name, value) {
+  if (name === '-C') call.dir = joinDir(call.dir, directoryValue(value));
+  if (name === '-c' && value?.text.startsWith('alias.')) throw new Unparsable(`a git alias defined on the command line: ${value.text}`);
 }
 
 /** @param {Word | undefined} value */
@@ -233,6 +260,8 @@ const COMMIT_SHORT_VALUES = 'mFCct';
 const COMMIT_LONG_VALUES = new Set([
   '--message', '--file', '--reuse-message', '--reedit-message', '--fixup', '--squash', '--author', '--date', '--template', '--cleanup', '--trailer',
 ]);
+/** git commit's short options whose value, if any, is the rest of the word. */
+const COMMIT_SHORT_OPTIONAL = 'uS';
 /** git commit's options that commit something other than the index as it is. */
 const COMMIT_SHORT_BYPASS = 'aiop';
 const COMMIT_LONG_BYPASS = new Set(['--all', '--include', '--only', '--patch', '--interactive', '--pathspec-from-file']);
@@ -256,9 +285,20 @@ function checkCommitArgs(args) {
  * @returns {number} the index of the word after the option
  */
 function readLongCommitOption(args, i) {
-  const [name, attached] = splitOption(args[i].text);
+  const [given, attached] = splitOption(args[i].text);
+  const name = fullLongOption(given);
   if (COMMIT_LONG_BYPASS.has(name)) throw bypass(name);
   return COMMIT_LONG_VALUES.has(name) && attached === undefined ? i + 2 : i + 1;
+}
+
+/**
+ * The long option git takes a name for: itself, or the first option it abbreviates (git accepts a
+ * unique prefix), checking the ones that bypass the index first, so an ambiguous prefix refuses.
+ * @param {string} name
+ */
+function fullLongOption(name) {
+  if (COMMIT_LONG_BYPASS.has(name) || COMMIT_LONG_VALUES.has(name)) return name;
+  return [...COMMIT_LONG_BYPASS, ...COMMIT_LONG_VALUES].find((option) => option.startsWith(name)) ?? name;
 }
 
 /**
@@ -270,6 +310,7 @@ function readShortCommitOptions(args, i) {
   const letters = args[i].text.slice(1);
   for (let k = 0; k < letters.length; k += 1) {
     if (COMMIT_SHORT_BYPASS.includes(letters[k])) throw bypass(`-${letters[k]}`);
+    if (COMMIT_SHORT_OPTIONAL.includes(letters[k])) return i + 1;
     if (COMMIT_SHORT_VALUES.includes(letters[k])) return k === letters.length - 1 ? i + 2 : i + 1;
   }
   return i + 1;
@@ -287,6 +328,7 @@ const bypass = (flag) =>
  */
 function refusePaths(paths) {
   if (paths.length === 0) return;
+  // A path that expands cannot be read: unsure rather than refused.
   paths.forEach(literal);
   throw new Refusal(
     '`git commit` with paths commits their working-tree content, not the index, so the gate cannot check what is committed. Stage them first, then run `git commit` without paths.',

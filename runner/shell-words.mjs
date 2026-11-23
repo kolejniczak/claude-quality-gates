@@ -1,7 +1,7 @@
 // Splits a shell command line into its simple commands and their words, the way bash would read
 // them, far enough for a hook to tell which commands a line runs. It does not run or expand
 // anything: a word with a $-expansion or a command substitution is kept as written and marked
-// dynamic. Quotes, escapes, comments, redirections and heredocs (also inside $(...)) are
+// dynamic, with the text inside each command substitution kept for a caller to read. Quotes, escapes, comments, redirections and heredocs (also inside $(...)) are
 // understood. What it cannot read reliably (an unclosed quote, heredoc or substitution, a
 // subshell or a { } group) throws Unparsable with the reason.
 
@@ -10,7 +10,7 @@ export class Unparsable extends Error {}
 /**
  * A word of a command: its text after quote removal, as written, and whether it expands when the
  * command runs.
- * @typedef {{ text: string, raw: string, dynamic: boolean }} Word
+ * @typedef {{ text: string, raw: string, dynamic: boolean, substitutions: string[] }} Word
  * @typedef {{ delimiter: string, stripTabs: boolean }} Heredoc
  */
 
@@ -40,7 +40,7 @@ class Lexer {
     this.at = 0;
     /** @type {Word[][]} */ this.commands = [];
     /** @type {Word[]} */ this.words = [];
-    /** @type {{ text: string, start: number, dynamic: boolean } | null} */ this.word = null;
+    /** @type {{ text: string, start: number, dynamic: boolean, substitutions: string[] } | null} */ this.word = null;
     /** @type {Heredoc[]} */ this.heredocs = [];
     /** @type {'target' | 'heredoc' | 'heredoc-strip' | null} what the next word is for, after a redirection */
     this.redirect = null;
@@ -66,7 +66,7 @@ class Lexer {
   }
 
   startWord() {
-    this.word ??= { text: '', start: this.at, dynamic: false };
+    this.word ??= { text: '', start: this.at, dynamic: false, substitutions: [] };
     return this.word;
   }
 
@@ -74,7 +74,7 @@ class Lexer {
     const word = this.word;
     this.word = null;
     if (!word) return;
-    const finished = { text: word.text, raw: this.source.slice(word.start, this.at), dynamic: word.dynamic };
+    const finished = { text: word.text, raw: this.source.slice(word.start, this.at), dynamic: word.dynamic, substitutions: word.substitutions };
     if (this.redirect) return this.redirectTo(finished);
     if (this.words.length === 0 && GROUP_WORDS.has(finished.raw)) throw new Unparsable('a subshell or group');
     this.words.push(finished);
@@ -150,7 +150,7 @@ class Lexer {
 
   dollar() {
     const next = this.source[this.at + 1];
-    if (next === '(') return this.expansion(skipSubstitution(this.source, this.at + 2));
+    if (next === '(') return this.substitution(2, skipSubstitution(this.source, this.at + 2));
     if (next === '{') return this.expansion(closing(this.source, this.at + 2, '}', 'an unclosed ${'));
     PARAMETER.lastIndex = this.at + 1;
     const name = PARAMETER.exec(this.source);
@@ -159,7 +159,16 @@ class Lexer {
   }
 
   backtick() {
-    this.expansion(closing(this.source, this.at + 1, '`', 'an unclosed command substitution'));
+    this.substitution(1, closing(this.source, this.at + 1, '`', 'an unclosed command substitution'));
+  }
+
+  /**
+   * A command substitution from here to `end`, with its opening `open` characters long: an expansion whose inner text is kept.
+   * @param {number} open @param {number} end
+   */
+  substitution(open, end) {
+    this.startWord().substitutions.push(this.source.slice(this.at + open, end - 1));
+    this.expansion(end);
   }
 
   /** The expansion from here to `end`, kept as written; the word becomes dynamic. @param {number} end */
