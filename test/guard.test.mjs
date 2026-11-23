@@ -10,6 +10,9 @@ import { pathEnv, pathTools } from './support/path-tools.mjs';
 
 const GUARD = fileURLToPath(new URL('../guard/quality-gates-guard.mjs', import.meta.url));
 const PLUGIN = 'quality-gates@claude-quality-gates';
+/** The plugin's install folder: the guard checks it exists. Nothing writes to it. */
+const INSTALL_PATH = mkdtempSync(join(tmpdir(), 'qg-plugin-install-'));
+const NO_FOLDER = join(INSTALL_PATH, 'gone');
 
 /** The plugin's entry in `claude plugin list --json`, as Claude Code 2.1.330 prints it. @param {Record<string, unknown>} [changes] */
 const installed = (changes = {}) => ({
@@ -17,7 +20,7 @@ const installed = (changes = {}) => ({
   version: '0.1.0',
   scope: 'project',
   enabled: true,
-  installPath: 'C:\\Users\\dev\\.claude\\plugins\\cache\\claude-quality-gates\\quality-gates\\0.1.0',
+  installPath: INSTALL_PATH,
   installedAt: '2026-11-23T09:00:00.000Z',
   lastUpdated: '2026-11-23T09:00:00.000Z',
   projectEnabled: true,
@@ -101,6 +104,11 @@ const NOT_ACTIVE_CASES = [
     [`${PLUGIN} (project scope) is at version 0.0.9, but this repo expects 0.1.0. Run \`claude plugin update ${PLUGIN}\`.`],
   ],
   [
+    'install folder missing',
+    { claude: listing([installed({ installPath: NO_FOLDER })]) },
+    [`${PLUGIN} (project scope) has no install folder at ${NO_FOLDER}. Run \`claude plugin install ${PLUGIN}\`.`],
+  ],
+  [
     'one of two installs at the wrong version',
     { claude: listing([installed(), installed({ scope: 'user', version: '0.0.9' })]) },
     [`${PLUGIN} (user scope) is at version 0.0.9, but this repo expects 0.1.0. Run \`claude plugin update ${PLUGIN}\`.`],
@@ -127,12 +135,12 @@ const NOT_ACTIVE_CASES = [
   [
     "the plugin's entry lacks enabled",
     { claude: listing([{ id: PLUGIN, version: '0.1.0' }]) },
-    [`${UNREADABLE} its entry for ${PLUGIN} has no string version, boolean enabled or list of errors.`],
+    [`${UNREADABLE} its entry for ${PLUGIN} has no string version, boolean enabled, string installPath or list of errors.`],
   ],
   [
     "the plugin's errors are not strings",
     { claude: listing([installed({ errors: [{ message: 'x' }] })]) },
-    [`${UNREADABLE} its entry for ${PLUGIN} has no string version, boolean enabled or list of errors.`],
+    [`${UNREADABLE} its entry for ${PLUGIN} has no string version, boolean enabled, string installPath or list of errors.`],
   ],
   ['no settings', { settings: null }, ['.claude/settings.json is missing.']],
   ['settings without the marketplace', { settings: { enabledPlugins: { [PLUGIN]: true } } }, ['.claude/settings.json pins no ref for the marketplace claude-quality-gates (extraKnownMarketplaces.claude-quality-gates.source.ref).']],
@@ -183,5 +191,32 @@ describe('hook input the guard cannot read', () => {
 
   test('is quiet while active', () => {
     expect(runGuard({ input: () => 'git commit' })).toEqual(QUIET);
+  });
+});
+
+/** A subprocess outcome as answerHook returns it. @param {{ status: number, stdout: string, stderr: string }} outcome */
+const asAnswer = ({ status, stdout, stderr }) => ({ code: status, stdout, stderr });
+
+describe('a crash is NOT active, said the same way', () => {
+  const crash = new Error('env unreadable');
+  const fail = () => {
+    throw crash;
+  };
+  /** An environment that throws on any read. @type {NodeJS.ProcessEnv} */
+  const env = new Proxy({}, { get: fail, ownKeys: fail });
+  const message = notActive(`the guard crashed: ${String(crash.stack)}`);
+
+  test.each([
+    ['at session start', sessionStart('.'), sessionNotice(message)],
+    ['on a commit', bash('git commit -m x')('.'), blocked('quality-gates guard blocked this command.', message)],
+    ['on bad input', 'git commit', blocked('quality-gates guard cannot read the hook input (it is not JSON), so it blocks.', message)],
+  ])('%s', async (_, stdin, outcome) => {
+    const { answerHook } = await import('../guard/quality-gates-guard.mjs');
+    expect(answerHook(['--expect-version', '0.1.0'], stdin, env)).toEqual(asAnswer(outcome));
+  });
+
+  test('a command the guard does not stop goes through without reading the environment', async () => {
+    const { answerHook } = await import('../guard/quality-gates-guard.mjs');
+    expect(answerHook([], bash('npm test')('.'), env)).toEqual(asAnswer(QUIET));
   });
 });

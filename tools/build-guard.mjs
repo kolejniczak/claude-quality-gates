@@ -33,7 +33,17 @@ export function buildGuard(root) {
  * @param {string} text
  */
 const withoutRelativeImports = (text) =>
-  text.replace(/^import [^;]* from '\.\/[^']+';\n/gm, '').replace(/^ \* @typedef \{import\('\.\/[^']+'\)\.(\w+)\} \1\n/gm, '');
+  text.replace(/^import [^;]* from '\.\/([^']+)';\n/gm, inlined).replace(/^ \* @typedef \{import\('\.\/[^']+'\)\.(\w+)\} \1\n/gm, '');
+
+/**
+ * Drop an import of a module the guard inlines. Any other relative import would be lost from the
+ * one file, so it stops the build.
+ * @param {string} statement @param {string} module the imported file, relative to runner/
+ */
+function inlined(statement, module) {
+  if (!GUARD_SOURCES.includes(`runner/${module}`)) throw new Error(`the guard imports runner/${module}, which is not in GUARD_SOURCES: ${statement.trim()}`);
+  return '';
+}
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = fileURLToPath(new URL('..', import.meta.url));

@@ -681,7 +681,7 @@ function joinDir(base, dir) {
 // git push (exit 2, the reason on stderr). It needs nothing but Node and imports nothing but Node.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -693,6 +693,7 @@ const CLAUDE_TIMEOUT_MS = 30000;
 
 /** What the guard does: exit code, stdout and stderr. @typedef {{ code: 0 | 2, stdout: string, stderr: string }} GuardResult */
 /** @typedef {{ version: string, ref: string }} Expected */
+/** Why the plugin is NOT active. @typedef {{ problem: string }} Problem */
 /**
  * The hook input, as far as the guard needs it.
  * @typedef {{ event: 'SessionStart', cwd: string | undefined } | { event: 'PreToolUse', cwd: string | undefined, command: string } | { event: 'unreadable', cwd: string | undefined, problem: string }} GuardInput
@@ -719,11 +720,36 @@ export function mentionsPush(command) {
 }
 
 /**
- * The guard's answer to one hook input.
+ * The guard's answer to one hook input; a crash is NOT active too, said the same way.
  * @param {string[]} argv the guard's arguments @param {string} stdin the hook JSON @param {NodeJS.ProcessEnv} env
  * @returns {GuardResult}
  */
-export function runGuard(argv, stdin, env) {
+export function answerHook(argv, stdin, env) {
+  try {
+    return runGuard(argv, stdin, env);
+  } catch (e) {
+    const input = /** @type {GuardInput} */ ({ event: 'unreadable', cwd: undefined, problem: 'the guard crashed', ...safely(() => readInput(stdin)) });
+    return answerNotActive(input, notActiveMessage([`the guard crashed: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`]));
+  }
+}
+
+/**
+ * A value, or nothing when computing it throws.
+ * @template T @param {() => T} compute
+ */
+function safely(compute) {
+  try {
+    return compute();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * @param {string[]} argv @param {string} stdin @param {NodeJS.ProcessEnv} env
+ * @returns {GuardResult}
+ */
+function runGuard(argv, stdin, env) {
   const input = readInput(stdin);
   if (input.event === 'PreToolUse' && !guardsCommand(input.command)) return QUIET;
   const problems = notActiveBecause(argv, env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), env);
@@ -801,23 +827,23 @@ const isRecord = (value) => typeof value === 'object' && value !== null && !Arra
  */
 function notActiveBecause(argv, projectDir, env) {
   const expected = readExpected(argv);
-  if (typeof expected === 'string') return [expected];
-  return [...pluginProblems(expected, projectDir, env), ...refProblems(expected, projectDir)].filter((p) => p !== '');
+  if ('problem' in expected) return [expected.problem];
+  return [...pluginProblems(expected, projectDir, env), ...refProblems(expected, projectDir)];
 }
 
 /**
  * The version and ref the repo expects, from the guard's arguments, or what is wrong with them.
  * @param {string[]} argv
- * @returns {Expected | string}
+ * @returns {Expected | Problem}
  */
 function readExpected(argv) {
   try {
     const { values } = parseArgs({ args: argv, options: { 'expect-version': { type: 'string' }, 'expect-ref': { type: 'string' } } });
     const version = values['expect-version'];
-    if (!version) return "the guard's arguments in .claude/settings.json give no --expect-version.";
+    if (!version) return { problem: "the guard's arguments in .claude/settings.json give no --expect-version." };
     return { version, ref: values['expect-ref'] ?? `v${version}` };
   } catch (e) {
-    return `the guard's arguments in .claude/settings.json cannot be read: ${e instanceof Error ? e.message : String(e)}`;
+    return { problem: `the guard's arguments in .claude/settings.json cannot be read: ${e instanceof Error ? e.message : String(e)}` };
   }
 }
 
@@ -828,14 +854,14 @@ function readExpected(argv) {
  */
 function pluginProblems(expected, projectDir, env) {
   const installs = listInstalls(projectDir, env);
-  if (typeof installs === 'string') return [installs];
+  if ('problem' in installs) return [installs.problem];
   if (installs.length === 0) return [`${PLUGIN} is not installed. Run \`claude plugin install ${PLUGIN}\`.`];
   const enabled = installs.filter((p) => p.enabled);
   if (enabled.length === 0) return [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN}\`.`];
   return enabled.flatMap((p) => installProblems(p, expected));
 }
 
-/** @typedef {{ id: string, version: string, scope: unknown, enabled: boolean, errors: string[] }} PluginEntry */
+/** @typedef {{ id: string, version: string, scope: unknown, enabled: boolean, installPath: string, errors: string[] }} PluginEntry */
 
 /**
  * @param {PluginEntry} plugin @param {Expected} expected
@@ -843,23 +869,26 @@ function pluginProblems(expected, projectDir, env) {
  */
 function installProblems(plugin, expected) {
   const where = `${PLUGIN} (${String(plugin.scope)} scope)`;
-  return [
-    plugin.errors.length > 0 ? `${where} failed to load: ${plugin.errors.join('; ')}` : '',
-    plugin.version !== expected.version ? `${where} is at version ${plugin.version}, but this repo expects ${expected.version}. Run \`claude plugin update ${PLUGIN}\`.` : '',
+  /** @type {[boolean, string][]} */
+  const checks = [
+    [plugin.errors.length > 0, `${where} failed to load: ${plugin.errors.join('; ')}`],
+    [!isDirectory(plugin.installPath), `${where} has no install folder at ${plugin.installPath}. Run \`claude plugin install ${PLUGIN}\`.`],
+    [plugin.version !== expected.version, `${where} is at version ${plugin.version}, but this repo expects ${expected.version}. Run \`claude plugin update ${PLUGIN}\`.`],
   ];
+  return checks.filter(([failed]) => failed).map(([, problem]) => problem);
 }
 
 /**
  * The plugin's installs, or why they cannot be listed.
  * @param {string} cwd @param {NodeJS.ProcessEnv} env
- * @returns {PluginEntry[] | string}
+ * @returns {PluginEntry[] | Problem}
  */
 function listInstalls(cwd, env) {
   const claude = findOnPath('claude', env);
-  if (!claude) return '`claude` is not on PATH, so the guard cannot check the plugin.';
+  if (!claude) return { problem: '`claude` is not on PATH, so the guard cannot check the plugin.' };
   const run = spawnClaude(claude, cwd, env);
-  if (run.error) return `${PLUGIN_LIST} did not run: ${run.error.message}`;
-  if (run.status !== 0) return `${PLUGIN_LIST} failed (exit ${String(run.status)}): ${run.stderr.trim() || 'no error output'}`;
+  if (run.error) return { problem: `${PLUGIN_LIST} did not run: ${run.error.message}` };
+  if (run.status !== 0) return { problem: `${PLUGIN_LIST} failed (exit ${String(run.status)}): ${run.stderr.trim() || 'no error output'}` };
   return readInstalls(run.stdout);
 }
 
@@ -881,22 +910,25 @@ function findOnPath(name, env) {
   const path = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
   const extensions = process.platform === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
   const candidates = path.split(delimiter).filter(Boolean).flatMap((dir) => extensions.map((ext) => join(dir, name + ext)));
-  return candidates.find((file) => existsSync(file) && statSync(file).isFile());
+  return candidates.find((file) => safely(() => statSync(file).isFile()));
 }
+
+/** @param {string} path */
+const isDirectory = (path) => safely(() => statSync(path).isDirectory()) === true;
 
 /**
  * The plugin's installs in `claude plugin list --json`'s output, or why it cannot be read.
  * @param {string} stdout
- * @returns {PluginEntry[] | string}
+ * @returns {PluginEntry[] | Problem}
  */
 function readInstalls(stdout) {
-  const unreadable = (/** @type {string} */ why) => `${PLUGIN_LIST} printed output the guard cannot read: ${why}.`;
+  const unreadable = (/** @type {string} */ why) => ({ problem: `${PLUGIN_LIST} printed output the guard cannot read: ${why}.` });
   const list = readJson(stdout)?.value;
   if (list === undefined) return unreadable('it is not JSON');
   if (!Array.isArray(list) || !list.every((p) => typeof at(p, ['id']) === 'string')) return unreadable('it is not a list of plugins with ids');
   const installs = list.filter((p) => at(p, ['id']) === PLUGIN).map(withErrors);
   const entries = installs.filter(isPluginEntry);
-  return entries.length === installs.length ? entries : unreadable(`its entry for ${PLUGIN} has no string version, boolean enabled or list of errors`);
+  return entries.length === installs.length ? entries : unreadable(`its entry for ${PLUGIN} has no string version, boolean enabled, string installPath or list of errors`);
 }
 
 /**
@@ -908,7 +940,10 @@ const withErrors = (p) => ({ errors: [], ...(isRecord(p) ? p : {}) });
 
 /** @param {Record<string, unknown>} p @returns {p is PluginEntry} */
 const isPluginEntry = (p) =>
-  typeof p.version === 'string' && typeof p.enabled === 'boolean' && Array.isArray(p.errors) && p.errors.every((/** @type {unknown} */ e) => typeof e === 'string');
+  typeof p.version === 'string' &&
+  typeof p.enabled === 'boolean' &&
+  typeof p.installPath === 'string' &&
+  Array.isArray(p.errors) && p.errors.every((/** @type {unknown} */ e) => typeof e === 'string');
 
 /**
  * What is wrong with the marketplace ref the repo's settings pin.
@@ -926,7 +961,7 @@ function refProblems(expected, projectDir) {
 
 /**
  * @param {string} file
- * @returns {{ settings: unknown } | { problem: string }}
+ * @returns {{ settings: unknown } | Problem}
  */
 function readSettings(file) {
   let text;
@@ -941,13 +976,7 @@ function readSettings(file) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  /** @type {GuardResult} */
-  let result;
-  try {
-    result = runGuard(process.argv.slice(2), readFileSync(0, 'utf8'), process.env);
-  } catch (e) {
-    result = { code: 2, stdout: '', stderr: `quality-gates guard crashed, so it blocks: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n` };
-  }
+  const result = answerHook(process.argv.slice(2), safely(() => readFileSync(0, 'utf8')) ?? '', process.env);
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.code;
