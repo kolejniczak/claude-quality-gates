@@ -129,9 +129,9 @@ describe('codescene', () => {
   });
 
   test.each([
-    // What cs 1.0.58 does when signed out, with no CS_ACCESS_TOKEN: exit 1 and print nothing.
-    ['exiting 1 with no output (cs 1.0.58)', { exit: 1 }],
-    ['saying signed_out', { status: 'signed_out', 'access-token': null }],
+    ['exiting 1 with no output, as cs 1.0.58 does when signed out', { exit: 1 }],
+    // Not seen from cs 1.0.58; any status but signed_in is no login.
+    ['printing a status other than signed_in', { status: 'signed_out', 'access-token': null }],
   ])('not logged in, cs auth status %s, is SKIP', async (_, auth) => {
     const repo = csRepo({ cs: cs({ auth }) });
     expect(await checked(repo)).toEqual(early({ status: 'SKIP', skipReason: 'cs is not logged in (cs auth login, or CS_ACCESS_TOKEN); Code Health not checked' }));
@@ -557,6 +557,9 @@ describe('codescene', () => {
 
   test.each([
     ['an exit without a licence message', { stderr: 'auth broke', exit: 3 }, 'cs auth status exited 3: auth broke'],
+    // Only exit 1 with nothing printed is cs 1.0.58 signed out.
+    ['exit 1 and a message', { stderr: 'auth broke', exit: 1 }, 'cs auth status exited 1: auth broke'],
+    ['exit 2 and no output', { exit: 2 }, 'cs auth status exited 2: '],
     ['an exit with only stdout', { stdout: 'auth broke on stdout', exit: 3 }, 'cs auth status exited 3: auth broke on stdout'],
     ['JSON that is not an object', ['signed_in'], 'cs auth status output cannot be read: ["signed_in"]'],
     ['output that is not JSON', { stdout: 'signed in', exit: 0 }, 'cs auth status output cannot be read: signed in'],

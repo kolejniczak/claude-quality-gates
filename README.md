@@ -331,8 +331,8 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   timeout; those files are named as not scored. Files scored by delta are still read.
 - It is SKIP with a one-line notice when:
   - `cs` is missing;
-  - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset.
-    Signed out, cs 1.0.58 exits 1 there and prints nothing; that counts as not logged in;
+  - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset
+    (signed out, cs 1.0.58 exits 1 there and prints nothing);
   - or any cs command prints `License check failed: [<status>] …`. That is how cs reports an
     invalid or expired licence or token.
 - The same prefix without a status (`could not reach CodeScene servers`, SSL errors) is a network

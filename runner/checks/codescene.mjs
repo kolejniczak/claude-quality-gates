@@ -6,10 +6,10 @@
 // - An invalid or expired licence or token: exit non-zero, stderr `License check failed: [401|403] …`.
 //   The same prefix without a status code (`could not reach`, SSL errors) is a network problem,
 //   so it stays ERROR.
-// - `cs auth status --output-format json`: `status` is `signed_in` or `signed_out`; cs 1.0.58
-//   signed out (no OAuth login, no token) exits 1 and prints nothing, which is not logged in too.
-//   CS_ACCESS_TOKEN also counts as a login. Seen on 2026-11-23: an invalid token is still
-//   `signed_in` there, and fails at delta or review with `License check failed: [401] …`.
+// - `cs auth status --output-format json`: signed out (no OAuth login, no token), cs 1.0.58 exits 1
+//   and prints nothing; signed in, it prints `{ …, "status": "signed_in" }`. Any other status is
+//   no login too. CS_ACCESS_TOKEN also counts as a login. Seen on 2026-11-23: an invalid token is
+//   still `signed_in` there, and fails at delta or review with `License check failed: [401] …`.
 // - `cs delta --output-format json --include-metadata [<base> | --staged]` lists files with
 //   findings or a score change: `{ metadata, results: [{ name, old-score?, new-score?, findings }] }`.
 //   Other changed files, and a listed file without a `new-score` key, are scored with
@@ -329,8 +329,7 @@ function runErrors(tally, waived) {
 }
 
 /**
- * A cs run that must succeed: one whose stderr reports no licence ends the check with SKIP, one
- * that exits non-zero with ERROR.
+ * Runs cs, then mustSucceed.
  * @param {Cs} cs @param {string[]} args @param {string} label
  */
 async function mustRun(cs, args, label) {
@@ -338,7 +337,8 @@ async function mustRun(cs, args, label) {
 }
 
 /**
- * A finished cs run that must have succeeded, as mustRun judges it.
+ * A finished cs run that must have succeeded: one whose stderr reports no licence ends the check
+ * with SKIP, one that exited non-zero with ERROR.
  * @param {Cs} cs @param {import('../exec.mjs').ToolRun} run @param {string} label
  */
 function mustSucceed(cs, run, label) {
