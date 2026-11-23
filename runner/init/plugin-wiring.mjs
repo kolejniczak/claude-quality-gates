@@ -67,13 +67,17 @@ const guardHook = (plugin, ref) => ({
   onFailure: 'block',
 });
 
-/** Whether a hook entry runs the guard: its path is among the hook's arguments. @param {unknown} hook */
-const isGuardHook = (hook) => isObject(hook) && Array.isArray(hook.args) && hook.args.some((arg) => typeof arg === 'string' && arg.endsWith(GUARD_PATH));
+/** A list in parsed JSON, or an empty one. @param {unknown} value @returns {unknown[]} */
+const listOf = (value) => (Array.isArray(value) ? /** @type {unknown[]} */ (value) : []);
 
-/** A hook group's hooks with every guard entry replaced by `hook`. @param {unknown} group @param {object} hook */
+/** Whether a hook entry runs the guard: its path is among the hook's arguments. @param {unknown} hook */
+const isGuardHook = (hook) => isObject(hook) && listOf(hook.args).some((arg) => typeof arg === 'string' && arg.endsWith(GUARD_PATH));
+
+/** A hook group with every guard entry in it replaced by `hook`; a group without one, as it is. @param {unknown} group @param {object} hook */
 function withGuard(group, hook) {
-  if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.some(isGuardHook)) return group;
-  return { ...group, hooks: /** @type {unknown[]} */ (group.hooks).map((h) => (isGuardHook(h) ? hook : h)) };
+  if (!isObject(group)) return group;
+  const hooks = listOf(group.hooks);
+  return hooks.some(isGuardHook) ? { ...group, hooks: hooks.map((h) => (isGuardHook(h) ? hook : h)) } : group;
 }
 
 /**
