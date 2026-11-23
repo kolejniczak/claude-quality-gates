@@ -5,11 +5,12 @@ import { resolve } from 'node:path';
 export const ENTRY = resolve('runner/commands.mjs');
 
 /**
- * Run the command entry the way a skill's shell line does: from the repo, with argv.
- * @param {string} cwd @param {string[]} args
+ * Run the command entry the way a skill's shell line does: from the repo, with argv; with `env`
+ * in place of this process's environment when given.
+ * @param {string} cwd @param {string[]} args @param {NodeJS.ProcessEnv} [env]
  */
-export function entry(cwd, args) {
-  const r = spawnSync(process.execPath, [ENTRY, ...args], { cwd, encoding: 'utf8' });
+export function entry(cwd, args, env) {
+  const r = spawnSync(process.execPath, [ENTRY, ...args], { cwd, encoding: 'utf8', env });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 

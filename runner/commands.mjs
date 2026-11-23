@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The plugin's slash commands call this, never cli.mjs directly:
 //
-//   node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" <check|mutate|audit|audit-after> [args...]
+//   node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" <check|mutate|audit|audit-after|init> [args...]
 //
 // It runs from the repo Claude is working in (the skill's shell starts there), maps the command to
 // the runner's arguments, and runs the runner. Both commands are report-only until the switch-on,
@@ -9,12 +9,16 @@
 // the slash command's usage, not the runner's: the user types the command, not the runner's flags.
 // An argument that would change what the command is (another mode, another repo) is refused. An
 // unknown command exits 2. audit and audit-after are the runner's part of the audit (audit.mjs).
+// init does not run the runner: it previews the repo's set-up, or with --apply <id> writes what
+// that preview showed.
 
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { auditAfter, runAudit } from './audit.mjs';
 import { main } from './cli.mjs';
 import { errorMessage } from './exec.mjs';
+import { git } from './git.mjs';
+import { init } from './init/init.mjs';
 
 /**
  * A slash command: its fixed runner arguments, which the user's arguments follow; the flags the
@@ -40,20 +44,57 @@ const COMMANDS = {
   },
 };
 
+const INIT_USAGE = 'usage: /quality-gates:init [--apply <id>]';
+
 /**
- * The audit's commands, which run more than the runner's gates.
+ * The commands that are not a runner run with fixed arguments: the audit's, which run more than
+ * the runner's gates, and init.
  * @type {Record<string, (args: string[], log: (line: string) => void) => number | Promise<number>>}
  */
-const AUDIT = {
+const OWN_COMMANDS = {
   audit: (args, log) => runAudit(args, { log, entry: fileURLToPath(import.meta.url) }),
   'audit-after': (args, log) => auditAfter(args, { log }),
+  init: (args, log) => runInit(args, log),
 };
 
 /** @param {string} command @returns {Command} */
 function lookup(command) {
   const found = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
-  if (!found) throw new Error(`unknown command: ${command}; commands are ${[...Object.keys(COMMANDS), ...Object.keys(AUDIT)].join(', ')}`);
+  if (Object.hasOwn(OWN_COMMANDS, command)) throw new Error(`${command} is not a runner command`);
+  if (!found) throw new Error(`unknown command: ${command}; commands are ${[...Object.keys(COMMANDS), ...Object.keys(OWN_COMMANDS)].join(', ')}`);
   return found;
+}
+
+/**
+ * What init's arguments ask for: a preview (no argument) or applying the preview with an id.
+ * @param {string[]} args @returns {{ apply?: string } | { usage: string }}
+ */
+function initRequest(args) {
+  const [first, id, ...rest] = args;
+  if (first === undefined) return {};
+  if (first !== '--apply') return { usage: `unexpected argument: ${first}` };
+  if (id === undefined) return { usage: '--apply needs the id the preview printed' };
+  return rest.length ? { usage: `unexpected argument: ${rest[0]}` } : { apply: id };
+}
+
+/**
+ * init in the repo holding the working directory. Like the other commands it exits 0: the
+ * output says what happened.
+ * @param {string[]} args @param {(line: string) => void} log
+ */
+async function runInit(args, log) {
+  const request = initRequest(args);
+  if ('usage' in request) {
+    log(`${request.usage}\n${INIT_USAGE}`);
+    return 0;
+  }
+  const top = git(process.cwd(), ['rev-parse', '--show-toplevel'], { allowFail: true });
+  if (!top.ok) {
+    log(`init runs in a git repo; ${process.cwd()} is in none\n${INIT_USAGE}`);
+    return 0;
+  }
+  await init({ repoRoot: resolve(top.stdout.trim()), apply: request.apply, env: process.env, now: () => new Date(), log });
+  return 0;
 }
 
 /**
@@ -71,7 +112,7 @@ export function runnerArgv(command, args) {
  * @returns {Promise<number>} exit code
  */
 export async function runCommand(command, args, log) {
-  if (Object.hasOwn(AUDIT, command)) return AUDIT[command](args, log);
+  if (Object.hasOwn(OWN_COMMANDS, command)) return OWN_COMMANDS[command](args, log);
   const { fixedFlags, refusal, usage } = lookup(command);
   if (args.some((arg) => fixedFlags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)))) {
     log(`${refusal}\n${usage}`);
