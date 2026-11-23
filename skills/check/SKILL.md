@@ -1,0 +1,12 @@
+---
+name: check
+description: Run every check the push hook runs, on the manual scope, and show each check's status and the verdict. Report-only.
+disable-model-invocation: true
+allowed-tools: Bash(node:*)
+---
+
+The quality-gates runner has run on this repo:
+
+!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" check`
+
+Show the runner's output above to the user verbatim, in a code block. Then say in one line what the verdict is. A SKIP is not a pass: name each skipped check and its reason. Do not rerun the checks and do not fix anything unless the user asks.

@@ -1,0 +1,12 @@
+{
+  "name": "claude-quality-gates",
+  "description": "The quality-gates plugin, from the repo that builds it.",
+  "owner": { "name": "Krzysztof Olejniczak" },
+  "plugins": [
+    {
+      "name": "quality-gates",
+      "source": "./",
+      "description": "Quality gates for Claude: checks before commit and push, mutation testing, and the principles skill."
+    }
+  ]
+}
