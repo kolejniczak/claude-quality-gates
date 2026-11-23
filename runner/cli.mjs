@@ -36,7 +36,8 @@ export const USAGE = [
 
 /**
  * @param {string[]} argv
- * @param {{ log?: (line: string) => void, now?: () => Date }} [io]
+ * @param {{ log?: (line: string) => void, now?: () => Date, usage?: string }} [io] usage: what a usage error shows
+ *   after its message; the runner's own by default
  * @returns {Promise<number>} exit code
  */
 export async function main(argv, io = {}) {
@@ -47,7 +48,7 @@ export async function main(argv, io = {}) {
   try {
     const parsed = parseCli(argv, () => process.cwd());
     if ('usage' in parsed) {
-      log(`${parsed.usage}\n${USAGE}`);
+      log(`${parsed.usage}\n${io.usage ?? USAGE}`);
       return exit(2);
     }
     log(header(parsed.options, reportOnly));

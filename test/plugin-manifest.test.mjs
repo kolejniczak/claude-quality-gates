@@ -42,17 +42,42 @@ describe('the skills', () => {
   });
 
   test.each([
-    { name: 'check', shell: '!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" check`', hint: [] },
-    { name: 'mutate', shell: '!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" mutate $ARGUMENTS`', hint: ['argument-hint: "[path | --all]"'] },
-  ])('/quality-gates:$name is user-invoked only and calls the runner through the plugin root', ({ name, shell, hint }) => {
-    const lines = frontmatter(name);
-    expect({ shell: shellLines(name), fixed: lines.filter((l) => !l.startsWith('description:')) }).toEqual({
-      shell: [shell],
-      fixed: [`name: ${name}`, ...hint, 'disable-model-invocation: true', 'allowed-tools: Bash(node:*)'],
-    });
-  });
-
-  test('the principles skill may be invoked by the model and runs nothing', () => {
-    expect({ name: frontmatter('principles')[0], shell: shellLines('principles') }).toEqual({ name: 'name: principles', shell: [] });
+    {
+      name: 'check',
+      shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" check $ARGUMENTS`'],
+      frontmatter: [
+        'name: check',
+        "description: Run every check the push hook runs, on the manual scope, and show each check's status and the verdict. Report-only.",
+        'argument-hint: "[--base <ref>] [--only <check,...>] [--require <check,...>]"',
+        'disable-model-invocation: true',
+        'allowed-tools: Bash(node:*)',
+      ],
+    },
+    {
+      name: 'mutate',
+      shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" mutate $ARGUMENTS`'],
+      frontmatter: [
+        'name: mutate',
+        'description: Run the mutation checks. No argument = critical paths changed in the push scope; a path = the source files under it; --all = every critical path. Report-only.',
+        'argument-hint: "[path | --all]"',
+        'disable-model-invocation: true',
+        'allowed-tools: Bash(node:*)',
+      ],
+    },
+    {
+      name: 'principles',
+      shell: [],
+      frontmatter: [
+        'name: principles',
+        'description: >',
+        '  Follow the reduced principles when writing or changing code. Every change',
+        '  follows First Make it Work, then Then Make it Right, then Follow Practice.',
+        '  Use when writing, changing or reviewing code in a repo gated by quality-gates,',
+        '  or when the user asks for the reduced principles.',
+      ],
+    },
+  ])('$name: its front matter, and the runner called through the plugin root', ({ name, shell, frontmatter: lines }) => {
+    // check and mutate are user-invoked only; principles may be loaded by the model and runs nothing.
+    expect({ frontmatter: frontmatter(name), shell: shellLines(name) }).toEqual({ frontmatter: lines, shell });
   });
 });
