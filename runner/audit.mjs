@@ -14,6 +14,7 @@ import { worktreeState } from './worktree-state.mjs';
 
 const AUDIT_USAGE = 'usage: /quality-gates:audit';
 const AFTER_USAGE = 'usage: commands.mjs audit-after <state id>';
+const DEFAULT_OSV = 'the quality-gates config cannot be loaded, so this is the default osv-scanner.toml, which the checks may not use';
 const NOT_MUTATION = CHECKS.map((c) => c.name).filter((name) => !MUTATION_CHECKS.includes(name));
 
 /**
@@ -37,7 +38,9 @@ export async function runAudit(args, { log, entry, now = () => new Date() }) {
   stateLines('before', before).forEach((line) => log(line));
   await main(['--repo', repoRoot, '--mode', 'manual', '--whole', '--only', NOT_MUTATION.join(','), '--report-only'], { log });
   log(`not run by the audit: ${MUTATION_CHECKS.join(', ')} (mutation takes long; run /quality-gates:mutate --all)`);
-  inventoryLines(inventory(repoRoot, now(), osvConfig(repoRoot))).forEach((line) => log(line));
+  const osv = osvConfig(repoRoot);
+  inventoryLines(inventory(repoRoot, now(), osv)).forEach((line) => log(line));
+  if (osv === undefined) log(`  PROBLEM ${DEFAULT_OSV}`);
   log(`after the audit: node "${entry}" audit-after ${before.id}`);
   return 0;
 }
@@ -67,7 +70,11 @@ function stateLines(when, { id, entries }) {
   return [`git status ${when}  ${id}`, ...(entries.length ? entries.map((e) => `  ${e}`) : ['  (clean)'])];
 }
 
-/** The OSV config the repo's quality-gates config names; the default when it has no usable config. @param {string} repoRoot */
+/**
+ * The OSV config the repo's quality-gates config names; undefined when the config cannot be
+ * loaded, so the inventory falls back to the default and the audit says so.
+ * @param {string} repoRoot
+ */
 function osvConfig(repoRoot) {
   try {
     return loadConfig(repoRoot).config.checks['osv-scanner'].config;

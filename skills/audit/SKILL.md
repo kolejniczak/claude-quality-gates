@@ -9,7 +9,7 @@ The quality-gates runner has recorded git status, run the checks on the whole re
 
 !`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" audit $ARGUMENTS`
 
-If the output above ends in a `usage:` line, the audit was refused and nothing ran: say so and stop.
+If the output above ends in a `usage:` line, the audit was refused and nothing ran: say so and stop. If it does not start with a `git status before` line, or has no `after the audit:` line, the audit itself failed and cannot prove it changed nothing: show what it printed, say the audit failed, and stop. Do not audit by hand instead.
 
 ## The rule: read-only
 

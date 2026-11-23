@@ -373,7 +373,6 @@ function dirtyHash(repoRoot, untracked) {
   return hash.digest('hex').slice(0, 12);
 }
 
-
 /** @param {number} n @param {string} noun */
 const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { runnerArgv } from '../runner/commands.mjs';
-import { entry } from './support/command-entry.mjs';
+import { entry, runLines } from './support/command-entry.mjs';
 import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
@@ -18,7 +18,7 @@ function checkGitleaks(gitleaks, change = () => {}) {
   const repo = gateRepo({ tools: { gitleaks } });
   change(repo);
   const { status, stdout, stderr } = entry(repo.root, ['check', '--only', 'gitleaks']);
-  const lines = stdout.replace(/\[\d+\.\ds,/g, '[Ns,').replace(/quality-gates\/[\w-]+-manual\//g, 'quality-gates/RUN/').split('\n');
+  const lines = runLines(stdout);
   const head = repo.git('rev-parse', 'HEAD');
   return { status, stderr, lines, head, short: head.slice(0, 12), top: resolve(repo.git('rev-parse', '--show-toplevel')) };
 }

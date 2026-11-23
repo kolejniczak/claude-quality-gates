@@ -23,7 +23,7 @@ import { strykerNet } from './checks/stryker-net.mjs';
 import { strykerJs } from './checks/stryker-js.mjs';
 import { codescene } from './checks/codescene.mjs';
 import { semgrep } from './checks/semgrep.mjs';
-import { isStackSource } from './file-kinds.mjs';
+import { STACKS, isStackSource } from './file-kinds.mjs';
 import { globMatch } from './glob.mjs';
 
 /**
@@ -430,7 +430,7 @@ function checkedVersion(name, run) {
  * @param {string} repoRoot @param {import('./config.mjs').Config} config @param {string} path
  */
 function holdsSource(repoRoot, config, path) {
-  return trackedFiles(repoRoot).some((f) => globMatch(path, f) && isStackSource(config, ['dotnet', 'typescript'], f));
+  return trackedFiles(repoRoot).some((f) => globMatch(path, f) && isStackSource(config, [...STACKS], f));
 }
 
 /** @param {CheckResult} r */

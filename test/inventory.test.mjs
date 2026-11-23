@@ -45,13 +45,12 @@ function markedRepo() {
 }
 
 describe('inventory: every marker, suppression and exception in the repo', () => {
-  test('lists each one with its place and reason, and the problem of each broken one; test files and ignored files are left out', () => {
+  test('lists each one with its place and reason, and the problem of each broken one; test files, ignored files and markers outside .NET are left out', () => {
     const repo = markedRepo();
     expect(inventory(repo.root, TODAY)).toEqual({
       markers: [
         { file: 'app/src/Run.cs', line: 2, ceiling: 12, reason: 'compiler-generated branches in the async state machine' },
         { file: 'app/src/Run.cs', line: 4, ceiling: 11, reason: '', problem: NO_REASON },
-        { file: 'web/src/view.ts', line: 3, ceiling: 14, reason: 'legacy parser' },
       ],
       suppressions: [
         { file: 'app/src/Run.cs', line: 6, mutators: ['Statement'], reason: 'the log line has no observable effect' },
@@ -73,10 +72,9 @@ describe('inventory: every marker, suppression and exception in the repo', () =>
   test('the lines show the same, one per entry, under a count', () => {
     const repo = markedRepo();
     expect(inventoryLines(inventory(repo.root, TODAY))).toEqual([
-      'crap-allow markers: 3',
+      'crap-allow markers: 2',
       '  app/src/Run.cs:2  ceiling 12 — compiler-generated branches in the async state machine',
       `  app/src/Run.cs:4  PROBLEM ${NO_REASON}`,
-      '  web/src/view.ts:3  ceiling 14 — legacy parser',
       'Stryker suppressions: 3',
       '  app/src/Run.cs:6  Statement — the log line has no observable effect',
       '  web/src/new.ts:1  ConditionalExpression — an uncommitted file counts too',
@@ -104,7 +102,8 @@ describe('inventory: every marker, suppression and exception in the repo', () =>
   test('a tracked file deleted from the working tree is not read', () => {
     const repo = markedRepo();
     rmSync(join(repo.root, 'app/src/Run.cs'));
-    expect(inventory(repo.root, TODAY).markers).toEqual([{ file: 'web/src/view.ts', line: 3, ceiling: 14, reason: 'legacy parser' }]);
+    const found = inventory(repo.root, TODAY);
+    expect({ markers: found.markers, suppressedIn: found.suppressions.map((s) => s.file) }).toEqual({ markers: [], suppressedIn: ['web/src/new.ts', 'web/src/view.ts'] });
   });
 
   test('an OSV config that cannot be parsed is a problem, not an empty list', () => {
@@ -113,7 +112,9 @@ describe('inventory: every marker, suppression and exception in the repo', () =>
     repo.commitAll('base');
     const found = inventory(repo.root, TODAY);
     expect(found.osv).toEqual({ file: 'osv-scanner.toml', found: true, exceptions: [], problems: ['osv-scanner.toml cannot be read: line 1: unsupported value ['] });
-    expect(inventoryLines(found).slice(2)).toEqual([
+    expect(inventoryLines(found)).toEqual([
+      'crap-allow markers: none',
+      'Stryker suppressions: none',
       'OSV exceptions in osv-scanner.toml: 0',
       '  PROBLEM osv-scanner.toml cannot be read: line 1: unsupported value [',
     ]);

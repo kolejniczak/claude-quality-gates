@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { main, USAGE } from '../runner/cli.mjs';
+import { runLines } from './support/command-entry.mjs';
 import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
+import { matching } from './support/match.mjs';
 
 const CHECKS = 'dotnet-tests, crap, tsc, eslint, prettier, vitest, ts-crap, jscpd, gitleaks, codescene, semgrep, osv-scanner, stryker-net, stryker-js';
 const WHOLE = '--whole applies to --mode manual only, without --base or mutate';
@@ -165,8 +167,21 @@ describe('--whole', () => {
     const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
     const head = repo.git('rev-parse', 'HEAD');
     const run = await repo.gate(['--mode', 'manual', '--whole', '--only', 'gitleaks']);
-    expect(run.output.split('\n')[1]).toBe(`scope   manual: whole repo, root..${head.slice(0, 12)}, 1 commit, 5 files`);
-    expect(run.result('gitleaks').status).toBe('PASS');
+    expect({ code: run.code, lines: runLines(run.output) }).toEqual({
+      code: 0,
+      lines: [
+        `quality-gates manual in ${topLevel(repo)}`,
+        `scope   manual: whole repo, root..${head.slice(0, 12)}, 1 commit, 5 files`,
+        `state   commit:${head}`,
+        matching(/^config {2}[0-9a-f]{12}$/),
+        'PASS  gitleaks [Ns, gitleaks 8.30.1]',
+        '      report: .metrics/quality-gates/RUN/gitleaks/gitleaks.json',
+        'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP',
+        'report  .metrics/quality-gates/RUN/result.json',
+      ],
+    });
+    // The whole history up to HEAD, not a range from a base.
+    expect(repo.lastCall('gitleaks').slice(0, 3)).toEqual(['git', '--log-opts', head]);
   });
 });
 

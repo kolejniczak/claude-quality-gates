@@ -1,14 +1,15 @@
 // What the audit lists: every crap-allow marker, Stryker suppression and OSV exception in the repo,
 // not only those in a scope. It reads the files git knows of or would add (tracked plus untracked,
 // not ignored); markers and suppressions count in source files only, as the checks read them, so
-// test files, build output and installed packages are left out. Read-only: it writes nothing.
+// test files, build output and installed packages are left out. crap-allow markers count in .NET
+// source only: the .NET CRAP check is the only one that reads them. Read-only: it writes nothing.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scanMarkers } from './checks/crap.mjs';
 import { auditExceptions } from './checks/osv-exceptions.mjs';
 import { errorMessage } from './exec.mjs';
-import { fileKind } from './file-kinds.mjs';
+import { STACKS, fileKind } from './file-kinds.mjs';
 import { trackedFiles } from './git.mjs';
 import { auditSuppressions } from './mutation/suppressions.mjs';
 
@@ -18,8 +19,6 @@ import { auditSuppressions } from './mutation/suppressions.mjs';
  * @typedef {{ file: string, found: boolean, exceptions: import('./checks/osv-exceptions.mjs').Exception[], problems: string[] }} OsvEntries
  * @typedef {{ markers: MarkerEntry[], suppressions: SuppressionEntry[], osv: OsvEntries }} Inventory
  */
-
-const STACKS = /** @type {const} */ (['dotnet', 'typescript']);
 
 /**
  * @param {string} repoRoot
@@ -35,7 +34,7 @@ export function inventory(repoRoot, today, osvConfig = 'osv-scanner.toml') {
     // A tracked file deleted from the working tree has nothing left to read.
     if (!stack || !existsSync(join(repoRoot, file))) continue;
     const text = readFileSync(join(repoRoot, file), 'utf8');
-    found.markers.push(...scanMarkers(file, text));
+    if (stack === 'dotnet') found.markers.push(...scanMarkers(file, text));
     found.suppressions.push(...suppressionsIn(file, text, stack));
   }
   return found;

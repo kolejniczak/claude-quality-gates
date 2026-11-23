@@ -3,6 +3,9 @@
 // branch, the content of staged and unstaged changes, and the content of untracked files. So a
 // further edit to a file that was already modified changes the id. Ignored files are left out:
 // build output may go there.
+//
+// The limits of the proof: git status and diff do not see tracked files marked skip-worktree or
+// assume-unchanged, nor changes inside a submodule's own working tree.
 
 import { createHash } from 'node:crypto';
 import { git, untrackedBlobIds } from './git.mjs';

@@ -4,6 +4,9 @@ import { underPath } from './glob.mjs';
 // files and to decide when to widen; TS CRAP uses the TypeScript source and test rules.
 
 /** @typedef {'dotnet' | 'typescript'} Stack */
+
+/** The stacks with a recipe. */
+export const STACKS = /** @type {const} */ (['dotnet', 'typescript']);
 /** @typedef {'test' | 'dependency' | 'config' | 'source' | 'other'} FileKind */
 
 const RULES = {
