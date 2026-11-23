@@ -1,43 +1,12 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
-
-const ENTRY = resolve('runner/hook.mjs');
+import { bashInput, elsewhere, gitBashPath, hook } from './support/hook-entry.mjs';
 
 /** Gitleaks is the one commit check left on, so a run is fast and its outcome is the fake's. */
 const ONLY_GITLEAKS = { checks: { 'dotnet-tests': { runOn: ['push'] }, codescene: { runOn: ['push'] } } };
-
-/** @param {string} command @param {string} cwd */
-const bashInput = (command, cwd) =>
-  JSON.stringify({ session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command, description: 'd' }, tool_use_id: 't' });
-
-/** A fresh directory outside any repo. */
-const elsewhere = () => mkdtempSync(join(tmpdir(), 'qg-elsewhere-'));
-
-/**
- * The parts of the hook's output that change from run to run, blanked: durations, run folders,
- * the config hash (the config's own, not what this file tests) and stack frames.
- * @param {string} text
- */
-const blank = (text) =>
-  text
-    .replace(/\[\d+\.\ds,/g, '[Ns,')
-    .replace(/quality-gates([\\/])\d[\w-]*-commit/g, 'quality-gates$1RUN')
-    .replace(/config {2}[0-9a-f]{12}/g, 'config  HASH')
-    .replace(/^ {4}at .*\n/gm, '');
-
-/**
- * Run the hook entry as Claude Code does: hook JSON on stdin, from a fresh directory.
- * @param {string} stdin
- */
-function hook(stdin) {
-  const r = spawnSync(process.execPath, [ENTRY], { cwd: elsewhere(), input: stdin, encoding: 'utf8' });
-  return { status: r.status, stdout: blank(r.stdout), stderr: blank(r.stderr) };
-}
 
 /**
  * A gate repo with gitleaks as its only commit check and one staged file.
@@ -191,8 +160,3 @@ describe('fails closed', () => {
     );
   });
 });
-
-/** A Windows path as Git Bash writes it (C:\a\b -> /c/a/b); other paths as they are. @param {string} dir */
-function gitBashPath(dir) {
-  return process.platform === 'win32' ? dir.replace(/^([A-Za-z]):/, (/** @type {string} */ _, /** @type {string} */ d) => `/${d.toLowerCase()}`).replaceAll('\\', '/') : dir;
-}

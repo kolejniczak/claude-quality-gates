@@ -18,6 +18,15 @@ import { canSymlink } from './support/symlinks.mjs';
  * @typedef {Record<string, number | null | Printed | { raw: unknown } | { hang: true }>} ReviewFake
  */
 
+/** Exactly what cs 1.0.58 prints on stderr, exiting 1, for an invalid or expired CS_ACCESS_TOKEN. */
+const LICENCE_401 = `License check failed: [401] The user must reauthorize.
+
+  Run \`cs auth login\` to sign in, or set CS_ACCESS_TOKEN to a valid access token. Visit https://codescene.io/users/me/pat to manage Personal Access Tokens.
+
+  See detailed information using \`cs docs license\`.
+
+Run with --verbose for more information., {:status 401}`;
+
 /**
  * A fake `cs`. `version` is the version it reports, or a Printed for `cs version`; `auth` is what
  * `cs auth status --output-format json` prints as JSON, a Printed, or null for a licence failure;
@@ -31,7 +40,7 @@ const answer = (v) => { if (v.stdout) console.log(v.stdout); if (v.stderr) conso
 const version = ${JSON.stringify(typeof o.version === 'object' ? o.version : `cs version ${o.version ?? '1.0.58'} (b2580d71be8fbfd6a496d7a007062c0c81cd2b60)`)};
 if (args[0] === 'version') { if (printed(version)) answer(version); out(version); process.exit(0); }
 if (args[0] === 'auth') {
-  const a = ${JSON.stringify(o.auth === null ? { stderr: 'License check failed: [401] The user must reauthorize.', exit: 1 } : (o.auth ?? { status: 'signed_in' }))};
+  const a = ${JSON.stringify(o.auth === null ? { stderr: LICENCE_401, exit: 1 } : (o.auth ?? { status: 'signed_in' }))};
   if (printed(a)) answer(a);
   out(a); process.exit(0);
 }
@@ -48,7 +57,7 @@ if (args[0] === 'review') {
   const s = file in scores ? scores[file] : 10;
   if (printed(s)) answer(s);
   if (s && s.hang) setTimeout(() => {}, 60000);
-  else { out(s !== null && typeof s === 'object' ? s.raw : { score: s, review: [] }); process.exit(0); }
+  else { out(s !== null && typeof s === 'object' ? s.raw : { score: s, review: [], path: last }); process.exit(0); }
 } else {
   process.exit(9);
 }`;
@@ -119,8 +128,12 @@ describe('codescene', () => {
     expect(code).toBe(0);
   });
 
-  test('not logged in is SKIP', async () => {
-    const repo = csRepo({ cs: cs({ auth: { status: 'signed_out', 'access-token': null } }) });
+  test.each([
+    ['exiting 1 with no output, as cs 1.0.58 does when signed out', { exit: 1 }],
+    // Not seen from cs 1.0.58; any status but signed_in is no login.
+    ['printing a status other than signed_in', { status: 'signed_out', 'access-token': null }],
+  ])('not logged in, cs auth status %s, is SKIP', async (_, auth) => {
+    const repo = csRepo({ cs: cs({ auth }) });
     expect(await checked(repo)).toEqual(early({ status: 'SKIP', skipReason: 'cs is not logged in (cs auth login, or CS_ACCESS_TOKEN); Code Health not checked' }));
   });
 
@@ -544,6 +557,9 @@ describe('codescene', () => {
 
   test.each([
     ['an exit without a licence message', { stderr: 'auth broke', exit: 3 }, 'cs auth status exited 3: auth broke'],
+    // Only exit 1 with nothing printed is cs 1.0.58 signed out.
+    ['exit 1 and a message', { stderr: 'auth broke', exit: 1 }, 'cs auth status exited 1: auth broke'],
+    ['exit 2 and no output', { exit: 2 }, 'cs auth status exited 2: '],
     ['an exit with only stdout', { stdout: 'auth broke on stdout', exit: 3 }, 'cs auth status exited 3: auth broke on stdout'],
     ['JSON that is not an object', ['signed_in'], 'cs auth status output cannot be read: ["signed_in"]'],
     ['output that is not JSON', { stdout: 'signed in', exit: 0 }, 'cs auth status output cannot be read: signed in'],

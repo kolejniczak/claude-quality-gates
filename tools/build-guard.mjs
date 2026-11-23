@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds the install guard as the one file `init` copies into a repo: runner/guard.mjs with the
-// commit recognition it imports inlined, so it needs nothing but Node.
+// commit and push recognition it imports inlined, so it needs nothing but Node.
 //
 //   node tools/build-guard.mjs      writes guard/quality-gates-guard.mjs
 //
@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** The modules the guard is made of, in order: each one's relative imports come before it. */
-export const GUARD_SOURCES = ['runner/shell-words.mjs', 'runner/commit-command.mjs', 'runner/guard.mjs'];
+export const GUARD_SOURCES = ['runner/shell-words.mjs', 'runner/git-line.mjs', 'runner/commit-command.mjs', 'runner/push-command.mjs', 'runner/guard.mjs'];
 export const GUARD_FILE = 'guard/quality-gates-guard.mjs';
 
 const HEADER = `#!/usr/bin/env node

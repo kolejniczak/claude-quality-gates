@@ -1,7 +1,7 @@
 // The install guard: a repo's own check that the quality-gates plugin is really there, so the gates
 // cannot be off without anyone noticing. `init` copies it into a repo as one file,
-// .claude/hooks/quality-gates-guard.mjs (generated from this module and the commit recognition it
-// imports by tools/build-guard.mjs), and registers it in the repo's .claude/settings.json as
+// .claude/hooks/quality-gates-guard.mjs (generated from this module and the commit and push
+// recognition it imports by tools/build-guard.mjs), and registers it in the repo's .claude/settings.json as
 //
 //   SessionStart          node <guard> --expect-version <version> [--expect-ref <ref>] [--claude-timeout <s>]
 //   PreToolUse on Bash    the same
@@ -25,6 +25,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { recogniseCommit } from './commit-command.mjs';
+import { recognisePush } from './push-command.mjs';
 
 export const PLUGIN = 'quality-gates@claude-quality-gates';
 const MARKETPLACE = 'claude-quality-gates';
@@ -44,21 +45,11 @@ const DEFAULT_CLAUDE_TIMEOUT_S = 30;
 const QUIET = { code: 0, stdout: '', stderr: '' };
 
 /**
- * Whether the guard stops this Bash command while the plugin is NOT active: a git commit or push,
- * or a line that mentions them and cannot be read.
+ * Whether the guard stops this Bash command while the plugin is NOT active: any line the commit or
+ * push hook would not let straight through (a commit or push it gates, refuses or cannot read).
  * @param {string} command
  */
-export const guardsCommand = (command) => recogniseCommit(command).kind !== 'none' || mentionsPush(command);
-
-/**
- * Whether a line mentions git and push, in any case and ignoring quotes and backslashes. A stand-in
- * for the push recognition, until the push hook brings its own.
- * @param {string} command
- */
-export function mentionsPush(command) {
-  const text = command.replace(/["'\\]/g, '');
-  return /git/i.test(text) && /push/i.test(text);
-}
+export const guardsCommand = (command) => recogniseCommit(command).kind !== 'none' || recognisePush(command).kind !== 'none';
 
 /**
  * The guard's answer to one hook input; a crash is NOT active too, said the same way.

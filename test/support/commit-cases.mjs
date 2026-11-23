@@ -29,9 +29,8 @@ export const NOT_COMMITS = [
 ];
 
 /**
- * The lines in NOT_COMMITS that push. The guard stops them as pushes (it stops any line that
- * mentions git and push, until the push hook brings its own recognition and table); keep this next
- * to NOT_COMMITS so a row that mentions push is added to both.
+ * The lines in NOT_COMMITS that the push hook does not let straight through. The guard stops them
+ * as pushes; keep this next to NOT_COMMITS so a row that pushes is added to both.
  */
 export const NOT_COMMITS_THAT_PUSH = ['git push origin main'];
 
@@ -126,6 +125,8 @@ export const REFUSED = [
   ['git commit -m x -- src/a.ts', WITH_PATHS],
   ['git commit src/a.ts -m x', WITH_PATHS],
   ['GIT_DIR=other.git git commit -m x', otherRepo('GIT_DIR')],
+  ['export GIT_DIR=other.git; git commit -m x', otherRepo('GIT_DIR')],
+  ['export GIT_INDEX_FILE=/tmp/i && git commit -m x', otherRepo('GIT_INDEX_FILE')],
   ['GIT_WORK_TREE=.. git commit -m x', otherRepo('GIT_WORK_TREE')],
   ['GIT_INDEX_FILE=/tmp/i git commit -m x', otherRepo('GIT_INDEX_FILE')],
   ['git --git-dir=.git commit -m x', otherRepo('--git-dir')],

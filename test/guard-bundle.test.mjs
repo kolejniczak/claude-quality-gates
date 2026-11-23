@@ -11,6 +11,7 @@ import * as bundled from '../guard/quality-gates-guard.mjs';
 import * as source from '../runner/guard.mjs';
 import { GUARD_FILE, GUARD_SOURCES, buildGuard } from '../tools/build-guard.mjs';
 import { GATED, NOT_COMMITS, NOT_COMMITS_THAT_PUSH, REFUSED, UNSURE } from './support/commit-cases.mjs';
+import { GATED_PUSHES, NOT_PUSHES, NOT_PUSHES_THAT_COMMIT, REFUSED_PUSHES, UNSURE_PUSHES } from './support/push-cases.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -46,8 +47,8 @@ describe('the build stops rather than write a guard that would break', () => {
     ['a re-export', "export { recogniseCommit } from './commit-command.mjs';\n", "the guard cannot inline a re-export: export { recogniseCommit } from './commit-command.mjs';"],
     [
       'a top-level name another module declares',
-      'const NONE = 1;\nexport const x = NONE;\n',
-      'runner/guard.mjs and runner/commit-command.mjs both declare NONE, so the guard cannot inline them into one file',
+      'class Unparsable {}\nexport const x = Unparsable;\n',
+      'runner/guard.mjs and runner/shell-words.mjs both declare Unparsable, so the guard cannot inline them into one file',
     ],
   ])('%s', (_, guard, message) => {
     expect(buildWithGuard(guard)).toThrow(new Error(message));
@@ -60,29 +61,46 @@ describe('the build stops rather than write a guard that would break', () => {
 });
 
 /**
- * Table rows with recogniseCommit's answer for each.
- * @param {[string, ...unknown[]][]} rows @param {(row: unknown[]) => object} answer
- * @returns {[string, object][]}
+ * Table rows with the recogniser's answer for each.
+ * @param {[string, ...unknown[]][]} rows @param {(row: unknown[]) => { kind: string }} answer
+ * @returns {[string, { kind: string }][]}
  */
 const answered = (rows, answer) => rows.map((row) => [row[0], answer(row)]);
 
-const TABLE = [
+const COMMIT_TABLE = [
   ...answered(NOT_COMMITS, () => ({ kind: 'none' })),
   ...answered(GATED, ([, dirs]) => ({ kind: 'gate', dirs })),
   ...answered(REFUSED, ([, reason]) => ({ kind: 'refuse', reason })),
   ...answered(UNSURE, ([, reason]) => ({ kind: 'unsure', reason })),
 ];
 
-describe("the guard's copy of the commit recognition answers the table as the runner's does", () => {
-  test.each(TABLE)('%j', (command, expected) => {
+const PUSH_TABLE = [
+  ...answered(NOT_PUSHES, () => ({ kind: 'none' })),
+  ...answered(GATED_PUSHES, ([, dir, sources]) => ({ kind: 'gate', pushes: [{ dir, sources }] })),
+  ...answered(REFUSED_PUSHES, ([, reason]) => ({ kind: 'refuse', reason })),
+  ...answered(UNSURE_PUSHES, ([, reason]) => ({ kind: 'unsure', reason })),
+];
+
+describe("the guard's copy of the recognition answers the tables as the runner's does", () => {
+  test.each(COMMIT_TABLE)('commit %j', (command, expected) => {
     expect(bundled.recogniseCommit(command)).toEqual(expected);
+  });
+
+  test.each(PUSH_TABLE)('push %j', (command, expected) => {
+    expect(bundled.recognisePush(command)).toEqual(expected);
   });
 });
 
-// A commit the runner would gate, refuse or be unsure of is one the guard stops; so is a push.
-describe('the guard stops what the runner would not let through, in both copies', () => {
-  test.each(TABLE)('%j', (command, expected) => {
-    const stops = /** @type {{ kind: string }} */ (expected).kind !== 'none' || NOT_COMMITS_THAT_PUSH.includes(command);
-    expect([source.guardsCommand(command), bundled.guardsCommand(command)]).toEqual([stops, stops]);
+/**
+ * Each row with whether the guard stops it: the table's own answer is not none, or the row is one
+ * the other table's hook does not let through (listed beside the table).
+ * @param {[string, { kind: string }][]} table @param {string[]} stoppedByTheOther
+ * @returns {[string, boolean][]}
+ */
+const stops = (table, stoppedByTheOther) => table.map(([command, expected]) => [command, expected.kind !== 'none' || stoppedByTheOther.includes(command)]);
+
+describe('the guard stops what the commit or push hook would not let through, in both copies', () => {
+  test.each([...stops(COMMIT_TABLE, NOT_COMMITS_THAT_PUSH), ...stops(PUSH_TABLE, NOT_PUSHES_THAT_COMMIT)])('%j -> %j', (command, stopped) => {
+    expect([source.guardsCommand(command), bundled.guardsCommand(command)]).toEqual([stopped, stopped]);
   });
 });
