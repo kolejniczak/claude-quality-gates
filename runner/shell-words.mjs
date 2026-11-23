@@ -28,6 +28,8 @@ export function splitCommands(source) {
 const REDIRECTION = /&>>?|<<<|<<-|<<|<>|<&|>&|>>|>\||<|>/y;
 /** A heredoc's operator and delimiter, inside a command substitution. */
 const HEREDOC_START = /<<(-?)[ \t]*(['"]?)([^\s'"<>;&|()]+)\2/y;
+/** Words that open or close a { } group when they start a command. */
+const GROUP_WORDS = new Set(['{', '}']);
 /** What may follow $ to name a parameter. */
 const PARAMETER = /[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]/y;
 
@@ -74,7 +76,7 @@ class Lexer {
     if (!word) return;
     const finished = { text: word.text, raw: this.source.slice(word.start, this.at), dynamic: word.dynamic };
     if (this.redirect) return this.redirectTo(finished);
-    if (this.words.length === 0 && (finished.raw === '{' || finished.raw === '}')) throw new Unparsable('a subshell or group');
+    if (this.words.length === 0 && GROUP_WORDS.has(finished.raw)) throw new Unparsable('a subshell or group');
     this.words.push(finished);
   }
 

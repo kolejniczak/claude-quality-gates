@@ -26,8 +26,6 @@ const NONE = { kind: 'none' };
 const TRANSPARENT = new Set(['env', 'command', 'exec', 'nohup', 'time', 'builtin']);
 /** Commands that run a command line or command given as arguments, which this module does not follow. */
 const RUNNERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'eval', 'xargs', 'timeout', 'sudo', 'nice', 'watch', 'pwsh', 'powershell', 'cmd', 'wsl', 'source', '.']);
-/** Commands that change directory in a way this module does not follow. */
-const DIRECTORY_STACK = new Set(['pushd', 'popd']);
 /** git subcommands that leave the index alone, so they may run before a commit in the same line. */
 const READ_ONLY = new Set([
   'status', 'diff', 'log', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'cat-file', 'describe',
@@ -41,16 +39,19 @@ const OTHER_REPO_VARIABLES = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FIL
  * @returns {CommitRequest}
  */
 export function recogniseCommit(command) {
-  if (!/git/i.test(command) || !/commit/i.test(command)) return NONE;
+  if (!mentionsCommit(command)) return NONE;
   try {
     const dirs = commitDirs(splitCommands(command));
     return dirs.length > 0 ? { kind: 'gate', dirs } : NONE;
   } catch (e) {
-    if (e instanceof Refusal) return { kind: 'refuse', reason: e.message };
-    if (e instanceof Unparsable) return { kind: 'unsure', reason: e.message };
+    const kind = e instanceof Refusal ? 'refuse' : 'unsure';
+    if (e instanceof Unparsable || e instanceof Refusal) return { kind, reason: e.message };
     throw e;
   }
 }
+
+/** Whether a text contains "git" and "commit", in any case. @param {string} text */
+const mentionsCommit = (text) => /git/i.test(text) && /commit/i.test(text);
 
 /**
  * The directories the line commits in, following cd from command to command.
@@ -72,11 +73,27 @@ function commitDirs(commands) {
  */
 function visit(walk, assigned, words) {
   const name = commandName(words[0]);
-  if (name === 'cd') walk.cwd = changeDirectory(walk.cwd, words.slice(1));
-  else if (DIRECTORY_STACK.has(name)) throw new Unparsable(`a directory change by ${name}`);
+  if (Object.hasOwn(VISITORS, name)) VISITORS[name]({ walk, assigned, name, words });
   else if (RUNNERS.has(name)) refuseToFollow(name, words);
-  else if (name === 'git') visitGit(walk, assigned, readGitCall(walk.cwd, words.slice(1)));
 }
+
+/** @param {{ name: string }} v */
+const unfollowedDirectoryChange = ({ name }) => {
+  throw new Unparsable(`a directory change by ${name}`);
+};
+
+/**
+ * What each command this module follows does to the walk.
+ * @type {Record<string, (v: { walk: Walk, assigned: string[], name: string, words: Word[] }) => void>}
+ */
+const VISITORS = {
+  cd: ({ walk, words }) => {
+    walk.cwd = changeDirectory(walk.cwd, words.slice(1));
+  },
+  pushd: unfollowedDirectoryChange,
+  popd: unfollowedDirectoryChange,
+  git: ({ walk, assigned, words }) => visitGit(walk, assigned, readGitCall(walk.cwd, words.slice(1))),
+};
 
 /**
  * Drop leading variable assignments and transparent commands (with env's own assignments).
@@ -97,13 +114,15 @@ function withoutPrefixes(words) {
 
 /** The command a word runs, as a lower-case name without its directory or .exe. @param {Word} word */
 function commandName(word) {
-  if (word.dynamic) throw expands(word);
-  const base = word.text.split(/[\\/]/).at(-1) ?? '';
+  const base = literal(word).split(/[\\/]/).at(-1) ?? '';
   return base.toLowerCase().replace(/\.exe$/, '');
 }
 
-/** @param {Word} word */
-const expands = (word) => new Unparsable(`a word that expands when the command runs: ${word.raw}`);
+/** A word's text; a word that expands when the command runs cannot be read. @param {Word} word */
+function literal(word) {
+  if (word.dynamic) throw new Unparsable(`a word that expands when the command runs: ${word.raw}`);
+  return word.text;
+}
 
 /**
  * The directory after a cd with these arguments.
@@ -111,10 +130,9 @@ const expands = (word) => new Unparsable(`a word that expands when the command r
  */
 function changeDirectory(cwd, args) {
   const target = args.find((a) => a.dynamic || !/^-[LPe@]+$/.test(a.text));
-  if (!target) throw new Unparsable('a directory change by cd');
-  if (target.dynamic) throw expands(target);
-  if (target.text === '-') throw new Unparsable('a directory change by cd -');
-  return joinDir(cwd, target.text);
+  const dir = target ? literal(target) : '';
+  if (dir === '' || dir === '-') throw new Unparsable(`a directory change by ${['cd', dir].join(' ').trim()}`);
+  return joinDir(cwd, dir);
 }
 
 /**
@@ -122,26 +140,34 @@ function changeDirectory(cwd, args) {
  * @param {string} name @param {Word[]} words
  */
 function refuseToFollow(name, words) {
-  const text = words.map((w) => w.text).join(' ');
-  if (text.includes('git') && text.includes('commit')) throw new Unparsable(`git run through ${name}`);
+  if (mentionsCommit(words.map((w) => w.text).join(' '))) throw new Unparsable(`git run through ${name}`);
 }
 
 /**
+ * A commit adds its directory, once checked; any other subcommand that is not read-only changes the index.
  * @param {Walk} walk @param {string[]} assigned @param {GitCall} call
  */
 function visitGit(walk, assigned, call) {
-  const { subcommand } = call;
-  if (!subcommand) return;
-  if (subcommand.dynamic) throw expands(subcommand);
-  if (subcommand.text !== 'commit') {
-    if (!READ_ONLY.has(subcommand.text)) walk.indexChanger ??= subcommand.text;
-    return;
-  }
+  const subcommand = subcommandName(call.subcommand);
+  if (subcommand === 'commit') walk.dirs.push(checkedCommitDir(walk, assigned, call));
+  else if (subcommand && !READ_ONLY.has(subcommand)) walk.indexChanger ??= subcommand;
+}
+
+/** @param {Word | undefined} word @returns {string | undefined} */
+function subcommandName(word) {
+  return word && literal(word);
+}
+
+/**
+ * The directory a commit runs in, once it is known to commit the index as it is now in a repo the hook can name.
+ * @param {Walk} walk @param {string[]} assigned @param {GitCall} call
+ */
+function checkedCommitDir(walk, assigned, call) {
   const otherRepo = assigned.find((name) => OTHER_REPO_VARIABLES.has(name)) ?? call.otherRepo;
   if (otherRepo) throw new Refusal(`${otherRepo} points git at another repo, work tree or index, so the hook cannot tell what is committed. Run \`git commit\` without it.`);
   if (walk.indexChanger) throw indexChangedFirst(walk.indexChanger);
   checkCommitArgs(call.args);
-  walk.dirs.push(call.dir);
+  return call.dir;
 }
 
 /** @param {string} subcommand */
@@ -193,8 +219,7 @@ function readGitOption(call, words, i) {
 /** @param {Word | undefined} value */
 function directoryValue(value) {
   if (!value) throw new Unparsable('git -C without a directory');
-  if (value.dynamic) throw expands(value);
-  return value.text;
+  return literal(value);
 }
 
 /** A long option's name and its value after `=`, if any. @param {string} text @returns {[string, string | undefined]} */
@@ -221,7 +246,7 @@ function checkCommitArgs(args) {
   while (i < args.length) {
     const word = args[i];
     if (word.text === '--') return refusePaths(args.slice(i + 1));
-    if (!word.text.startsWith('-') || word.text === '-') return refusePaths([word]);
+    if (!/^-./.test(word.text)) return refusePaths([word]);
     i = word.text.startsWith('--') ? readLongCommitOption(args, i) : readShortCommitOptions(args, i);
   }
 }
@@ -262,8 +287,7 @@ const bypass = (flag) =>
  */
 function refusePaths(paths) {
   if (paths.length === 0) return;
-  const dynamic = paths.find((p) => p.dynamic);
-  if (dynamic) throw expands(dynamic);
+  paths.forEach(literal);
   throw new Refusal(
     '`git commit` with paths commits their working-tree content, not the index, so the gate cannot check what is committed. Stage them first, then run `git commit` without paths.',
   );
