@@ -1,16 +1,16 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { init, planId } from '../runner/init/init.mjs';
+import { planId } from '../runner/init/init.mjs';
 import { PINNED } from '../runner/exec.mjs';
 import { validate } from '../runner/json-schema.mjs';
 import { parseJson } from '../runner/json.mjs';
 import { osvTool } from './support/fake-tools.mjs';
 import { makeRepo } from './support/git-repo.mjs';
-import { pathEnv, pathTools } from './support/path-tools.mjs';
+import { CLAUDE_LINE, FRESH_SETTINGS, previewId, runInit, WIRED_FILES } from './support/init-run.mjs';
+import { pathTools } from './support/path-tools.mjs';
 import { matching } from './support/match.mjs';
 
-const NOW = new Date('2026-11-23T10:00:00Z');
 const SCHEMA = parseJson(readFileSync('schema/quality-gates.schema.json', 'utf8'));
 
 // tempo's .NET tool manifest, byte for byte (no newline at the end).
@@ -81,6 +81,8 @@ const TEMPO_CONFIG = `{
 }
 `;
 
+const TEMPO_CLAUDE = '# tempo\n\n- Run the connector tests with dotnet test.\n';
+
 /** Every file init writes in tempoRepo, with its content: [path, content]. The .gitignore keeps its CRLF. */
 const TEMPO_FILES = [
   ['.claude/quality-gates.json', TEMPO_CONFIG],
@@ -89,6 +91,8 @@ const TEMPO_FILES = [
     '.env\r\n\r\n# Claude Code\r\n.claude/*\r\n!.claude/settings.json\r\n!.claude/quality-gates.json\r\n!.claude/hooks/\r\n.claude/hooks/*\r\n!.claude/hooks/quality-gates-guard.mjs\r\nsettings.local.json\r\n\r\n# quality-gates reports\r\n.metrics/\r\n',
   ],
   ['.editorconfig', EDITORCONFIG_DOTNET],
+  ...WIRED_FILES.filter(([path]) => path !== 'CLAUDE.md'),
+  ['CLAUDE.md', `${TEMPO_CLAUDE}${CLAUDE_LINE}\n`],
 ];
 
 /** A repo shaped like tempo: a .NET solution under connector/, Python beside it, .claude/ ignored. */
@@ -102,6 +106,7 @@ function tempoRepo() {
   repo.write('main.py', 'print(1)\n');
   repo.write('tempo/app.py', 'print(2)\n');
   repo.write('requirements.txt', 'requests\n');
+  repo.write('CLAUDE.md', TEMPO_CLAUDE);
   repo.commitAll('base');
   repo.write('.claude/settings.local.json', '{}\n');
   return repo;
@@ -132,17 +137,6 @@ const osvFindings = (root) => ({
 const loggingOsv = (body) => `fs.appendFileSync(path.join(path.dirname(process.argv[1]), 'osv.calls'), JSON.stringify(args) + '\\n');\n${body}`;
 
 /**
- * Run init on a repo with a PATH of fake tools, collecting its output.
- * @param {{ root: string }} repo @param {string} bin @param {string} [apply]
- */
-async function runInit(repo, bin, apply) {
-  /** @type {string[]} */
-  const out = [];
-  const code = await init({ repoRoot: repo.root, apply, env: pathEnv(bin), now: () => NOW, log: (line) => out.push(line) });
-  return { code, out };
-}
-
-/**
  * The preview's last line for exactly these files' new contents: the id is the hash init gives
  * that plan, so a preview of any other contents has another id.
  * @param {string[][]} files [path, content] in the order the preview lists them
@@ -150,8 +144,15 @@ async function runInit(repo, bin, apply) {
 const applyLine = (files) =>
   `To write these changes, run: /quality-gates:init --apply ${planId(files.map(([path, after]) => ({ path, after, before: null, why: '' })))}`;
 
-/** The id a preview's last line names. @param {string[]} out */
-const previewId = (out) => out.at(-1)?.split(' ').at(-1);
+/** The preview lines of the guard, created as a copy of the fake plugin's. */
+const GUARD_CREATED = ['--- /dev/null', '+++ b/.claude/hooks/quality-gates-guard.mjs', "  (a copy of the plugin's guard/quality-gates-guard.mjs, 2 lines)"];
+
+/** The change lines of the wiring to the fake plugin, CLAUDE.md as `claude`. @param {'create' | 'modify'} claude */
+const wiringChanges = (claude) => [
+  "  create  .claude/hooks/quality-gates-guard.mjs: the install guard, a copy of the plugin's",
+  '  create  .claude/settings.json: pin the claude-quality-gates marketplace to v1.2.3, enable quality-gates, run the guard at SessionStart and before Bash',
+  `  ${claude}  CLAUDE.md: the required-gates line`,
+];
 
 /** The preview lines of a new file. @param {string} path @param {string} content */
 const created = (path, content) => {
@@ -189,6 +190,7 @@ describe('init on a repo shaped like tempo', () => {
       "  create  .claude/quality-gates.json: the gates' config, for the stacks above",
       '  modify  .gitignore: un-ignore the committed .claude files; ignore .metrics/',
       '  create  .editorconfig: the shared .editorconfig',
+      ...wiringChanges('modify'),
       '',
       ...created('.claude/quality-gates.json', TEMPO_CONFIG),
       '',
@@ -211,6 +213,18 @@ describe('init on a repo shaped like tempo', () => {
       '+.metrics/',
       '',
       ...created('.editorconfig', EDITORCONFIG_DOTNET),
+      '',
+      ...GUARD_CREATED,
+      '',
+      ...created('.claude/settings.json', FRESH_SETTINGS),
+      '',
+      '--- a/CLAUDE.md',
+      '+++ b/CLAUDE.md',
+      '@@ -1,3 +1,4 @@',
+      ' # tempo',
+      ' ',
+      ' - Run the connector tests with dotnet test.',
+      `+${CLAUDE_LINE}`,
       '',
       ...ONLY_OSV,
       '',
@@ -240,15 +254,9 @@ describe('init on a repo shaped like tempo', () => {
     const bin = pathTools({ 'osv-scanner': osvTool({ report: osvFindings(repo.root), code: 1 }) });
     const id = previewId((await runInit(repo, bin)).out);
 
-    const { code, out } = await runInit(repo, bin, id);
+    const { code, out } = await runInit(repo, bin, { apply: id });
 
-    expect(out).toEqual([
-      `quality-gates init in ${repo.root}`,
-      'wrote .claude/quality-gates.json',
-      'wrote .gitignore',
-      'wrote .editorconfig',
-      'wrote .metrics/quality-gates/osv-adoption.txt',
-    ]);
+    expect(out).toEqual([`quality-gates init in ${repo.root}`, ...TEMPO_FILES.map(([path]) => `wrote ${path}`), 'wrote .metrics/quality-gates/osv-adoption.txt']);
     expect(code).toBe(0);
     expect(TEMPO_FILES.map(([path]) => [path, read(repo.root, path)])).toEqual(TEMPO_FILES);
     expect(validate(parseJson(TEMPO_CONFIG), SCHEMA)).toEqual([]);
@@ -273,7 +281,10 @@ describe('init on a repo shaped like tempo', () => {
     // The committed .claude files are no longer ignored; the local settings and the reports are.
     expect(repo.git('status', '--porcelain', '--ignored', '--untracked-files=all').split('\n')).toEqual([
       'M .gitignore', // repo.git trims the output, so the first line loses its leading space
+      ' M CLAUDE.md',
+      '?? .claude/hooks/quality-gates-guard.mjs',
       '?? .claude/quality-gates.json',
+      '?? .claude/settings.json',
       '?? .editorconfig',
       '!! .claude/settings.local.json',
       '!! .metrics/quality-gates/osv-adoption.txt',
@@ -291,7 +302,6 @@ describe('init on a repo shaped like tempo', () => {
       '  none: this repo is set up for the gates',
     ]);
     expect(second.out.at(-1)).toBe('    effectiveUntil = 2027-02-21');
-    expect(existsSync(join(repo.root, '.claude', 'settings.json'))).toBe(false);
   });
 });
 
@@ -363,6 +373,7 @@ const MIXED_FILES = [
   ],
   ['site/package.json', '{\n  "name": "site",\n  "dependencies": {\n    "jscpd": "5.4.2"\n  }\n}'],
   ['web/package.json', '{\n\t"name": "web",\n\t"private": true,\n\t"devDependencies": {\n\t\t"vitest": "5.1.0",\n\t\t"jscpd": "5.4.2"\n\t}\n}\n'],
+  ...WIRED_FILES,
 ];
 
 /** Every global tool on PATH, osv-scanner finding nothing. */
@@ -388,6 +399,7 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
       '  modify  .config/dotnet-tools.json: pin dotnet-stryker 5.0.0, dotnet-reportgenerator-globaltool 5.5.11; then run dotnet tool restore',
       '  modify  site/package.json: pin jscpd 5.4.2; then run npm install in site',
       '  modify  web/package.json: pin jscpd 5.4.2; then run npm install in web',
+      ...wiringChanges('create'),
       '',
       ...created('.claude/quality-gates.json', MIXED_CONFIG),
       '',
@@ -449,6 +461,12 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
       ' \t}',
       ' }',
       '',
+      ...GUARD_CREATED,
+      '',
+      ...created('.claude/settings.json', FRESH_SETTINGS),
+      '',
+      ...created('CLAUDE.md', `${CLAUDE_LINE}\n`),
+      '',
       'notes',
       '  tools has a package.json but no package-lock.json: not a TypeScript stack',
       '',
@@ -469,7 +487,7 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
   test('--apply writes every pin; a second run proposes nothing', async () => {
     const repo = mixedRepo();
     const bin = allTools();
-    expect((await runInit(repo, bin, previewId((await runInit(repo, bin)).out))).out.slice(1)).toEqual([
+    expect((await runInit(repo, bin, { apply: previewId((await runInit(repo, bin)).out) })).out.slice(1)).toEqual([
       ...MIXED_FILES.map(([path]) => `wrote ${path}`),
       'wrote .metrics/quality-gates/osv-adoption.txt',
     ]);
@@ -516,7 +534,7 @@ function section(out, title) {
 /** Preview, then apply the preview's id; the apply's output. @param {{ root: string }} repo @param {string} bin */
 async function previewAndApply(repo, bin) {
   const id = previewId((await runInit(repo, bin)).out);
-  return runInit(repo, bin, id);
+  return runInit(repo, bin, { apply: id });
 }
 
 /** A repo with one root solution and the given files. @param {Record<string, string>} files */
@@ -550,6 +568,7 @@ describe('init where the repo has some of it already', () => {
       "  create  .claude/quality-gates.json: the gates' config, for the stacks above",
       '  create  .gitignore: ignore .metrics/',
       '  create  .config/dotnet-tools.json: pin dotnet-stryker 5.0.0, dotnet-reportgenerator-globaltool 5.5.11; then run dotnet tool restore',
+      ...wiringChanges('create'),
     ]);
     expect(section(out, 'notes')).toEqual([
       'notes',
@@ -565,12 +584,15 @@ describe('init where the repo has some of it already', () => {
     const gitignore = 'node_modules/\n.metrics/\n.claude/*\n!.claude/quality-gates.json\n!.claude/skills/\n';
     const repo = solutionRepo({ '.gitignore': gitignore, '.editorconfig': EDITORCONFIG_DOTNET, '.config/dotnet-tools.json': TEMPO_MANIFEST });
     const { out } = await previewAndApply(repo, allTools());
-    expect(out.slice(1)).toEqual(['wrote .claude/quality-gates.json', 'wrote .gitignore', 'wrote .metrics/quality-gates/osv-adoption.txt']);
+    expect(out.slice(1)).toEqual([
+      'wrote .claude/quality-gates.json',
+      'wrote .gitignore',
+      ...WIRED_FILES.map(([path]) => `wrote ${path}`),
+      'wrote .metrics/quality-gates/osv-adoption.txt',
+    ]);
     expect(read(repo.root, '.gitignore')).toBe(
       'node_modules/\n.metrics/\n.claude/*\n!.claude/settings.json\n!.claude/hooks/\n.claude/hooks/*\n!.claude/hooks/quality-gates-guard.mjs\n!.claude/quality-gates.json\n!.claude/skills/\n',
     );
-    repo.write('.claude/settings.json', '{}\n');
-    repo.write('.claude/hooks/quality-gates-guard.mjs', '\n');
     repo.write('.claude/hooks/other.mjs', '\n');
     repo.write('.claude/settings.local.json', '{}\n');
     expect(repo.git('status', '--porcelain', '--ignored', '--untracked-files=all').split('\n')).toEqual([
@@ -578,6 +600,7 @@ describe('init where the repo has some of it already', () => {
       '?? .claude/hooks/quality-gates-guard.mjs',
       '?? .claude/quality-gates.json',
       '?? .claude/settings.json',
+      '?? CLAUDE.md',
       '!! .claude/hooks/other.mjs',
       '!! .claude/settings.local.json',
       '!! .metrics/quality-gates/osv-adoption.txt',
@@ -616,7 +639,13 @@ const onePackage = (groups) => ({
 
 /** A set-up .NET repo, so only the OSV section varies. @param {Record<string, string>} [files] */
 const setUpRepo = (files = {}) =>
-  solutionRepo({ '.gitignore': '.metrics/\n', '.editorconfig': EDITORCONFIG_DOTNET, '.config/dotnet-tools.json': TEMPO_MANIFEST, ...files });
+  solutionRepo({
+    '.gitignore': '.metrics/\n',
+    '.editorconfig': EDITORCONFIG_DOTNET,
+    '.config/dotnet-tools.json': TEMPO_MANIFEST,
+    ...Object.fromEntries(WIRED_FILES),
+    ...files,
+  });
 
 const OSV_TITLE = 'OSV adoption (proposed): nothing is added to osv-scanner.toml';
 
@@ -710,7 +739,7 @@ describe('the OSV adoption inventory', () => {
 describe('init refuses or holds back', () => {
   test('--apply with an id that is not the current plan writes nothing and shows the preview again', async () => {
     const repo = tempoRepo();
-    const { code, out } = await runInit(repo, allTools(), '0123456789ab');
+    const { code, out } = await runInit(repo, allTools(), { apply: '0123456789ab' });
     expect(code).toBe(1);
     expect(out.slice(0, 3)).toEqual([
       '--apply 0123456789ab does not match the changes init plans now: nothing is written. Check this preview and apply its id.',
@@ -745,7 +774,8 @@ describe('init refuses or holds back', () => {
     repo.write('readme.md', 'hello\n');
     repo.commitAll('base');
     const { out } = await runInit(repo, allTools());
-    expect(out.slice(2, 10)).toEqual(['stacks (detected)', '  none', '', 'changes', '  create  .editorconfig: the shared .editorconfig', '', '--- /dev/null', '+++ b/.editorconfig']);
+    expect(section(out, 'changes')).toEqual(['changes', '  create  .editorconfig: the shared .editorconfig', ...wiringChanges('create')]);
+    expect(out.slice(2, 4)).toEqual(['stacks (detected)', '  none']);
     expect(section(out, 'notes')).toEqual(['notes', '  no stack detected: init writes no config']);
   });
 });

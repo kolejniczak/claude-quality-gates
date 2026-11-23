@@ -3,8 +3,8 @@
 
 import { posix } from 'node:path';
 import { errorMessage } from '../exec.mjs';
-import { isObject, parseJson } from '../json.mjs';
-import { jsonLike, readText } from './text-file.mjs';
+import { isObject } from '../json.mjs';
+import { jsonLike, objectAt, readObject, readText } from './text-file.mjs';
 
 /** The .NET tools the gates run, at the versions the plugin pins, and their commands. */
 const DOTNET_TOOLS = [
@@ -34,33 +34,6 @@ function manifestPath(repoRoot, solutionDir) {
     if (dir === '.') return inFolder(solutionDir, '.config/dotnet-tools.json');
   }
 }
-
-/** @param {string} text @param {string} path @returns {unknown} */
-function parseNamed(text, path) {
-  try {
-    return parseJson(text);
-  } catch (e) {
-    throw new Error(`${path} is not valid JSON: ${errorMessage(e)}`);
-  }
-}
-
-/**
- * A JSON object file, parsed; a file that does not exist is `empty`.
- * @param {string | null} text @param {string} path @param {Record<string, unknown>} [empty]
- * @returns {Record<string, unknown>}
- */
-function readObject(text, path, empty = {}) {
-  if (text === null) return empty;
-  const value = parseNamed(text, path);
-  if (!isObject(value)) throw new Error(`${path} is not a JSON object`);
-  return value;
-}
-
-/** The object at `key`, or an empty one. @param {Record<string, unknown>} value @param {string} key @returns {Record<string, unknown>} */
-const objectAt = (value, key) => {
-  const found = value[key];
-  return isObject(found) ? found : {};
-};
 
 /**
  * A manifest's tool entry at the pinned version: the entry with its version changed, or a new one.

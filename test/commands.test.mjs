@@ -1,18 +1,20 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { runnerArgv } from '../runner/commands.mjs';
 import { findOnPath } from '../runner/exec.mjs';
+import { parseJson } from '../runner/json.mjs';
 import { entry, runLines } from './support/command-entry.mjs';
 import { GITLEAKS, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
+import { SHA, shaSettings } from './support/init-run.mjs';
 import { matching } from './support/match.mjs';
 import { pathEnv, pathTools } from './support/path-tools.mjs';
 
 const CHECK_USAGE = 'usage: /quality-gates:check [--base <ref>] [--only <check,...>] [--require <check,...>]';
 const MUTATE_USAGE = 'usage: /quality-gates:mutate [path | --all]';
-const INIT_USAGE = 'usage: /quality-gates:init [--apply <id>]';
+const INIT_USAGE = 'usage: /quality-gates:init [--ref <commit sha>] [--apply <id>]';
 
 /**
  * Run /quality-gates:check on gitleaks alone in a fresh gate repo, with durations and the run
@@ -62,6 +64,9 @@ describe('the entry, run from the repo Claude works in', () => {
     { name: 'init with an unknown flag', args: ['init', '--force'], stdout: `unexpected argument: --force\n${INIT_USAGE}\n` },
     { name: 'init with --apply and no id', args: ['init', '--apply'], stdout: `--apply needs the id the preview printed\n${INIT_USAGE}\n` },
     { name: 'init with two ids', args: ['init', '--apply', 'a', 'b'], stdout: `unexpected argument: b\n${INIT_USAGE}\n` },
+    { name: 'init with --apply twice', args: ['init', '--apply', 'a', '--apply', 'b'], stdout: `--apply is given twice\n${INIT_USAGE}\n` },
+    { name: 'init with --ref and no ref', args: ['init', '--ref'], stdout: `--ref needs a full commit SHA\n${INIT_USAGE}\n` },
+    { name: 'init with --ref and a tag', args: ['init', '--ref', 'v1.0.0'], stdout: `--ref takes a full 40-character commit SHA, not v1.0.0; the plugin's own tag is the default\n${INIT_USAGE}\n` },
   ])('$name shows the usage error with the command usage, and exits 0', ({ args, stdout }) => {
     const repo = gateRepo();
     expect(entry(repo.root, args)).toEqual({ status: 0, stdout, stderr: '' });
@@ -118,24 +123,37 @@ describe('the entry, run from the repo Claude works in', () => {
     expect(entry(dir, ['init'])).toEqual({ status: 0, stdout: `init runs in a git repo; ${dir} is in none\n${INIT_USAGE}\n`, stderr: '' });
   });
 
-  test('init previews in the working directory, and --apply with the preview id writes there', () => {
+  test('init previews in the working directory, and --apply with the preview id writes there, with the --ref it was given', () => {
     const repo = gateRepo();
     const top = resolve(repo.git('rev-parse', '--show-toplevel'));
     const bin = pathTools({ 'osv-scanner': osvTool() });
     const env = pathEnv(bin, dirname(/** @type {string} */ (findOnPath('git'))));
-    const preview = entry(join(repo.root, 'docs'), ['init'], env);
+    const preview = entry(join(repo.root, 'docs'), ['init', '--ref', SHA], env);
     const last = preview.stdout.trimEnd().split('\n').at(-1) ?? '';
     expect({ status: preview.status, stderr: preview.stderr, first: preview.stdout.split('\n')[0], last }).toEqual({
       status: 0,
       stderr: '',
       first: `quality-gates init in ${top} (preview: nothing is written)`,
-      last: matching(/^To write these changes, run: \/quality-gates:init --apply [0-9a-f]{12}$/),
+      last: matching(new RegExp(`^To write these changes, run: /quality-gates:init --ref ${SHA} --apply [0-9a-f]{12}$`)),
     });
 
-    expect(entry(join(repo.root, 'docs'), ['init', '--apply', last.split(' ').at(-1) ?? ''], env)).toEqual({
+    expect(entry(join(repo.root, 'docs'), ['init', '--ref', SHA, '--apply', last.split(' ').at(-1) ?? ''], env)).toEqual({
       status: 0,
       stderr: '',
-      stdout: `quality-gates init in ${top}\nwrote .gitignore\nwrote .editorconfig\nwrote app/.config/dotnet-tools.json\nwrote .metrics/quality-gates/osv-adoption.txt\n`,
+      stdout: [
+        `quality-gates init in ${top}`,
+        'wrote .gitignore',
+        'wrote .editorconfig',
+        'wrote app/.config/dotnet-tools.json',
+        'wrote .claude/hooks/quality-gates-guard.mjs',
+        'wrote .claude/settings.json',
+        'wrote CLAUDE.md',
+        'wrote .metrics/quality-gates/osv-adoption.txt',
+        '',
+      ].join('\n'),
     });
+    expect(readFileSync(join(repo.root, '.claude', 'hooks', 'quality-gates-guard.mjs'), 'utf8')).toBe(readFileSync('guard/quality-gates-guard.mjs', 'utf8'));
+    const { version } = /** @type {{ version: string }} */ (parseJson(readFileSync('.claude-plugin/plugin.json', 'utf8')));
+    expect(readFileSync(join(repo.root, '.claude', 'settings.json'), 'utf8')).toBe(shaSettings(version));
   });
 });

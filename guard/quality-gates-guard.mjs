@@ -988,7 +988,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export const PLUGIN = 'quality-gates@claude-quality-gates';
-const MARKETPLACE = 'claude-quality-gates';
+export const MARKETPLACE = 'claude-quality-gates';
 const PLUGIN_LIST = '`claude plugin list --json`';
 const DEFAULT_CLAUDE_TIMEOUT_S = 30;
 
