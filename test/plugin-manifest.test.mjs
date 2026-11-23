@@ -37,11 +37,21 @@ describe('the plugin and marketplace manifests', () => {
 });
 
 describe('the skills', () => {
-  test('the plugin ships check, mutate and principles', () => {
-    expect(readdirSync('skills').sort()).toEqual(['check', 'mutate', 'principles']);
+  test('the plugin ships audit, check, mutate and principles', () => {
+    expect(readdirSync('skills').sort()).toEqual(['audit', 'check', 'mutate', 'principles']);
   });
 
   test.each([
+    {
+      name: 'audit',
+      shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" audit $ARGUMENTS`'],
+      frontmatter: [
+        'name: audit',
+        'description: Audit this repo against its own standards, read-only. Runs every check but mutation on the whole repo, gathers CodeScene evidence, lists every crap-allow marker, Stryker suppression and OSV exception, and reports findings. Implements nothing.',
+        'disable-model-invocation: true',
+        'allowed-tools: Bash(node:*), Read, Grep, Glob',
+      ],
+    },
     {
       name: 'check',
       shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" check $ARGUMENTS`'],
@@ -77,7 +87,7 @@ describe('the skills', () => {
       ],
     },
   ])('$name: its front matter, and the runner called through the plugin root', ({ name, shell, frontmatter: lines }) => {
-    // check and mutate are user-invoked only; principles may be loaded by the model and runs nothing.
+    // audit, check and mutate are user-invoked only; principles may be loaded by the model and runs nothing.
     expect({ frontmatter: frontmatter(name), shell: shellLines(name) }).toEqual({ frontmatter: lines, shell });
   });
 });

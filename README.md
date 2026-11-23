@@ -14,6 +14,7 @@ plugin manifest or commands yet; they come in phase 3. How to run it on each rep
 ```sh
 node runner/cli.mjs --mode manual --report-only            # from inside the repo to check
 node runner/cli.mjs --mode manual --base origin/main --repo C:/src/tempo --report-only
+node runner/cli.mjs --mode manual --whole --report-only    # every file in the repo
 node runner/cli.mjs --mode commit --only gitleaks
 node runner/cli.mjs mutate                                 # critical-path files changed in scope
 node runner/cli.mjs mutate connector/src/App.Core/Calc.cs  # one path (file or folder)
@@ -31,6 +32,9 @@ node runner/cli.mjs mutate --all                           # every critical path
 - A push checks exactly the commits. It refuses to run when a gated path has uncommitted changes.
 - `--mode manual` resolves the same base as push, and `--base <ref>` overrides it. It checks the
   working tree, including uncommitted changes anywhere, and its state id gets `+dirty:<hash>`.
+- `--mode manual --whole` checks every file in the repo, from the root, instead of a range from a
+  base. It can't be combined with `--base` or `mutate`. `/quality-gates:audit` uses it, with every
+  check except mutation.
 - `--only` takes known check names. An unknown name is a usage error (exit 2), so a typo never
   becomes a run of nothing that passes.
 - `--require <check,...>` names checks that must actually run, e.g. `--require codescene`

@@ -450,6 +450,23 @@ const MARKER = /\/\/\s*crap-allow:(.*)$/;
 const MARKER_BODY = /^\s*(\d+(?:\.\d+)?)(?:\s*(?:—|–|--|-|:)\s*|\s+)?(.*)$/;
 
 /**
+ * Every crap-allow marker in a file, read without coverage: its line, ceiling and reason, and its
+ * problem when it gives no score or no reason. The audit lists them; the CRAP check binds them.
+ * @param {string} file
+ * @param {string} text
+ * @returns {Omit<Marker, 'method'>[]}
+ */
+export function scanMarkers(file, text) {
+  return text.split(/\r?\n/).flatMap((content, index) => {
+    const m = MARKER.exec(content);
+    if (!m) return [];
+    const { ceiling, reason } = parseMarker(m[1]);
+    const problem = formProblem(ceiling, reason);
+    return [{ file, line: index + 1, ceiling, reason, ...(problem ? { problem } : {}) }];
+  });
+}
+
+/**
  * Markers in a file, each bound to the first scored method that starts after it.
  * @param {string} file
  * @param {string} text
@@ -457,29 +474,23 @@ const MARKER_BODY = /^\s*(\d+(?:\.\d+)?)(?:\s*(?:—|–|--|-|:)\s*|\s+)?(.*)$/;
  * @returns {Marker[]}
  */
 function readMarkers(file, text, methods) {
-  return text.split(/\r?\n/).flatMap((content, index) => {
-    const m = MARKER.exec(content);
-    return m ? [bindMarker(file, index + 1, m[1], methods)] : [];
-  });
+  return scanMarkers(file, text).map((scanned) => bindMarker(scanned, methods));
 }
 
 /**
- * A marker on a line, bound to the first scored method that starts after it. A valid marker sets
- * that method's ceiling; an invalid one carries its problem.
- * @param {string} file
- * @param {number} line
- * @param {string} text what follows `crap-allow:`
+ * A marker bound to the first scored method that starts after it. A sound marker sets that
+ * method's ceiling; any other carries its problem.
+ * @param {Omit<Marker, 'method'>} scanned
  * @param {ScoredMethod[]} methods sorted by start line
  * @returns {Marker}
  */
-function bindMarker(file, line, text, methods) {
-  const target = methods.find((x) => x.startLine > line) ?? null;
-  const { ceiling, reason } = parseMarker(text);
+function bindMarker(scanned, methods) {
+  const target = methods.find((x) => x.startLine > scanned.line) ?? null;
   /** @type {Marker} */
-  const marker = { file, line, ceiling, reason, method: target?.method ?? null };
-  const checked = checkMarker(ceiling, reason, target);
-  if ('problem' in checked) marker.problem = checked.problem;
-  else allowUpTo(checked.target, checked.ceiling);
+  const marker = { ...scanned, method: target?.method ?? null };
+  if (marker.problem) return marker;
+  if (!target) marker.problem = 'crap-allow marker is not followed by any scored method';
+  else allowUpTo(target, /** @type {number} */ (marker.ceiling));
   return marker;
 }
 
@@ -494,17 +505,14 @@ function parseMarker(text) {
 }
 
 /**
- * The marker's first problem, or the method and ceiling it allows.
+ * What a marker's text lacks: a score or a reason; undefined when it has both.
  * @param {number | null} ceiling
  * @param {string} reason
- * @param {ScoredMethod | null} target
- * @returns {{ problem: string } | { target: ScoredMethod, ceiling: number }}
  */
-function checkMarker(ceiling, reason, target) {
-  if (ceiling === null) return { problem: 'crap-allow marker has no score: use // crap-allow: <score> — <reason>' };
-  if (!reason) return { problem: 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>' };
-  if (!target) return { problem: 'crap-allow marker is not followed by any scored method' };
-  return { target, ceiling };
+function formProblem(ceiling, reason) {
+  if (ceiling === null) return 'crap-allow marker has no score: use // crap-allow: <score> — <reason>';
+  if (!reason) return 'crap-allow marker gives no reason: use // crap-allow: <score> — <reason>';
+  return undefined;
 }
 
 /**
