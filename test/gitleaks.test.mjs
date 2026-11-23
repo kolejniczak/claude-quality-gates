@@ -7,13 +7,15 @@ import { changeCalcLine } from './support/change-calc.mjs';
 import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { arrayContaining, matching, objectContaining } from './support/match.mjs';
+import { outcome, wholeOutcome } from './support/outcome.mjs';
 
 /**
- * A fake gitleaks that writes `report` verbatim as its report, prints `stdout` and exits `code`.
- * @param {string} report @param {number} code @param {string} [stdout]
+ * A fake gitleaks that writes `report` verbatim as its report (none when null), prints `stdout` and `stderr` and
+ * exits `code`.
+ * @param {string | null} report @param {number} code @param {string} [stdout] @param {string} [stderr]
  */
-const gitleaksWrites = (report, code, stdout = '') => `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
-fs.writeFileSync(arg('--report-path'), ${JSON.stringify(report)}); process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};`;
+const gitleaksWrites = (report, code, stdout = '', stderr = '') => `if (args[0] === 'version') { console.log('8.30.1'); process.exit(0); }
+${report === null ? '' : `fs.writeFileSync(arg('--report-path'), ${JSON.stringify(report)});`} process.stdout.write(${JSON.stringify(stdout)}); process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = ${code};`;
 
 /** A gitleaks report with one leak per field set, each with the fields a test changes. @param {Record<string, unknown>[]} fieldSets */
 const leakReport = (...fieldSets) =>
@@ -51,7 +53,7 @@ describe('gitleaks', () => {
   test('is SKIP, with its reason, when the push scope has no commits', async () => {
     const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
     const { result } = await repo.gate(['--mode', 'push', '--only', 'gitleaks']);
-    expect(result('gitleaks')).toMatchObject({ status: 'SKIP', skipReason: 'no commits in the push scope' });
+    expect(outcome(result('gitleaks'))).toEqual(wholeOutcome({ status: 'SKIP', toolVersion: 'gitleaks 8.30.1', skipReason: 'no commits in the push scope' }));
   });
 
   test('a missing gitleaks is ERROR even when the push scope has no commits', async () => {
@@ -60,12 +62,6 @@ describe('gitleaks', () => {
     expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/not installed/) });
   });
 
-  test('exit 1 is a gitleaks error, not a leak', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.crash } });
-    changeCalcLine(repo, 5);
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/exited 1: fatal: bad revision/) });
-  });
 
   test('a manual run scans uncommitted work: staged and unstaged edits, and each untracked file', async () => {
     const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
@@ -101,25 +97,51 @@ describe('gitleaks', () => {
     expect(result('gitleaks')).toMatchObject({ status: 'SKIP', skipReason: 'no commits and no uncommitted files in scope' });
   });
 
-  test('an ERR that gitleaks logs is ERROR even when it exits 0 with an empty report', async () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.swallowedError } });
-    changeCalcLine(repo, 5);
-    const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error: matching(/logged an error.*stderr is not empty/) });
-  });
-
   const errorRuns = [
+    { name: 'exit 1, a gitleaks error and not a leak', tool: GITLEAKS.crash, error: 'commits scan: gitleaks exited 1: fatal: bad revision' },
+    {
+      name: 'an ERR that gitleaks logs, though it exits 0 with an empty report',
+      tool: GITLEAKS.swallowedError,
+      error: 'commits scan: gitleaks logged an error, so its result is not trusted: [git] warning: LF will be replaced by CRLF error="stderr is not empty"',
+    },
+    {
+      name: 'an exit code other than 0 or 2, with output on both streams',
+      report: '[]',
+      code: 3,
+      stdout: 'scanning commits',
+      stderr: 'unknown flag --bogus',
+      // The tail rule of the tool step: stdout, then stderr.
+      error: 'commits scan: gitleaks exited 3: scanning commits\nunknown flag --bogus',
+    },
     { name: 'an exit code other than 0 or 2, with only stdout', report: '[]', code: 3, stdout: 'unknown flag --bogus', error: 'commits scan: gitleaks exited 3: unknown flag --bogus' },
     { name: 'exit 0 with leaks in the report', report: leakReport({}), code: 0, stdout: '', error: 'commits scan: gitleaks exited 0 but its report lists 1 leak(s)' },
     { name: 'exit 2 with no leaks in the report', report: '[]', code: 2, stdout: '', error: 'commits scan: gitleaks reported leaks but its report lists none' },
-    { name: 'a report that is not an array', report: '{}', code: 0, stdout: '', error: 'commits scan: gitleaks report cannot be read: report is not a JSON array' },
+    { name: 'a report that is not an array', report: '{}', code: 0, stdout: '', error: 'commits scan: gitleaks report cannot be read: (root): must be array in {}' },
+    {
+      name: 'a leak without a File',
+      report: leakReport({ File: undefined }),
+      code: 2,
+      stdout: '',
+      error: 'commits scan: gitleaks report cannot be read: /0/File: is missing in {"RuleID":"aws-access-token","Description":"AWS key","StartLine":3,"Commit":""}',
+    },
   ];
   // %s, not $name: vitest cuts a $name longer than 40 characters.
-  test.each(errorRuns.map((run) => [run.name, run]))('is ERROR on %s', async (_, { report, code, stdout, error }) => {
-    const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(report, code, stdout) } });
+  // A run gives `tool`, a fake gitleaks, or what `gitleaksWrites` makes one from.
+  test.each(errorRuns.map((run) => [run.name, run]))('is ERROR on %s', async (_, { tool, report = '[]', code = 0, stdout, stderr, error }) => {
+    const repo = gateRepo({ tools: { gitleaks: tool ?? gitleaksWrites(report, code, stdout, stderr) } });
     changeCalcLine(repo, 5);
     const { result } = await repo.gate(only('gitleaks'));
-    expect(result('gitleaks')).toMatchObject({ status: 'ERROR', error, findings: [] });
+    // The merged gitleaks.json is written only when every scan succeeds, so no ERROR points at it.
+    expect(outcome(result('gitleaks'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'gitleaks 8.30.1', error }));
+  });
+
+  test('is ERROR when a scan writes no report', async () => {
+    const repo = gateRepo({ tools: { gitleaks: gitleaksWrites(null, 0, 'scanning commits\n', 'odd\n') } });
+    changeCalcLine(repo, 5);
+    const { result } = await repo.gate(only('gitleaks'));
+    // The tool step's "wrote no report", which quotes the run.
+    const error = 'commits scan: gitleaks wrote no report (exit 0): scanning commits\nodd';
+    expect(outcome(result('gitleaks'))).toEqual(wholeOutcome({ status: 'ERROR', toolVersion: 'gitleaks 8.30.1', error }));
   });
 
   const commit = '0123456789abcdef0123456789abcdef01234567';

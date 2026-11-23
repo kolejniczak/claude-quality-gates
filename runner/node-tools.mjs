@@ -5,13 +5,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { ToolMissingError, parseVersion, runTool, errorMessage } from './exec.mjs';
-import { asString, isBoolean, isObject, optional, optionalString, parseJson } from './json.mjs';
+import { boolean, decode, formatFailure, oneOf, optional, recordOf, shape, string, unknown } from './decode.mjs';
+import { asString, isObject, parseJson } from './json.mjs';
 
 export class NodeToolError extends Error {}
 
 /**
- * The parts of package-lock.json (lockfileVersion 2 or 3) the runner reads.
- * @typedef {{ version?: string, optional?: boolean, link?: boolean, dev?: boolean }} LockEntry
  * @typedef {{ lockfileVersion?: unknown, packages: Record<string, LockEntry> }} Lock
  * @typedef {{ path: string, dir: string, lock: Lock }} LockFile
  * The parts of an installed package's package.json the runner reads.
@@ -26,23 +25,43 @@ export class NodeToolError extends Error {}
 
 const NODE_MODULES = 'node_modules/';
 const OTHER_LOCKS = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock'];
-const LOCK_FLAGS = /** @type {const} */ (['optional', 'link', 'dev']);
 /** How many tree problems the error lists before counting the rest. */
 const SHOWN_PROBLEMS = 5;
 
-/** @param {[string, unknown]} entry @returns {entry is [string, string]} */
-const isStringEntry = (entry) => typeof entry[1] === 'string';
-
-const isFlag = optional(isBoolean);
-
+const flag = optional(boolean);
+/** A package-lock.json entry (lockfileVersion 2 or 3): the parts the runner reads. */
+const lockEntry = shape({ version: optional(string), optional: flag, link: flag, dev: flag });
+/** @typedef {import('./decode.mjs').Infer<typeof lockEntry>} LockEntry */
+const lockPackages = shape({ packages: recordOf(lockEntry) });
+/** Any JSON object. */
+const jsonObject = recordOf(unknown);
 /**
- * A lock entry whose version is a string and whose flags are booleans (or absent).
- * @param {unknown} entry
+ * An installed package.json: the fields the runner reads. A main of false is npm's "no entry
+ * point". Export targets stay unknown: real ones nest conditions, and readExports picks them out.
  */
-const isLockEntry = (entry) => isObject(entry) && optionalString(entry.version) && LOCK_FLAGS.every((flag) => isFlag(entry[flag]));
+const packageJson = shape({
+  version: optional(string),
+  main: optional(oneOf(string, boolean)),
+  bin: optional(oneOf(string, recordOf(string))),
+  exports: optional(oneOf(string, recordOf(unknown))),
+});
 
 /** @param {string} path @param {string} reason */
 const unreadable = (path, reason) => new NodeToolError(`${path} cannot be read: ${reason}`);
+
+/**
+ * The value `decoder` accepts, or the NodeToolError naming the file and the failure.
+ * @template T
+ * @param {string} path
+ * @param {import('./decode.mjs').Decoder<T>} decoder
+ * @param {unknown} value
+ * @returns {T}
+ */
+function decodeFile(path, decoder, value) {
+  const result = decode(decoder, value);
+  if (!result.ok) throw unreadable(path, formatFailure(result));
+  return result.value;
+}
 
 /**
  * Whether a walk up from a folder stops here: at `top`, or at the filesystem root.
@@ -63,40 +82,20 @@ function nodeModulesPrefixes(lockDir, pkgDir) {
 }
 
 /**
- * The packages object of a parsed lock file.
- * @param {Record<string, unknown>} lock
- * @param {string} path
- */
-function lockPackages(lock, path) {
-  const { packages } = lock;
-  if (!packages) throw new NodeToolError(`${path} is lockfileVersion ${String(lock.lockfileVersion)}; the runner reads version 2 or 3 (npm 7+).`);
-  if (!isObject(packages)) throw unreadable(path, '"packages" is not an object');
-  return packages;
-}
-
-/**
  * Check a parsed lock file once: packages is an object of entries whose version is a string and
  * whose flags are booleans (or absent).
- * @param {unknown} lock
+ * @param {unknown} raw
  * @param {string} path
  * @returns {Lock}
  */
-function asLock(lock, path) {
-  if (!isObject(lock)) throw unreadable(path, 'not a JSON object');
-  const packages = lockPackages(lock, path);
-  const invalid = Object.keys(packages).find((key) => !isLockEntry(packages[key]));
-  if (invalid !== undefined) throw unreadable(path, `packages["${invalid}"] is not a valid entry`);
-  return { lockfileVersion: lock.lockfileVersion, packages: /** @type {Record<string, LockEntry>} */ (packages) };
+function asLock(raw, path) {
+  const lock = decodeFile(path, jsonObject, raw);
+  if (!lock.packages) throw new NodeToolError(`${path} is lockfileVersion ${String(lock.lockfileVersion)}; the runner reads version 2 or 3 (npm 7+).`);
+  return { lockfileVersion: lock.lockfileVersion, packages: decodeFile(path, lockPackages, lock).packages };
 }
-
-/** @param {unknown} v @returns {Record<string, string> | undefined} */
-const strings = (v) => (isObject(v) ? Object.fromEntries(Object.entries(v).filter(isStringEntry)) : undefined);
 
 /** @param {unknown} v @returns {string | ExportConditions | undefined} */
 const exportTarget = (v) => (typeof v === 'string' ? v : isObject(v) ? { import: asString(v.import), default: asString(v.default) } : undefined);
-
-/** @param {unknown} bin @returns {PackageManifest['bin']} */
-const readBin = (bin) => (typeof bin === 'string' ? bin : strings(bin));
 
 /**
  * @param {readonly [string, string | ExportConditions | undefined]} entry
@@ -106,29 +105,27 @@ const hasTarget = (entry) => entry[1] !== undefined;
 
 /**
  * The exports of a manifest, without the targets of an unexpected type.
- * @param {unknown} exports
+ * @param {string | Record<string, unknown> | undefined} exports
  * @returns {PackageManifest['exports']}
  */
 function readExports(exports) {
-  if (typeof exports === 'string') return exports;
-  if (!isObject(exports)) return undefined;
+  if (exports === undefined || typeof exports === 'string') return exports;
   const targets = Object.entries(exports).map(([key, value]) => /** @type {const} */ ([key, exportTarget(value)]));
   return Object.fromEntries(targets.filter(hasTarget));
 }
 
 /**
- * Read an installed package.json, keeping the fields the runner reads where they have the
- * expected type (an export condition that is not a string, for one, is left out).
+ * Read an installed package.json: the fields the runner reads, decoded (one of the wrong type
+ * cannot be read), and of its exports only the targets the runner reads (an export condition that
+ * is not a string, for one, is left out).
  * @param {string} path
  * @returns {PackageManifest}
  */
 function readManifest(path) {
-  const raw = parseJson(readFileSync(path, 'utf8'));
-  if (!isObject(raw)) throw new NodeToolError(`${path} is not a JSON object`);
+  const raw = decodeFile(path, packageJson, parseJson(readFileSync(path, 'utf8')));
   /** @type {PackageManifest} */
-  const manifest = { version: asString(raw.version), main: asString(raw.main) };
-  const bin = readBin(raw.bin);
-  if (bin !== undefined) manifest.bin = bin;
+  const manifest = { version: raw.version, main: asString(raw.main) };
+  if (raw.bin !== undefined) manifest.bin = raw.bin;
   const exports = readExports(raw.exports);
   if (exports !== undefined) manifest.exports = exports;
   return manifest;
@@ -182,7 +179,7 @@ export function findLock(repoRoot, pkgDir) {
  * @param {string} pkgDir absolute
  * @param {string} name
  */
-export function lockedVersion(lockFile, pkgDir, name) {
+function lockedVersion(lockFile, pkgDir, name) {
   const versions = nodeModulesPrefixes(lockFile.dir, pkgDir).map((prefix) => lockFile.lock.packages[prefix + name]?.version);
   return versions.find(Boolean) ?? null;
 }

@@ -1,14 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
-import { tail, errorMessage } from '../exec.mjs';
 import { underPath } from '../glob.mjs';
-import { asString, isObject, parseJson } from '../json.mjs';
-import { auditFiles, targetLabel, trackedFiles } from '../mutation/common.mjs';
+import { asString, isObject } from '../json.mjs';
+import { trackedFiles } from '../git.mjs';
+import { auditFiles, targetLabel } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
-import { evaluateMutation } from '../mutation/report.mjs';
+import { evaluateMutation, evaluateZeroMutants, mutationReport } from '../mutation/report.mjs';
 import { relativeTo } from './crap.mjs';
-import { combine, inRepo, packageTool, tsPackages } from './ts-packages.mjs';
+import { combine, inRepo, packageStep, packageTool, tsPackages } from './ts-packages.mjs';
 
 // StrykerJS exits 1 both when the score is below thresholds.break and on its own errors, so a
 // 1 without a survivor is ERROR.
@@ -20,6 +20,7 @@ const reportFileIn = (dir) => join(dir, 'mutation-report.json');
 /** @typedef {import('../run.mjs').CheckContext} CheckContext */
 /** @typedef {import('../run.mjs').Outcome} Outcome */
 /** @typedef {import('./ts-packages.mjs').TsPackage} TsPackage */
+/** @typedef {{ command: string[], version: string }} PackageStryker a package's StrykerJS core */
 /** @typedef {{ files: string[], widened: string | null }} Plan */
 /**
  * Where StrykerJS runs for a package: from the package, or from the repo root with sandbox "repo".
@@ -40,7 +41,7 @@ export const strykerJs = {
     // Resolve the tools first: an empty scope must not hide a missing Stryker.
     const tools = [];
     for (const pkg of packages) tools.push(await strykerTool(ctx, pkg));
-    const toolVersion = [...new Set(tools.map((t) => `@stryker-mutator/core ${t.version}, @stryker-mutator/vitest-runner ${t.version}`))].join('; ');
+    const toolVersion = [...new Set(tools.map(strykerVersion))].join('; ');
 
     const target = ctx.mutateTarget;
     const outcomes = await runPlanned(ctx, packages, tools);
@@ -50,6 +51,9 @@ export const strykerJs = {
     return { ...outcome, toolVersion, details: { target: targetLabel(target), ...outcome.details } };
   },
 };
+
+/** The versions a package's StrykerJS run reports. @param {PackageStryker} tool */
+const strykerVersion = (tool) => `@stryker-mutator/core ${tool.version}, @stryker-mutator/vitest-runner ${tool.version}`;
 
 /**
  * The package's StrykerJS core, after checking that its Vitest runner is the same version.
@@ -66,7 +70,7 @@ async function strykerTool(ctx, pkg) {
 
 /**
  * Runs StrykerJS for every package with a file to mutate, in package order.
- * @param {CheckContext} ctx @param {TsPackage[]} packages @param {{ command: string[] }[]} tools
+ * @param {CheckContext} ctx @param {TsPackage[]} packages @param {PackageStryker[]} tools
  * @returns {Promise<Outcome[]>}
  */
 async function runPlanned(ctx, packages, tools) {
@@ -81,7 +85,7 @@ async function runPlanned(ctx, packages, tools) {
       changed: Object.keys(ctx.scope.changes),
       target: ctx.mutateTarget,
     });
-    if (plan.files.length > 0) outcomes.push(await runPackage(ctx, pkg, tools[i].command, plan));
+    if (plan.files.length > 0) outcomes.push(await runPackage(ctx, pkg, tools[i], plan));
   }
   return outcomes;
 }
@@ -92,39 +96,49 @@ function nothingPlanned(target) {
 }
 
 /**
- * @param {CheckContext} ctx
- * @param {TsPackage} pkg
- * @param {string[]} command
- * @param {Plan} plan
+ * Runs StrykerJS for one package through the tool step, labelled with the package.
+ * @param {CheckContext} ctx @param {TsPackage} pkg @param {PackageStryker} tool @param {Plan} plan
  * @returns {Promise<Outcome>}
  */
-async function runPackage(ctx, pkg, command, plan) {
-  const dir = join(ctx.outDir, pkg.path.replaceAll('/', '_'));
-  mkdirSync(dir, { recursive: true });
-  const reportFile = reportFileIn(dir);
-  const configFile = join(dir, 'stryker.config.json');
-  const layout = layoutFor(ctx, pkg);
+function runPackage(ctx, pkg, tool, plan) {
   /** @type {PackageRun} */
-  const job = { ctx, pkg, plan, layout, dir };
+  const job = { ctx, pkg, plan, layout: layoutFor(ctx, pkg), dir: join(ctx.outDir, pkg.path.replaceAll('/', '_')) };
+  return packageStep(ctx, pkg, { label: 'StrykerJS', tool, toolVersion: strykerVersion(tool) }, (step) => mutatePackage(job, step));
+}
+
+/**
+ * Writes the package's StrykerJS config, runs it and judges the report. A run that says it found
+ * no mutant writes no report, so it is judged by what it printed.
+ * @param {PackageRun} job @param {import('../tool-step.mjs').ToolStep} step
+ * @returns {Promise<Outcome>}
+ */
+async function mutatePackage(job, step) {
+  const { ctx, pkg, plan, layout, dir } = job;
+  mkdirSync(dir, { recursive: true });
+  step.reportAt(relative(ctx.outDir, reportFileIn(dir)));
+  const configFile = join(dir, 'stryker.config.json');
   writeFileSync(configFile, `${JSON.stringify(strykerConfig(job), null, 2)}\n`);
-  const run = await ctx.exec(command, ['run', configFile], { cwd: layout.cwd });
-  const base = { reportPath: ctx.rel(reportFile) };
-  if (run.exitCode !== 0 && run.exitCode !== BREAK) {
-    return { ...base, status: 'ERROR', error: `${pkg.path}: StrykerJS exited ${run.exitCode}: ${tail(run.stdout + run.stderr)}` };
-  }
-  const read = readReport(reportFile);
-  if ('error' in read) return withoutReport(job, run, read.error);
+  const run = await step.exec(['run', configFile], { exitCodes: [0, BREAK], cwd: layout.cwd });
+  const instrumented = zeroMutantFiles(run);
+  if (instrumented !== undefined) return withoutMutants(job, instrumented);
   const outcome = evaluateMutation({
     tool: 'StrykerJS',
-    report: read.report,
+    report: step.readReport(mutationReport),
     requested: plan.files,
     toRepo: reportKeyToRepo(ctx, pkg, layout.repoSandbox),
     exitCode: run.exitCode,
     breakExit: BREAK,
     audit: auditFiles(ctx, 'typescript', plan.files),
   });
-  return { ...base, ...outcome, details: { package: pkg.path, widened: plan.widened, ...outcome.details } };
+  return withPackage(job, outcome);
 }
+
+/**
+ * The outcome with the package and its plan's widening in front of the outcome's details.
+ * @param {PackageRun} job @param {Outcome} outcome
+ * @returns {Outcome}
+ */
+const withPackage = ({ pkg, plan }, outcome) => ({ ...outcome, details: { package: pkg.path, widened: plan.widened, ...outcome.details } });
 
 /**
  * sandbox "repo": StrykerJS copies the repository instead of the package, so tests may import
@@ -194,53 +208,26 @@ function vitestOption({ ctx, pkg, layout }) {
 }
 
 /**
- * @param {string} file
- * @returns {{ report: unknown } | { error: unknown }}
+ * How many files StrykerJS's instrumenter says it instrumented with no mutant; undefined when it
+ * does not say so. With nothing to mutate, StrykerJS still starts its dry run, finds no related
+ * test and stops without a report, so this line is all there is to judge.
+ * @param {import('../exec.mjs').ToolRun} run
  */
-function readReport(file) {
-  try {
-    return { report: parseJson(readFileSync(file, 'utf8')) };
-  } catch (e) {
-    return { error: e };
-  }
+function zeroMutantFiles(run) {
+  const instrumented = /Instrumented (\d+) source file\(s\) with 0 mutant\(s\)/.exec(`${run.stdout}\n${run.stderr}`);
+  return instrumented ? Number(instrumented[1]) : undefined;
 }
 
 /**
- * With nothing to mutate, StrykerJS still starts its dry run, finds no related test and stops
- * without a report. Its instrumenter has already said there are no mutants: the spec's SKIP.
- * Without that line the missing report is ERROR.
- * @param {PackageRun} job @param {import('../exec.mjs').ToolRun} run @param {unknown} readError
+ * The outcome of a run that found no mutant in `instrumented` files: the mutation module judges
+ * that count.
+ * @param {PackageRun} job @param {number} instrumented
  * @returns {Outcome}
  */
-function withoutReport(job, run, readError) {
-  const output = run.stdout + run.stderr;
-  const instrumented = /Instrumented (\d+) source file\(s\) with 0 mutant\(s\)/.exec(output);
-  if (!instrumented) {
-    return { reportPath: job.ctx.rel(reportFileIn(job.dir)), status: 'ERROR', error: `${job.pkg.path}: StrykerJS report cannot be read (exit ${run.exitCode}): ${errorMessage(readError)}. ${tail(output)}` };
-  }
-  return zeroMutants(job, instrumented[1]);
-}
-
-/**
- * The outcome when StrykerJS instrumented `instrumented` files and found no mutant in them.
- * @param {PackageRun} job @param {string} instrumented
- * @returns {Outcome}
- */
-function zeroMutants({ ctx, pkg, plan }, instrumented) {
-  const n = plan.files.length;
-  if (Number(instrumented) !== n) {
-    return { status: 'ERROR', error: `${pkg.path}: StrykerJS instrumented ${instrumented} of ${n} planned files: the mutate selection missed some` };
-  }
-  const audit = auditFiles(ctx, 'typescript', plan.files);
-  const details = {
-    package: pkg.path,
-    files: plan.files,
-    newSuppressions: audit.suppressions.filter((s) => s.isNew).map((s) => `${s.file}:${s.line} ${s.mutators.join(',')}: ${s.reason}`),
-  };
-  if (audit.problems.length > 0) {
-    return { status: 'FAIL', findings: audit.problems.map((p) => ({ file: p.file, line: p.line, message: p.message })), details };
-  }
-  return { status: 'SKIP', skipReason: `${n} ${n === 1 ? 'file' : 'files'} in scope, but StrykerJS instrumented 0 mutants (0 evaluated)`, details };
+function withoutMutants(job, instrumented) {
+  const { ctx, plan } = job;
+  const outcome = evaluateZeroMutants({ tool: 'StrykerJS', instrumented, requested: plan.files, audit: auditFiles(ctx, 'typescript', plan.files) });
+  return withPackage(job, outcome);
 }
 
 /**

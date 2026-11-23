@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tail, errorMessage } from '../exec.mjs';
-import { isObject, listOf, optional, optionalString, parseJson } from '../json.mjs';
+import { errorMessage } from '../exec.mjs';
+import { listOf, optional, shape, string } from '../decode.mjs';
+import { toolStep } from '../tool-step.mjs';
 import { auditExceptions } from './osv-exceptions.mjs';
 
 const VULNS_FOUND = 1;
@@ -31,49 +32,35 @@ function readAudit(configFile, configName, today) {
 }
 
 /**
- * Run osv-scanner over the policy's paths. It always gets --config: without it osv-scanner would
- * pick up config files the runner never audited, so with no config file it gets an empty one.
- * @param {import('../run.mjs').CheckContext} ctx @param {OsvPolicy} policy @param {string | null} configFile
+ * The config file osv-scanner gets. It always gets one: without --config it would pick up config
+ * files the runner never audited, so with no config file it gets an empty one.
+ * @param {string} outDir @param {string | null} configFile
  */
-async function scan(ctx, policy, configFile) {
-  const tool = await ctx.tool('osv-scanner');
-  const usedConfig = configFile ?? join(ctx.outDir, 'empty-osv-scanner.toml');
-  if (!configFile) writeFileSync(usedConfig, '');
-  const reportFile = join(ctx.outDir, 'osv-scanner.json');
-  const args = ['scan', 'source', '-r', ...policy.paths, '--config', usedConfig, '--format', 'json', '--output-file', reportFile];
-  const run = await ctx.exec(tool.command, args);
-  return { tool, run, reportFile };
+function usedConfig(outDir, configFile) {
+  if (configFile) return configFile;
+  const empty = join(outDir, 'empty-osv-scanner.toml');
+  writeFileSync(empty, '');
+  return empty;
 }
 
 /**
- * The ERROR an exit code means before the report is read, if any.
- * @param {import('../exec.mjs').ToolRun} run @param {string[]} paths
+ * Run osv-scanner over the policy's paths and read its report: the audit problems and the
+ * report's vulnerabilities, or the ERROR when the exit code, the report or the two together cannot
+ * be trusted.
+ * @param {import('../tool-step.mjs').ToolStep} step @param {OsvPolicy} policy @param {string} config
+ * @param {Finding[]} problems
+ * @returns {Promise<Outcome>}
  */
-function exitCodeError(run, paths) {
+async function scan(step, policy, config, problems) {
+  const reportFile = step.reportAt('osv-scanner.json');
+  const args = ['scan', 'source', '-r', ...policy.paths, '--config', config, '--format', 'json', '--output-file', reportFile];
+  const run = await step.exec(args, { exitCodes: [0, VULNS_FOUND, NO_PACKAGES] });
   if (run.exitCode === NO_PACKAGES) {
-    return `osv-scanner found no packages under ${paths.join(', ')}: commit lock files (e.g. RestorePackagesWithLockFile) so it can see them`;
+    step.fail(`osv-scanner found no packages under ${policy.paths.join(', ')}: commit lock files (e.g. RestorePackagesWithLockFile) so it can see them`);
   }
-  if (run.exitCode !== 0 && run.exitCode !== VULNS_FOUND) return `osv-scanner exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}`;
-  return undefined;
-}
-
-/**
- * The run's status: the audit problems and the report's vulnerabilities, or the ERROR when the
- * exit code, the report or the two together cannot be trusted.
- * @param {import('../exec.mjs').ToolRun} run @param {string} reportFile @param {OsvPolicy} policy @param {Finding[]} problems
- * @returns {Outcome}
- */
-function outcome(run, reportFile, policy, problems) {
-  const exitError = exitCodeError(run, policy.paths);
-  if (exitError) return { status: 'ERROR', error: exitError };
-  let vulns;
-  try {
-    vulns = readVulnerabilities(readFileSync(reportFile, 'utf8'), policy.config);
-  } catch (e) {
-    return { status: 'ERROR', error: `osv-scanner report cannot be read: ${errorMessage(e)}` };
-  }
+  const vulns = vulnerabilities(step.readReport(osvReport), policy.config);
   if ((run.exitCode === VULNS_FOUND) !== vulns.length > 0) {
-    return { status: 'ERROR', error: `osv-scanner exited ${run.exitCode} but its report lists ${vulns.length} vulnerable package(s)` };
+    step.fail(`osv-scanner exited ${run.exitCode} but its report lists ${vulns.length} vulnerable package(s)`);
   }
   const findings = [...problems, ...vulns];
   return { status: findings.length ? 'FAIL' : 'PASS', findings };
@@ -90,57 +77,28 @@ export const osvScanner = {
     const hasConfig = existsSync(configFile);
     const audit = hasConfig ? readAudit(configFile, policy.config, ctx.now()) : NO_AUDIT;
     if ('status' in audit) return audit;
-    const { tool, run, reportFile } = await scan(ctx, policy, hasConfig ? configFile : null);
-    return {
-      toolVersion: `osv-scanner ${tool.version}`,
-      reportPath: ctx.rel(reportFile),
-      details: { config: hasConfig ? policy.config : null, exceptions: audit.exceptions },
-      ...outcome(run, reportFile, policy, audit.problems),
-    };
+    const outcome = await toolStep(ctx, 'osv-scanner', (step) => scan(step, policy, usedConfig(ctx.outDir, hasConfig ? configFile : null), audit.problems));
+    return { ...outcome, details: { config: hasConfig ? policy.config : null, exceptions: audit.exceptions } };
   },
 };
 
-/**
- * The part of OSV-Scanner's JSON report the check reads.
- * @typedef {{ name?: string, version?: string, ecosystem?: string }} OsvPackageInfo
- * @typedef {{ package?: OsvPackageInfo, groups?: { ids?: string[] }[], vulnerabilities?: { id: string }[] }} OsvPackage
- * @typedef {{ source?: { path?: string }, packages?: OsvPackage[] }} OsvResult
- * @typedef {{ results: OsvResult[] }} OsvReport
- */
+/** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
 
-/** @param {unknown} v */
-const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
-/** An optional list whose every item passes the test. @param {unknown} v @param {(item: unknown) => boolean} test */
-const optionalList = (/** @type {unknown} */ v, /** @type {import('../json.mjs').Check} */ test) => optional(listOf(test))(v);
-
-/** @param {unknown} info */
-const isPackageInfo = (info) => isObject(info) && optionalString(info.name) && optionalString(info.version) && optionalString(info.ecosystem);
-
-/** @param {unknown} p */
-const isPackage = (p) =>
-  isObject(p) &&
-  (p.package === undefined || isPackageInfo(p.package)) &&
-  optionalList(p.groups, (g) => isObject(g) && (g.ids === undefined || isStringArray(g.ids))) &&
-  optionalList(p.vulnerabilities, (v) => isObject(v) && typeof v.id === 'string');
-
-/** @param {unknown} r */
-const isResult = (r) =>
-  isObject(r) && (r.source === undefined || (isObject(r.source) && optionalString(r.source.path))) && optionalList(r.packages, isPackage);
+// The part of OSV-Scanner's JSON report the check reads.
+const osvPackageInfo = shape({ name: optional(string), version: optional(string), ecosystem: optional(string) });
+const osvPackage = shape({
+  package: optional(osvPackageInfo),
+  groups: optional(listOf(shape({ ids: optional(listOf(string)) }))),
+  vulnerabilities: optional(listOf(shape({ id: string }))),
+});
+const osvResult = shape({ source: optional(shape({ path: optional(string) })), packages: optional(listOf(osvPackage)) });
+const osvReport = shape({ results: listOf(osvResult) });
 
 /**
- * OSV-Scanner's report, checked: the results list and, in each result, the source path, the
- * packages' name/version/ecosystem, group ids and vulnerability ids.
- * @param {string} text
- * @returns {OsvReport}
+ * @typedef {Infer<typeof osvPackageInfo>} OsvPackageInfo
+ * @typedef {Infer<typeof osvPackage>} OsvPackage
+ * @typedef {Infer<typeof osvResult>} OsvResult
  */
-function readReport(text) {
-  const raw = parseJson(text);
-  if (!isObject(raw) || !Array.isArray(raw.results)) throw new Error('no results array');
-  for (const r of raw.results) {
-    if (!isResult(r)) throw new Error(`a result with a malformed source, package, group or vulnerability: ${JSON.stringify(r).slice(0, 200)}`);
-  }
-  return /** @type {OsvReport} */ (raw);
-}
 
 /**
  * The advisories a package is vulnerable to: one per group (its aliases joined by `/`), or,
@@ -167,14 +125,14 @@ const toFinding = (result, pkg, ids, configName) => ({
 
 /**
  * A finding per vulnerable package in the report, in report order.
- * @param {string} text
+ * @param {import('../decode.mjs').Infer<typeof osvReport>} report
  * @param {string} configName
  * @returns {Finding[]}
  */
-function readVulnerabilities(text, configName) {
+function vulnerabilities(report, configName) {
   /** @type {Finding[]} */
   const findings = [];
-  for (const result of readReport(text).results) {
+  for (const result of report.results) {
     for (const p of result.packages ?? []) {
       const ids = advisoryIds(p);
       if (ids.length) findings.push(toFinding(result, p.package ?? {}, ids, configName));

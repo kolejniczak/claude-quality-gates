@@ -36,16 +36,11 @@ describe('findLock', () => {
     expect(() => findLock(dir, dir)).toThrow(/is lockfileVersion 1; the runner reads version 2 or 3/);
   });
 
-  test('a lock entry of the wrong shape is a NodeToolError', () => {
-    // It used to be read as is: a numeric version only failed later, as a version mismatch.
-    const dir = pkgDir({ lockfileVersion: 3, packages: { '': {}, 'node_modules/foo': { version: 1 } } });
-    expect(() => findLock(dir, dir)).toThrow(NodeToolError);
-    expect(() => findLock(dir, dir)).toThrow('packages["node_modules/foo"] is not a valid entry');
-  });
-
+  // A lock entry of the wrong shape used to be read as is: a numeric version only failed later, as a version mismatch.
   test.each([
-    ['not a JSON object', [1], 'not a JSON object'],
-    ['packages that is not an object', { lockfileVersion: 3, packages: 'x' }, '"packages" is not an object'],
+    ['not a JSON object', [1], '(root): must be object in [1]'],
+    ['packages that is not an object', { lockfileVersion: 3, packages: 'x' }, '/packages: must be object in "x"'],
+    ['an entry of the wrong shape', { lockfileVersion: 3, packages: { '': {}, 'node_modules/foo': { version: 1 } } }, '/packages/node_modules~1foo/version: must be string in 1'],
   ])('a lock that is %s cannot be read', (_, lock, reason) => {
     const dir = pkgDir(lock);
     expect(() => findLock(dir, dir)).toThrow(nodeToolError(`${join(dir, 'package-lock.json')} cannot be read: ${reason}`));
@@ -60,7 +55,7 @@ describe('lockedPackage', () => {
         foo: {
           name: 'foo',
           version: '1.2.3',
-          bin: { foo: 'bin/foo.js', bad: 1 },
+          bin: { foo: 'bin/foo.js' },
           exports: { '.': { import: './index.mjs', require: './index.cjs' }, './deep': { import: { default: './deep.mjs' } } },
           main: 'index.js',
         },
@@ -86,15 +81,29 @@ describe('lockedPackage', () => {
   test.each([
     ['a string bin and string exports', { bin: 'cli.js', exports: './index.mjs' }, { bin: 'cli.js', exports: './index.mjs' }],
     ['an export target that is neither a string nor an object, which is dropped', { exports: { '.': './a.mjs', './n': 1, './z': null } }, { exports: { '.': './a.mjs' } }],
-    ['bin and exports of other types, which are left out', { bin: 1, exports: 1 }, {}],
+    ['a main of false (no entry point), read as none', { main: false }, {}],
   ])('reads %s', (_, fields, expected) => {
     const dir = fooDir(fields);
     expect(lockedPackage(dir, dir, 'foo').manifest).toStrictEqual({ version: '1.2.3', main: undefined, ...expected });
   });
 
+  // These were read leniently: a field of the wrong type was left out (a numeric version then failed as a version mismatch).
+  test.each([
+    ['a numeric version', { version: 5 }, '/version: must be string in 5'],
+    ['a numeric main', { main: 1 }, '/main: must be string or boolean in 1'],
+    ['a numeric bin', { bin: 1 }, '/bin: must be string or object in 1'],
+    ['a bin with a numeric script', { bin: { foo: 'bin/foo.js', bad: 1 } }, '/bin/bad: must be string in 1'],
+    ['numeric exports', { exports: 1 }, '/exports: must be string or object in 1'],
+  ])('an installed package.json with %s cannot be read', (_, fields, reason) => {
+    const dir = fooDir(fields);
+    expect(() => lockedPackage(dir, dir, 'foo')).toThrow(nodeToolError(`${join(dir, 'node_modules', 'foo', 'package.json')} cannot be read: ${reason}`));
+  });
+
   test('an installed package.json that is not a JSON object is a NodeToolError', () => {
     const dir = pkgDir(lockOf({ foo: '1.2.3' }), { foo: ['1.2.3'] });
-    expect(() => lockedPackage(dir, dir, 'foo')).toThrow(nodeToolError(`${join(dir, 'node_modules', 'foo', 'package.json')} is not a JSON object`));
+    expect(() => lockedPackage(dir, dir, 'foo')).toThrow(
+      nodeToolError(`${join(dir, 'node_modules', 'foo', 'package.json')} cannot be read: (root): must be object in ["1.2.3"]`),
+    );
   });
 
   test('a package below the lock file uses the copy in a parent node_modules', () => {

@@ -2,7 +2,7 @@
 // line fails the typecheck when an inferred type drifts; each @ts-expect-error fails it when a
 // type becomes loose enough to accept a mistake.
 
-import { listOf, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown } from '../../runner/decode.mjs';
+import { boolean, listOf, number, oneOf, optional, recordOf, shape, string, tupleStartingWith, unknown } from '../../runner/decode.mjs';
 
 /**
  * True only when A and B are the same type (not merely assignable either way).
@@ -16,6 +16,9 @@ import { listOf, number, oneOf, optional, recordOf, shape, string, tupleStarting
 export const stringType = true;
 /** @type {Equal<Infer<typeof number>, number>} */
 export const numberType = true;
+export const flag = shape({ on: boolean });
+/** @type {Equal<Infer<typeof flag>, { on: boolean }>} */
+export const booleanType = true;
 /** @type {Equal<Infer<typeof unknown>, unknown>} */
 export const unknownType = true;
 /** @type {Equal<Infer<ReturnType<typeof tupleStartingWith<number>>>, [number, ...unknown[]]>} */
@@ -77,3 +80,16 @@ export const mutationMisuse = (report) => {
   // @ts-expect-error mutants is optional, so iterating it needs ?? []
   void report.files['src/a.ts'].mutants.length;
 };
+
+// jscpd and osv-scanner: the inferred report types equal the typedefs they declared by hand.
+/** @typedef {import('../../runner/checks/jscpd.mjs').JscpdReport} JscpdReport */
+/** @typedef {{ name: string, start: number, end: number }} OldJscpdFile */
+
+/** @type {Equal<JscpdReport, { duplicates: { lines: number, isNew?: boolean, firstFile: OldJscpdFile, secondFile: OldJscpdFile }[], statistics: { total: { newClones: number, sources?: number } } }>} */
+export const jscpdReport = true;
+
+/** @typedef {import('../../runner/checks/osv-scanner.mjs').OsvResult} OsvResult */
+/** @typedef {{ name?: string, version?: string, ecosystem?: string }} OldOsvPackageInfo */
+
+/** @type {Equal<OsvResult, { source?: { path?: string }, packages?: { package?: OldOsvPackageInfo, groups?: { ids?: string[] }[], vulnerabilities?: { id: string }[] }[] }>} */
+export const osvResult = true;

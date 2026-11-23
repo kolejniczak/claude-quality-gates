@@ -5,8 +5,9 @@
 //   every evaluated mutant killed (or timed out)    PASS
 //   any survivor or no-coverage mutant              FAIL
 // A suppression without a mutator and a reason, or a blanket `all`, also FAILs.
+// A run that writes no report because it found no mutant is judged here too: evaluateZeroMutants.
 
-import { decode, formatFailure, listOf, number, optional, recordOf, shape, string } from '../decode.mjs';
+import { decode, listOf, number, optional, recordOf, shape, string } from '../decode.mjs';
 
 /** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
 
@@ -27,7 +28,8 @@ const mutant = shape({
   replacement: optional(string),
   location: shape({ start: position, end: position }),
 });
-const mutationReport = shape({
+/** The report's decoder: a check reads the report through it (`step.readReport`). */
+export const mutationReport = shape({
   thresholds: optional(shape({ high: optional(number), low: optional(number) })),
   files: recordOf(shape({ mutants: optional(listOf(mutant)) })),
 });
@@ -40,17 +42,6 @@ const mutationReport = shape({
 
 /** @param {unknown} m */
 export const isMutant = (m) => decode(mutant, m).ok;
-
-/**
- * The report, checked; a string is the error message, naming the first bad field.
- * @param {string} tool
- * @param {unknown} report
- * @returns {MutationReport | string}
- */
-function readReport(tool, report) {
-  const result = decode(mutationReport, report);
-  return result.ok ? result.value : `${tool}'s report is malformed: ${formatFailure(result)}`;
-}
 
 // Statuses that mean a test run judged the mutant. Files outside the --mutate filter may still
 // list compile errors and ignored mutants.
@@ -72,7 +63,7 @@ const STATUS = /** @type {const} */ ({
  * The result of a mutation run: the first error in the order below, else SKIP, FAIL or PASS.
  * @param {{
  *   tool: string,
- *   report: unknown,
+ *   report: MutationReport,
  *   requested: string[],
  *   toRepo: (key: string) => string,
  *   exitCode: number | null,
@@ -81,9 +72,7 @@ const STATUS = /** @type {const} */ ({
  * }} input
  * @returns {Outcome}
  */
-export function evaluateMutation({ tool, report: raw, requested, toRepo, exitCode, breakExit, audit }) {
-  const report = readReport(tool, raw);
-  if (typeof report === 'string') return error(report);
+export function evaluateMutation({ tool, report, requested, toRepo, exitCode, breakExit, audit }) {
   const thresholds = thresholdProblem(tool, report);
   if (thresholds) return error(thresholds);
   const files = mutantsByRepoPath(report, toRepo);
@@ -96,8 +85,31 @@ export function evaluateMutation({ tool, report: raw, requested, toRepo, exitCod
   if (typeof counts === 'string') return error(counts);
   const run = runProblem(tool, counts, exitCode, breakExit);
   if (run) return error(run);
+  return verdict({ tool, requested, counts, audit, survivors: findingsOf(selected) });
+}
 
-  const findings = [...findingsOf(selected), ...audit.problems.map((p) => ({ file: p.file, line: p.line, message: p.message }))];
+/**
+ * The result of a run that wrote no report because the tool instrumented `instrumented` files and
+ * found no mutant in them: ERROR when that is not every requested file, else as for a report
+ * with no mutant (FAIL on a suppression problem, otherwise SKIP).
+ * @param {{ tool: string, instrumented: number, requested: string[], audit: Audit }} input
+ * @returns {Outcome}
+ */
+export function evaluateZeroMutants({ tool, instrumented, requested, audit }) {
+  if (instrumented !== requested.length) {
+    return error(`${tool} instrumented ${instrumented} of ${requested.length} planned files: the mutate selection missed some`);
+  }
+  return verdict({ tool, requested, counts: noMutants(), audit, survivors: [] });
+}
+
+/**
+ * SKIP when nothing was evaluated and nothing was found, else FAIL on a survivor or a suppression
+ * problem, else PASS.
+ * @param {{ tool: string, requested: string[], counts: Counts, audit: Audit, survivors: Finding[] }} run
+ * @returns {Outcome}
+ */
+function verdict({ tool, requested, counts, audit, survivors }) {
+  const findings = [...survivors, ...audit.problems.map((p) => ({ file: p.file, line: p.line, message: p.message }))];
   const details = detailsOf(requested, counts, audit);
   if (evaluatedOf(counts) === 0 && findings.length === 0) return { status: 'SKIP', skipReason: skipReasonOf(tool, requested.length, counts), details };
   return { status: findings.length ? 'FAIL' : 'PASS', findings, details };
@@ -204,14 +216,16 @@ function skipReasonOf(tool, fileCount, counts) {
   return `${files}, but ${tool} produced no mutant to test (0 evaluated)`;
 }
 
+/** @returns {Counts} every status at 0 */
+const noMutants = () => ({ killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 });
+
 /**
  * Mutants by status, or an error message for a status the schema does not know.
  * @param {{ id?: string, status: string }[][]} mutantLists only the status is counted
  * @returns {Counts | string}
  */
 export function countMutants(mutantLists) {
-  /** @type {Counts} */
-  const counts = { killed: 0, survived: 0, noCoverage: 0, timeout: 0, ignored: 0, compileError: 0, runtimeError: 0, pending: 0 };
+  const counts = noMutants();
   for (const mutants of mutantLists) {
     for (const m of mutants) {
       const key = STATUS[/** @type {keyof typeof STATUS} */ (m.status)];

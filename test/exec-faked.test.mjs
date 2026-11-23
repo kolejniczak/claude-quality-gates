@@ -5,19 +5,23 @@ import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { onPlatform, restorePlatform } from './support/platform.mjs';
 
-// Tests for runner/exec.mjs with spawn, the process tree and the platform faked: the PATH lookup on
-// each platform, and every path through runTool without a real process. test/exec.test.mjs runs the
-// timeout against real processes.
+// Tests for runner/exec.mjs with spawn, the process-tree kill and the platform faked: the PATH lookup
+// on each platform, and every path through runTool without a real process. The kill itself is
+// tested in test/process-tree-kill.test.mjs; test/exec.test.mjs runs the timeout against real processes.
 
 const spawn = vi.hoisted(() => vi.fn());
-const tree = vi.hoisted(() => ({ listProcessTree: vi.fn(), killTree: vi.fn() }));
+const killProcessTree = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async (importOriginal) => ({
   .../** @type {typeof import('node:child_process')} */ (await importOriginal()),
   spawn,
 }));
-vi.mock('../runner/process-tree.mjs', () => tree);
+vi.mock('../runner/process-tree.mjs', async (importOriginal) => ({
+  .../** @type {typeof import('../runner/process-tree.mjs')} */ (await importOriginal()),
+  killProcessTree,
+}));
 
 const { KILL_GRACE_MS, findOnPath, runTool } = await import('../runner/exec.mjs');
+const { KILL_SETTLE_MS } = await import('../runner/process-tree.mjs');
 
 afterEach(() => {
   restorePlatform();
@@ -114,15 +118,23 @@ const toolRun = (fields) => ({
   ...fields,
 });
 
+/**
+ * The process-tree kill answers with these notes at once, and settles with these survivors and
+ * notes `settleMs` later, or without a timer when that is 0.
+ * @param {{ notes?: string[], survivors?: number[], settleNotes?: string[], settleMs?: number }} outcome
+ */
+const fakeKill = ({ notes = [], survivors = [], settleNotes = [], settleMs = 0 }) => {
+  const outcome = { survivors, notes: settleNotes };
+  /** @param {(value: typeof outcome) => void} resolve */
+  const settle = (resolve) => (settleMs ? setTimeout(() => resolve(outcome), settleMs) : resolve(outcome));
+  killProcessTree.mockReturnValue({ notes, settled: () => new Promise(settle) });
+};
+
 describe('runTool, faked', () => {
-  /** @type {import('vitest').MockInstance} */
-  let kill;
   beforeEach(() => {
     vi.useFakeTimers({ now: 1_000_000 });
-    // Every pid is already gone: killPid's SIGKILL and isAlive's probe both throw ESRCH.
-    kill = vi.spyOn(process, 'kill').mockImplementation(() => {
-      throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
-    });
+    // By default the kill has nothing to say, and every process exits at once.
+    fakeKill({});
   });
 
   test('spawns an executable directly, collects its output, and settles on close', async () => {
@@ -162,78 +174,50 @@ describe('runTool, faked', () => {
 
   test('a spawn error rejects with that error, and a close after it is ignored', async () => {
     const { child, run } = start();
-    const error = new Error('spawn C:\\bin\\tool.exe ENOENT');
+    const error = new Error('spawn C:\bin\tool.exe ENOENT');
     child.emit('error', error);
     child.emit('close', 0);
     child.emit('error', new Error('second'));
     await expect(run).rejects.toBe(error);
     await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs + KILL_GRACE_MS);
-    expect(tree.listProcessTree).not.toHaveBeenCalled();
+    expect(killProcessTree).not.toHaveBeenCalled();
   });
 
-  test('a timeout whose tree kill succeeds still kills each descendant, and not the root', async () => {
-    tree.listProcessTree.mockReturnValue([42, 43, 44]);
-    tree.killTree.mockReturnValue(true);
+  test('a timeout kills the process tree of the root pid, once', async () => {
     const { child, run } = start();
     await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs);
     child.emit('close', null);
     expect(await run).toEqual(toolRun({ exitCode: null, timedOut: true, durationMs: 1000 }));
-    expect(tree.listProcessTree.mock.calls).toEqual([[42]]);
-    expect(tree.killTree.mock.calls).toEqual([[42]]);
-    expect(kill.mock.calls).toEqual([
-      [43, 'SIGKILL'],
-      [44, 'SIGKILL'],
-      [42, 0],
-      [43, 0],
-      [44, 0],
-    ]);
+    expect(killProcessTree.mock.calls).toEqual([[42]]);
   });
 
-  test('a timeout that cannot list the tree falls back to the root pid, and kills it when the tree kill fails', async () => {
-    tree.listProcessTree.mockReturnValue(null);
-    tree.killTree.mockReturnValue(false);
-    const { child, run } = start();
-    await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs);
-    child.emit('close', 1);
-    expect(await run).toEqual(
-      toolRun({
-        exitCode: 1,
-        timedOut: true,
-        durationMs: 1000,
-        stderr:
-          '\n[quality-gates] could not list the descendants of pid 42; they may outlive the kill unreported' +
-          '\n[quality-gates] could not kill the process tree of pid 42; killing its 1 processes one by one',
-      }),
-    );
-    expect(kill.mock.calls).toEqual([
-      [42, 'SIGKILL'],
-      [42, 0],
-    ]);
-  });
-
-  test('a timeout without a pid has an empty tree and kills nothing itself', async () => {
-    tree.listProcessTree.mockReturnValue(null);
-    tree.killTree.mockReturnValue(false);
+  test('a timeout without a pid hands the kill an undefined root', async () => {
     const { child, run } = start({ pid: undefined });
     await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs);
     child.emit('close', null);
-    expect(await run).toEqual(
-      toolRun({
-        exitCode: null,
-        timedOut: true,
-        durationMs: 1000,
-        stderr:
-          '\n[quality-gates] could not list the descendants of pid undefined; they may outlive the kill unreported' +
-          '\n[quality-gates] could not kill the process tree of pid undefined; killing its 0 processes one by one',
-      }),
-    );
-    expect(tree.killTree.mock.calls).toEqual([[undefined]]);
-    expect(kill).not.toHaveBeenCalled();
+    expect(await run).toEqual(toolRun({ exitCode: null, timedOut: true, durationMs: 1000 }));
+    expect(killProcessTree.mock.calls).toEqual([[undefined]]);
+  });
+
+  test.each([
+    {
+      name: 'an unreadable table and a failed tree kill',
+      notes: [
+        'could not list the descendants of pid 42; they may outlive the kill unreported',
+        'could not kill the process tree of pid 42; killing its 1 processes one by one',
+      ],
+    },
+    { name: 'a failed tree kill over a listed tree', notes: ['could not kill the process tree of pid 42; killing its 3 processes one by one'] },
+  ])('the notes of the kill go to stderr at the timeout: $name', async ({ notes }) => {
+    fakeKill({ notes });
+    const { child, run } = start();
+    await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs);
+    child.emit('close', 1);
+    const stderr = notes.map((note) => `\n[quality-gates] ${note}`).join('');
+    expect(await run).toEqual(toolRun({ exitCode: 1, timedOut: true, durationMs: 1000, stderr }));
   });
 
   test('a child that does not close within the grace period is abandoned, and a late close is ignored', async () => {
-    tree.listProcessTree.mockReturnValue([42]);
-    tree.killTree.mockReturnValue(true);
     const { child, run } = start();
     child.stdout.emit('data', 'partial');
     await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs + KILL_GRACE_MS);
@@ -257,6 +241,32 @@ describe('runTool, faked', () => {
     child.emit('close', 0);
     await run;
     await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs + KILL_GRACE_MS);
-    expect(tree.listProcessTree).not.toHaveBeenCalled();
+    expect(killProcessTree).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { survivors: [43], settleMs: KILL_SETTLE_MS, durationMs: 2000 },
+    { survivors: [], settleMs: 40, durationMs: 1040 },
+  ])('the run settles with the survivors of the kill, $settleMs ms after the close: $survivors', async ({ survivors, settleMs, durationMs }) => {
+    const settleNotes = survivors.length ? ['still running after the kill: pid 43'] : [];
+    fakeKill({ survivors, settleNotes, settleMs });
+    const { child, run } = start();
+    await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs);
+    child.emit('close', null);
+    await vi.advanceTimersByTimeAsync(KILL_SETTLE_MS);
+    const stderr = settleNotes.map((note) => `\n[quality-gates] ${note}`).join('');
+    expect(await run).toEqual(toolRun({ exitCode: null, timedOut: true, durationMs, stderr, survivors }));
+  });
+
+  test('the notes come in order: the kill, the abandoned pipe, then the survivors', async () => {
+    fakeKill({ notes: ['kill note'], survivors: [42], settleNotes: ['still running after the kill: pid 42'], settleMs: KILL_SETTLE_MS });
+    const { child, run } = start();
+    await vi.advanceTimersByTimeAsync(OPTIONS.timeoutMs + KILL_GRACE_MS + KILL_SETTLE_MS);
+    child.emit('close', 0);
+    expect((await run).stderr).toBe(
+      '\n[quality-gates] kill note' +
+        '\n[quality-gates] pid 42 did not close 3000ms after the kill; abandoned' +
+        '\n[quality-gates] still running after the kill: pid 42',
+    );
   });
 });

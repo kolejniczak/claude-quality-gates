@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { auditExceptions } from '../runner/checks/osv-exceptions.mjs';
 import { osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
+import { outcome, wholeOutcome } from './support/outcome.mjs';
 
 // Characterisation tests for runner/checks/osv-scanner.mjs and osv-exceptions.mjs: the exit-code
 // branches of the run, the report reading and the exception audit, with whole values pinned. The happy paths are in
@@ -30,33 +31,60 @@ const lockReport = (...packages) => ({ results: [{ source: { path: 'packages.loc
 
 const NEWTONSOFT = { name: 'Newtonsoft.Json', version: '12.0.1', ecosystem: 'NuGet' };
 
-describe('osv-scanner check: exit codes', () => {
+describe('osv-scanner check: exit codes, and reports it cannot read', () => {
+  const CANNOT = 'osv-scanner report cannot be read: ';
+  const PACKAGE = `${CANNOT}/results/0/packages/0`;
   test.each([
-    { name: 'an unknown exit code, with stderr', code: 2, stderr: 'boom\n', stdout: 'ignored\n', error: 'osv-scanner exited 2: boom' },
-    { name: 'an unknown exit code, falling back to stdout', code: 3, stdout: 'out\n', error: 'osv-scanner exited 3: out' },
+    { name: 'an unknown exit code, quoting stdout then stderr', code: 2, stderr: 'boom\n', stdout: 'scanning\n', error: 'osv-scanner exited 2: scanning\nboom' },
+    { name: 'an unknown exit code, with only stdout', code: 3, stdout: 'out\n', error: 'osv-scanner exited 3: out' },
+    {
+      name: 'exit 128: no packages',
+      code: 128,
+      stderr: 'No package sources found\n',
+      error: 'osv-scanner found no packages under .: commit lock files (e.g. RestorePackagesWithLockFile) so it can see them',
+    },
     { name: 'exit 1 with no vulnerable package', code: 1, error: 'osv-scanner exited 1 but its report lists 0 vulnerable package(s)' },
     {
       name: 'exit 0 with a vulnerable package',
       report: lockReport({ package: NEWTONSOFT, groups: [{ ids: ['GHSA-1'] }] }),
       error: 'osv-scanner exited 0 but its report lists 1 vulnerable package(s)',
     },
+    { name: 'a report that is not JSON', text: 'not json', error: `${CANNOT}Unexpected token 'o', "not json" is not valid JSON` },
+    { name: 'a report that is not an object', text: 'null', error: `${CANNOT}(root): must be object in null` },
+    { name: 'a report without results', report: {}, error: `${CANNOT}/results: is missing in {}` },
+    { name: 'results that is not a list', report: { results: {} }, error: `${CANNOT}/results: must be array in {}` },
+    { name: 'a source path that is not a string', report: { results: [{ source: { path: 5 } }] }, error: `${CANNOT}/results/0/source/path: must be string in 5` },
+    { name: 'packages that is not a list', report: { results: [{ packages: {} }] }, error: `${CANNOT}/results/0/packages: must be array in {}` },
+    { name: 'a package name that is not a string', report: lockReport({ package: { name: 1 } }), error: `${PACKAGE}/package/name: must be string in 1` },
+    { name: 'group ids that are not strings', report: lockReport({ groups: [{ ids: [1] }] }), error: `${PACKAGE}/groups/0/ids/0: must be string in 1` },
+    { name: 'a vulnerability without an id', report: lockReport({ vulnerabilities: [{}] }), error: `${PACKAGE}/vulnerabilities/0/id: is missing in {}` },
+    {
+      name: 'a bad result after a good one, its snippet cut to 200 characters',
+      report: { results: [{}, { packages: [{ vulnerabilities: [{ note: 'x'.repeat(300) }] }] }] },
+      error: `${CANNOT}/results/1/packages/0/vulnerabilities/0/id: is missing in {"note":"${'x'.repeat(191)}`,
+    },
   ])('$name is ERROR', async ({ error, ...options }) => {
     const { result, reportPath } = await runOsv(options);
-    expect(result).toMatchObject({
-      status: 'ERROR',
-      error,
-      toolVersion: 'osv-scanner 2.7.1',
-      reportPath,
-      details: { config: null, exceptions: [] },
-      findings: [],
-    });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'osv-scanner 2.7.1', reportPath, details: { config: null, exceptions: [] } }));
+  });
+});
+
+describe('osv-scanner check: a run that wrote no report', () => {
+  // The tool step's "wrote no report" (ticket 09, owner decision 2): it quotes the run, and the
+  // outcome names no report.
+  test.each([
+    { name: 'exit 0', code: 0, stdout: 'scanning\n', error: 'osv-scanner wrote no report (exit 0): scanning\nodd' },
+    { name: 'exit 1', code: 1, stdout: '', error: 'osv-scanner wrote no report (exit 1): odd' },
+  ])('$name is ERROR quoting the run', async ({ code, stdout, error }) => {
+    const { result } = await runOsv({ text: null, code, stdout, stderr: 'odd\n' });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error, toolVersion: 'osv-scanner 2.7.1', details: { config: null, exceptions: [] } }));
   });
 });
 
 describe('osv-scanner check: a config it cannot read', () => {
   test('is ERROR before the tool runs, with no tool version or report', async () => {
     const { result } = await runOsv({ config: 'IgnoredVulns = [\n' });
-    expect(result).toMatchObject({ status: 'ERROR', error: 'osv-scanner.toml cannot be read: line 1: unsupported value [', toolVersion: null, reportPath: null, findings: [] });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'ERROR', error: 'osv-scanner.toml cannot be read: line 1: unsupported value [' }));
     expect(result).not.toHaveProperty('details');
   });
 });

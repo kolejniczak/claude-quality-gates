@@ -29,7 +29,9 @@ import { join } from 'node:path';
 import { TimeoutError, ToolMissingError, tail, errorMessage } from '../exec.mjs';
 import { isStackSource } from '../file-kinds.mjs';
 import { git } from '../git.mjs';
-import { hasArrays, isNumber, isObject, listOf, nullable, optional, optionalString, parseJson } from '../json.mjs';
+import { decodeOrThrow, listOf, nullable, number, optional, shape, string, unknown } from '../decode.mjs';
+import { isObject, parseJson } from '../json.mjs';
+import { toolStep } from '../tool-step.mjs';
 
 const NOT_CHECKED = 'Code Health not checked';
 const LICENCE = /License check failed: \[\d+\][^\r\n]*/;
@@ -44,88 +46,102 @@ export const codescene = {
   async run(ctx) {
     const unusable = unusableWaivers(ctx);
     if (unusable.length) return { status: 'ERROR', error: unusable.join('; ') };
-    const tool = await resolveTool(ctx);
-    if ('status' in tool) return tool;
-    const cs = csCli(ctx, tool);
-    const notSignedIn = await checkAuth(cs);
-    if (notSignedIn) return notSignedIn;
-    const scored = whatToScore(ctx, cs.toolVersion);
-    if ('status' in scored) return scored;
-    const results = await runDelta(cs, scored.against);
-    if ('status' in results) return results;
-    const { target } = ctx.config.checks.codescene;
-    const tally = await scoreFiles(cs, scored.files, results, target);
-    if ('status' in tally) return tally;
-    return verdict(cs.toolVersion, scored.files.length, { target, tally, waived: waiveUnscored(ctx, tally) });
+    return withCs(ctx, (tool) => toolStep(ctx, tool, (step) => measure(ctx, csCli(step))));
   },
 };
 
 /**
- * cs, resolved and pinned, as the check runs it.
- * @typedef {{ toolVersion: string, run: (args: string[]) => Promise<import('../exec.mjs').ToolRun> }} Cs
+ * The Code Health of the changed files, measured with cs. A step that ends the check (no licence,
+ * not logged in, a cs run that fails) ends it from inside.
+ * @param {import('../run.mjs').CheckContext} ctx @param {Cs} cs
+ * @returns {Promise<import('../run.mjs').Outcome>}
+ */
+async function measure(ctx, cs) {
+  await checkAuth(cs);
+  const { files, against } = whatToScore(ctx, cs.step);
+  const results = await runDelta(cs, against);
+  const { target } = ctx.config.checks.codescene;
+  const tally = await scoreFiles(cs, files, results, target);
+  return verdict(files.length, { target, tally, waived: waiveUnscored(ctx, tally) });
+}
+
+/**
+ * cs, as the check runs it: every run through the tool step, with cs's own version check off.
+ * @typedef {{ step: import('../tool-step.mjs').ToolStep, exec: (args: string[]) => Promise<import('../exec.mjs').ToolRun> }} Cs
  */
 
 /**
- * The cs command, or the SKIP when cs is missing or its version run says it has no licence.
+ * `runWith` run with cs resolved, or the SKIP when cs is missing or its version run says it has
+ * no licence. Either SKIP comes before cs is known, so it has no toolVersion.
  * @param {import('../run.mjs').CheckContext} ctx
- * @returns {Promise<{ command: string[], version: string } | import('../run.mjs').Outcome>}
+ * @param {(tool: import('../tool-step.mjs').ResolvedTool) => Promise<import('../run.mjs').Outcome>} runWith
+ * @returns {Promise<import('../run.mjs').Outcome>}
  */
-async function resolveTool(ctx) {
+async function withCs(ctx, runWith) {
+  /** @type {{ command: string[], version: string }} */
+  let tool;
   try {
-    return await ctx.tool('cs');
+    tool = await ctx.tool('cs');
   } catch (e) {
-    if (e instanceof ToolMissingError) return { status: 'SKIP', skipReason: `cs (CodeScene CLI) is not installed; ${NOT_CHECKED}` };
-    const skip = noLicence(errorMessage(e));
-    if (skip) return skip;
-    throw e;
+    return { status: 'SKIP', skipReason: unresolvable(e) };
   }
+  return runWith({ label: 'cs', command: tool.command, toolVersion: `cs ${tool.version}` });
 }
 
-/** @param {import('../run.mjs').CheckContext} ctx @param {{ command: string[], version: string }} tool @returns {Cs} */
-function csCli(ctx, tool) {
+/** Why cs cannot measure, when resolving it failed for want of cs or of a licence; anything else is thrown. @param {unknown} e */
+function unresolvable(e) {
+  if (e instanceof ToolMissingError) return `cs (CodeScene CLI) is not installed; ${NOT_CHECKED}`;
+  const licence = noLicence(errorMessage(e));
+  if (licence) return licence;
+  throw e;
+}
+
+/** @param {import('../tool-step.mjs').ToolStep} step @returns {Cs} */
+function csCli(step) {
   const env = { ...process.env, CS_DISABLE_VERSION_CHECK: '1' };
-  return { toolVersion: `cs ${tool.version}`, run: (args) => ctx.exec(tool.command, args, { env }) };
+  return { step, exec: (args) => step.exec(args, { env }) };
 }
 
 /**
- * Null when cs may score: CS_ACCESS_TOKEN is set, or `cs auth status` says signed in. Otherwise
- * the SKIP (no licence, not logged in) or ERROR that ends the run.
+ * Ends the check unless cs may score: CS_ACCESS_TOKEN is set, or `cs auth status` says signed
+ * in. Otherwise the SKIP (no licence, not logged in) or the ERROR.
  * @param {Cs} cs
- * @returns {Promise<import('../run.mjs').Outcome | null>}
  */
 async function checkAuth(cs) {
-  if (process.env.CS_ACCESS_TOKEN) return null;
-  const { toolVersion } = cs;
-  const auth = await cs.run(['auth', 'status', '--output-format', 'json']);
-  const failed = failedRun(auth, 'cs auth status', toolVersion);
-  if (failed) return failed;
-  let status;
-  try {
-    status = authStatus(auth.stdout);
-  } catch {
-    return { status: 'ERROR', toolVersion, error: `cs auth status output cannot be read: ${tail(auth.stdout)}` };
-  }
-  return status === 'signed_in' ? null : { status: 'SKIP', toolVersion, skipReason: `cs is not logged in (cs auth login, or CS_ACCESS_TOKEN); ${NOT_CHECKED}` };
-}
-
-/** The `status` in `cs auth status` output; throws when the output is not a JSON object. @param {string} text */
-function authStatus(text) {
-  const out = parseJson(text);
-  if (!isObject(out)) throw new Error('not an object');
-  return out.status;
+  if (process.env.CS_ACCESS_TOKEN) return;
+  const auth = await mustRun(cs, ['auth', 'status', '--output-format', 'json'], 'cs auth status');
+  if (authStatus(cs.step, auth) !== 'signed_in') cs.step.skip(`cs is not logged in (cs auth login, or CS_ACCESS_TOKEN); ${NOT_CHECKED}`);
 }
 
 /**
- * The changed files cs scores, and what cs delta compares them with; or the SKIP when there are
- * none, or the ERROR when the scope has no base commit.
- * @param {import('../run.mjs').CheckContext} ctx @param {string} toolVersion
- * @returns {{ files: string[], against: string[] } | import('../run.mjs').Outcome}
+ * The `status` in `cs auth status` output; output that is not a JSON object ends the check.
+ * @param {import('../tool-step.mjs').ToolStep} step @param {import('../exec.mjs').ToolRun} auth
  */
-function whatToScore(ctx, toolVersion) {
+function authStatus(step, auth) {
+  const out = parsedOrUndefined(auth.stdout);
+  return isObject(out) ? out.status : step.fail(`cs auth status output cannot be read: ${step.quote(auth)}`);
+}
+
+/** The JSON in `text`, or undefined when it is not JSON. @param {string} text */
+function parsedOrUndefined(text) {
+  try {
+    return parseJson(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The changed files cs scores, and what cs delta compares them with. With none, the check ends
+ * with SKIP; when the scope has no base commit, with ERROR.
+ * @param {import('../run.mjs').CheckContext} ctx @param {import('../tool-step.mjs').ToolStep} step
+ * @returns {{ files: string[], against: string[] }}
+ */
+function whatToScore(ctx, step) {
   const files = changedSource(ctx);
-  if (files.length === 0) return { status: 'SKIP', toolVersion, skipReason: 'no changed .NET or TypeScript source file in scope' };
+  if (files.length === 0) step.skip('no changed .NET or TypeScript source file in scope');
   const against = deltaAgainst(ctx.scope);
-  return against ? { files, against } : { status: 'ERROR', toolVersion, error: 'cs delta needs a base commit; this scope has none (whole history)' };
+  return against ? { files, against } : step.fail('cs delta needs a base commit; this scope has none (whole history)');
 }
 
 /** The staged changes at commit, else the scope's base commit; null without one. @param {import('../scope.mjs').Scope} scope */
@@ -135,18 +151,16 @@ function deltaAgainst(scope) {
 }
 
 /**
- * The files `cs delta` lists, or the SKIP or ERROR that ends the run.
+ * The files `cs delta` lists; output that cannot be read ends the check.
  * @param {Cs} cs @param {string[]} against
- * @returns {Promise<DeltaResult[] | import('../run.mjs').Outcome>}
+ * @returns {Promise<DeltaResult[]>}
  */
 async function runDelta(cs, against) {
-  const delta = await cs.run(['delta', '--output-format', 'json', '--include-metadata', ...against]);
-  const failed = failedRun(delta, 'cs delta', cs.toolVersion);
-  if (failed) return failed;
+  const delta = await mustRun(cs, ['delta', '--output-format', 'json', '--include-metadata', ...against], 'cs delta');
   try {
     return readDelta(delta.stdout);
   } catch (e) {
-    return { status: 'ERROR', toolVersion: cs.toolVersion, error: `cs delta output cannot be read (${errorMessage(e)}): ${tail(delta.stdout)}` };
+    return cs.step.fail(`cs delta output cannot be read (${errorMessage(e)}): ${cs.step.quote(delta)}`);
   }
 }
 
@@ -169,25 +183,23 @@ async function runDelta(cs, against) {
  */
 
 /**
- * Scores each changed file, or returns the SKIP when cs review reports no licence.
+ * Scores each changed file. A licence failure in cs review ends the check with SKIP.
  * @param {Cs} cs @param {string[]} files @param {DeltaResult[]} results @param {number} target
- * @returns {Promise<Tally | import('../run.mjs').Outcome>}
+ * @returns {Promise<Tally>}
  */
 async function scoreFiles(cs, files, results, target) {
   /** @type {Tally} */
   const tally = { scores: {}, findings: [], noScore: [], errors: [], notReviewed: [], reviewStopped: false };
   const listed = new Map(results.map((r) => [r.name.replaceAll('\\', '/'), r]));
   for (const file of files) {
-    const score = await scoreFile(cs, file, listed.get(file), tally.reviewStopped);
-    if ('status' in score) return score;
-    record(tally, file, score, target);
+    record(tally, file, await scoreFile(cs, file, listed.get(file), tally.reviewStopped), target);
   }
   return tally;
 }
 
 /**
  * @param {Cs} cs @param {string} file @param {DeltaResult | undefined} listed @param {boolean} reviewStopped
- * @returns {Promise<FileScore | import('../run.mjs').Outcome>}
+ * @returns {Promise<FileScore>}
  */
 async function scoreFile(cs, file, listed, reviewStopped) {
   // A result without a `new-score` key is scored as if delta had not listed the file.
@@ -202,27 +214,26 @@ function deltaScore(r) {
 }
 
 /**
- * `cs review` of one file, or the SKIP when it reports no licence.
+ * `cs review` of one file. A licence failure ends the check with SKIP.
  * @param {Cs} cs @param {string} file
- * @returns {Promise<FileScore | import('../run.mjs').Outcome>}
+ * @returns {Promise<FileScore>}
  */
 async function reviewFile(cs, file) {
   /** @type {import('../exec.mjs').ToolRun} */
   let review;
   try {
-    review = await cs.run(['review', '--output-format', 'json', `./${file}`]);
+    review = await cs.exec(['review', '--output-format', 'json', `./${file}`]);
   } catch (e) {
     if (!couldNotRun(e)) throw e;
     return { error: `cs review ${file} could not run (${errorMessage(e)})`, stop: true };
   }
-  const skip = noLicence(review.stderr, cs.toolVersion);
-  if (skip) return skip;
-  const exited = exitError(review, `cs review ${file}`);
+  skipWithoutLicence(cs.step, review);
+  const exited = exitError(cs.step, review, `cs review ${file}`);
   if (exited) return { error: exited };
   try {
     return { score: reviewScore(review.stdout), categories: [] };
   } catch (e) {
-    return { error: `cs review ${file} output cannot be read (${errorMessage(e)}): ${tail(review.stdout)}` };
+    return { error: `cs review ${file} output cannot be read (${errorMessage(e)}): ${cs.step.quote(review)}` };
   }
 }
 
@@ -280,21 +291,21 @@ function waiveUnscored(ctx, tally) {
  * ERROR if any file is unscored and not waived, failed review or was not reviewed; then SKIP if
  * every file was waived; then FAIL if any is below target; then PASS. The findings and notes stay
  * in the result on ERROR.
- * @param {string} toolVersion @param {number} fileCount
+ * @param {number} fileCount
  * @param {{ target: number, tally: Tally, waived: ReturnType<typeof waiveUnscored> }} run
  * @returns {import('../run.mjs').Outcome}
  */
-function verdict(toolVersion, fileCount, { target, tally, waived }) {
+function verdict(fileCount, { target, tally, waived }) {
   const { findings } = tally;
   const { notes } = waived;
   const details = { target, scores: tally.scores, unscored: waived.files };
   const errors = runErrors(tally, waived);
-  if (errors.length) return { status: 'ERROR', toolVersion, error: errors.join('; '), findings, notes, details };
+  if (errors.length) return { status: 'ERROR', error: errors.join('; '), findings, notes, details };
   // Every file waived: nothing was measured, so a PASS would claim a measurement that never happened.
   if (waived.files.length === fileCount) {
-    return { status: 'SKIP', toolVersion, skipReason: `CodeScene returned no scores (${fileCount} file${fileCount === 1 ? '' : 's'}, all listed in codescene.unscored)`, findings, notes, details };
+    return { status: 'SKIP', skipReason: `CodeScene returned no scores (${fileCount} file${fileCount === 1 ? '' : 's'}, all listed in codescene.unscored)`, findings, notes, details };
   }
-  return { status: findings.length ? 'FAIL' : 'PASS', toolVersion, findings, notes, details };
+  return { status: findings.length ? 'FAIL' : 'PASS', findings, notes, details };
 }
 
 /** Every error of the run, in order. @param {Tally} tally @param {ReturnType<typeof waive>} waived */
@@ -305,18 +316,29 @@ function runErrors(tally, waived) {
 }
 
 /**
- * The SKIP for no licence, or the ERROR for a non-zero exit, of a cs run; null when it succeeded.
- * @param {import('../exec.mjs').ToolRun} run @param {string} label @param {string} toolVersion
- * @returns {import('../run.mjs').Outcome | null}
+ * A cs run that must succeed: one whose stderr reports no licence ends the check with SKIP, one
+ * that exits non-zero with ERROR.
+ * @param {Cs} cs @param {string[]} args @param {string} label
  */
-function failedRun(run, label, toolVersion) {
-  const exited = exitError(run, label);
-  return noLicence(run.stderr, toolVersion) ?? (exited ? { status: 'ERROR', toolVersion, error: exited } : null);
+async function mustRun(cs, args, label) {
+  const run = await cs.exec(args);
+  skipWithoutLicence(cs.step, run);
+  const exited = exitError(cs.step, run, label);
+  return exited ? cs.step.fail(exited) : run;
 }
 
-/** The error for a cs run that exited non-zero, or null. @param {import('../exec.mjs').ToolRun} run @param {string} label */
-function exitError(run, label) {
-  return run.exitCode === 0 ? null : `${label} exited ${run.exitCode}: ${tail(run.stderr || run.stdout)}`;
+/** Ends the check with SKIP when the run's stderr reports no licence. @param {import('../tool-step.mjs').ToolStep} step @param {import('../exec.mjs').ToolRun} run */
+function skipWithoutLicence(step, run) {
+  const licence = noLicence(run.stderr);
+  if (licence) step.skip(licence);
+}
+
+/**
+ * The error for a cs run that exited non-zero, or null.
+ * @param {import('../tool-step.mjs').ToolStep} step @param {import('../exec.mjs').ToolRun} run @param {string} label
+ */
+function exitError(step, run, label) {
+  return run.exitCode === 0 ? null : `${label} exited ${run.exitCode}: ${step.quote(run)}`;
 }
 
 /**
@@ -420,34 +442,29 @@ function waive(ctx, noScore) {
   return { files, notes, errors, unlisted };
 }
 
+const optionalScore = optional(nullable(number));
+
+/** A file in `cs delta` output: the part the check reads. */
+const deltaResult = shape({
+  name: string,
+  'new-score': optionalScore,
+  'old-score': optionalScore,
+  findings: optional(listOf(shape({ category: optional(string) }))),
+});
+
+/** @typedef {import('../decode.mjs').Infer<typeof deltaResult>} DeltaResult */
+
+/** `cs delta` output: the results list and each file's name, scores and finding categories. */
+const deltaOutput = shape({ results: listOf(deltaResult) });
+
 /**
- * A file in `cs delta` output: the part the check reads.
- * @typedef {{ name: string, 'new-score'?: number | null, 'old-score'?: number | null, findings?: { category?: string }[] }} DeltaResult
- */
-
-const optionalScore = optional(nullable(isNumber));
-
-/** @param {unknown} r */
-const isDeltaResult = (r) =>
-  isObject(r) &&
-  typeof r.name === 'string' &&
-  optionalScore(r['new-score']) &&
-  optionalScore(r['old-score']) &&
-  optional(listOf((f) => isObject(f) && optionalString(f.category)))(r.findings);
-
-/**
- * `cs delta` output, checked: the results list and each file's name, scores and finding categories.
+ * `cs delta` output, checked.
  * @param {string} text
  * @returns {DeltaResult[]}
  */
-function readDelta(text) {
-  const raw = parseJson(text);
-  if (!hasArrays(raw, ['results'])) throw new Error('no results list');
-  for (const r of raw.results) {
-    if (!isDeltaResult(r)) throw new Error(`a result without a name, or with a malformed score or finding: ${JSON.stringify(r).slice(0, 200)}`);
-  }
-  return /** @type {DeltaResult[]} */ (raw.results);
-}
+const readDelta = (text) => decodeOrThrow(deltaOutput, parseJson(text)).results;
+
+const reviewOutput = shape({ score: nullable(number), review: listOf(unknown) });
 
 /**
  * The score in `cs review` output (`{ score, review }`, as cs 1.0.58 prints it), checked. A null
@@ -456,20 +473,15 @@ function readDelta(text) {
  * @param {string} text
  * @returns {number | null}
  */
-function reviewScore(text) {
-  const raw = parseJson(text);
-  if (!hasArrays(raw, ['review']) || !nullable(isNumber)(raw.score)) throw new Error('not { score, review }');
-  return /** @type {number | null} */ (raw.score);
-}
+const reviewScore = (text) => decodeOrThrow(reviewOutput, parseJson(text)).score;
 
 /**
- * The SKIP for an invalid or expired licence, when cs output says so.
- * @param {string} output @param {string} [toolVersion]
- * @returns {import('../run.mjs').Outcome | null}
+ * The skip reason for an invalid or expired licence, when cs output says so; otherwise null.
+ * @param {string} output
  */
-function noLicence(output, toolVersion) {
+function noLicence(output) {
   const licence = LICENCE.exec(output);
-  return licence ? { status: 'SKIP', toolVersion, skipReason: `cs has no valid licence (${licence[0].trim()}); ${NOT_CHECKED}` } : null;
+  return licence ? `cs has no valid licence (${licence[0].trim()}); ${NOT_CHECKED}` : null;
 }
 
 /** Changed .NET and TypeScript source files. @param {import('../run.mjs').CheckContext} ctx */

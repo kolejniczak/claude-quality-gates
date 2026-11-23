@@ -1,15 +1,20 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { ToolMissingError, findOnPath, tail, errorMessage } from '../exec.mjs';
+import { ToolMissingError, findOnPath } from '../exec.mjs';
 import { asString, isObject, parseJson } from '../json.mjs';
-import { auditFiles, targetLabel, trackedFiles } from '../mutation/common.mjs';
+import { trackedFiles } from '../git.mjs';
+import { auditFiles, targetLabel } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
-import { evaluateMutation } from '../mutation/report.mjs';
+import { evaluateMutation, mutationReport } from '../mutation/report.mjs';
+import { toolStep } from '../tool-step.mjs';
 import { relativeTo } from './crap.mjs';
 
 const INSTALL = 'dotnet tool install dotnet-stryker --version 5.0.0 (pins it in the repo\'s tool manifest), then dotnet tool restore';
 // Stryker.NET 5: 0 = done, 2 = score below --break-at, anything else = its own error.
 const BREAK = 2;
+
+/** @typedef {import('../run.mjs').CheckContext} CheckContext */
+/** @typedef {import('../run.mjs').Outcome} Outcome */
 
 /** @type {import('../run.mjs').Check} */
 export const strykerNet = {
@@ -17,66 +22,66 @@ export const strykerNet = {
   kind: 'change-scoped',
   applies: (config) => Boolean(config.stacks.dotnet),
   async run(ctx) {
-    const dotnet = /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet);
-    const solution = join(ctx.repoRoot, dotnet.solution);
+    const solution = join(ctx.repoRoot, /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet).solution);
     // Resolve the tool first: an empty scope must not hide a missing Stryker.
     const pinned = manifestVersion(ctx.repoRoot, dirname(solution));
-    const command = strykerCommand(ctx.config.tools);
-    const toolVersion = `dotnet-stryker ${pinned}`;
-
-    const target = ctx.mutateTarget;
-    const plan = planMutation({
-      stack: 'dotnet',
-      stackPaths: dotnet.paths,
-      criticalPaths: ctx.config.criticalPaths,
-      tracked: trackedFiles(ctx.repoRoot),
-      changed: Object.keys(ctx.scope.changes),
-      target,
-    });
-    if (plan.files.length === 0) {
-      return {
-        status: 'SKIP',
-        toolVersion,
-        skipReason: target.kind === 'scope' ? 'no critical-path source file changed in the .NET stack' : `${targetLabel(target)} holds no .NET source file`,
-      };
-    }
-    const audit = auditFiles(ctx, 'dotnet', plan.files);
-    const output = join(ctx.outDir, 'stryker');
-    const run = await ctx.exec(
-      command,
-      [
-        '--solution', solution,
-        ...plan.files.flatMap((f) => ['-m', `**/${f}`]),
-        '--break-at', '100', '--threshold-high', '100', '--threshold-low', '100',
-        '-r', 'json', '-r', 'html', '-r', 'cleartext',
-        '-O', output,
-      ],
-      { cwd: dirname(solution) },
-    );
-    const reportFile = join(output, 'reports', 'mutation-report.json');
-    const base = { toolVersion, reportPath: ctx.rel(reportFile) };
-    const plannedDetails = { target: targetLabel(target), widened: plan.widened };
-    if (run.exitCode !== 0 && run.exitCode !== BREAK) {
-      return { ...base, status: 'ERROR', error: `Stryker.NET exited ${run.exitCode}: ${tail(run.stdout + run.stderr)}`, details: { ...plannedDetails, files: plan.files } };
-    }
-    const banner = /^Version: (\d+\.\d+\.\d+)/m.exec(run.stdout)?.[1];
-    if (banner !== pinned) {
-      return { ...base, status: 'ERROR', error: `Stryker.NET reports version ${banner ?? '(none)'}, but the tool manifest pins ${pinned}` };
-    }
-    const parsed = readReport(reportFile, run.exitCode);
-    if ('error' in parsed) return { ...base, status: 'ERROR', error: parsed.error };
-    const outcome = evaluateMutation({
-      tool: 'Stryker.NET',
-      report: parsed.report,
-      requested: plan.files,
-      toRepo: (key) => relativeTo(ctx.repoRoot, key) ?? key,
-      exitCode: run.exitCode,
-      breakExit: BREAK,
-      audit,
-    });
-    return { ...base, ...outcome, details: { ...plannedDetails, ...outcome.details } };
+    const tool = { label: 'Stryker.NET', command: strykerCommand(ctx.config.tools), toolVersion: `dotnet-stryker ${pinned}` };
+    return toolStep(ctx, tool, (step) => mutate(ctx, step, { solution, pinned }));
   },
 };
+
+/**
+ * Runs Stryker.NET over the planned files and judges its report.
+ * @param {CheckContext} ctx @param {import('../tool-step.mjs').ToolStep} step
+ * @param {{ solution: string, pinned: string }} stryker the solution file and the pinned version
+ * @returns {Promise<Outcome>}
+ */
+async function mutate(ctx, step, { solution, pinned }) {
+  const target = ctx.mutateTarget;
+  const plan = planMutation({
+    stack: 'dotnet',
+    stackPaths: /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet).paths,
+    criticalPaths: ctx.config.criticalPaths,
+    tracked: trackedFiles(ctx.repoRoot),
+    changed: Object.keys(ctx.scope.changes),
+    target,
+  });
+  if (plan.files.length === 0) {
+    return { status: 'SKIP', skipReason: target.kind === 'scope' ? 'no critical-path source file changed in the .NET stack' : `${targetLabel(target)} holds no .NET source file` };
+  }
+  const audit = auditFiles(ctx, 'dotnet', plan.files);
+  step.reportAt(join('stryker', 'reports', 'mutation-report.json'));
+  const plannedDetails = { target: targetLabel(target), widened: plan.widened };
+  // The step's own ERRORs (an exit code outside the table, a report it cannot read) say what was planned.
+  step.errorDetails({ ...plannedDetails, files: plan.files });
+  const run = await step.exec(strykerArgs(solution, plan.files, join(ctx.outDir, 'stryker')), { cwd: dirname(solution), exitCodes: [0, BREAK] });
+  const banner = /^Version: (\d+\.\d+\.\d+)/m.exec(run.stdout)?.[1];
+  if (banner !== pinned) return { status: 'ERROR', error: `Stryker.NET reports version ${banner ?? '(none)'}, but the tool manifest pins ${pinned}` };
+  const outcome = evaluateMutation({
+    tool: 'Stryker.NET',
+    report: step.readReport(mutationReport),
+    requested: plan.files,
+    toRepo: (key) => relativeTo(ctx.repoRoot, key) ?? key,
+    exitCode: run.exitCode,
+    breakExit: BREAK,
+    audit,
+  });
+  return { ...outcome, details: { ...plannedDetails, ...outcome.details } };
+}
+
+/**
+ * Stryker.NET's arguments: mutate `files` at 100% thresholds, writing its reports under `output`.
+ * @param {string} solution @param {string[]} files @param {string} output
+ */
+function strykerArgs(solution, files, output) {
+  return [
+    '--solution', solution,
+    ...files.flatMap((f) => ['-m', `**/${f}`]),
+    '--break-at', '100', '--threshold-high', '100', '--threshold-low', '100',
+    '-r', 'json', '-r', 'html', '-r', 'cleartext',
+    '-O', output,
+  ];
+}
 
 /**
  * The command that runs Stryker.NET: the configured one, else `dotnet stryker` with dotnet on PATH.
@@ -88,19 +93,6 @@ function strykerCommand(tools) {
   if (configured) return configured;
   if (!findOnPath('dotnet')) throw new ToolMissingError('dotnet', 'the .NET SDK: https://dotnet.microsoft.com/download');
   return ['dotnet', 'stryker'];
-}
-
-/**
- * Stryker.NET's JSON report, or why it cannot be read.
- * @param {string} file @param {number} exitCode
- * @returns {{ report: unknown } | { error: string }}
- */
-function readReport(file, exitCode) {
-  try {
-    return { report: parseJson(readFileSync(file, 'utf8')) };
-  } catch (e) {
-    return { error: `Stryker.NET report cannot be read (exit ${exitCode}): ${errorMessage(e)}` };
-  }
 }
 
 /**

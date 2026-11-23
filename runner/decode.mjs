@@ -114,18 +114,25 @@ const isObject = (value) => typeof value === 'object' && value !== null && !Arra
  * @template T
  * @param {Kind} kind
  * @param {(value: unknown) => value is T} is
+ * @param {string} [description] what the value must be, when narrower than its kind
  * @returns {Decoder<T>}
  */
-const primitive = (kind, is) => ({
-  description: kind,
+const primitive = (kind, is, description = kind) => ({
+  description,
   kind,
-  run: (value, path) => (is(value) ? { ok: true, value } : fail(path, `must be ${kind}`, value)),
+  run: (value, path) => (is(value) ? { ok: true, value } : fail(path, `must be ${description}`, value)),
 });
 
 /** @type {Decoder<string>} */
 export const string = primitive('string', (v) => typeof v === 'string');
 /** @type {Decoder<number>} */
 export const number = primitive('number', (v) => typeof v === 'number');
+/** @type {Decoder<boolean>} */
+export const boolean = primitive('boolean', (v) => typeof v === 'boolean');
+/** @type {Decoder<number>} a whole number */
+export const integer = primitive('number', /** @type {(v: unknown) => v is number} */ (Number.isInteger), 'integer');
+/** @type {Decoder<null>} */
+const nullValue = primitive('null', (v) => v === null);
 /** @type {Decoder<unknown>} any value, present */
 export const unknown = { description: 'any value', kind: null, run: (value) => ({ ok: true, value }) };
 
@@ -262,6 +269,14 @@ export const oneOf = (...decoders) => {
 };
 
 /**
+ * Null, or what `decoder` accepts.
+ * @template T
+ * @param {Decoder<T>} decoder
+ * @returns {Decoder<T | null>}
+ */
+export const nullable = (decoder) => oneOf(decoder, nullValue);
+
+/**
  * @template T
  * @param {Decoder<T>} decoder
  * @param {unknown} value
@@ -276,7 +291,7 @@ export const decode = (decoder, value) => decoder.run(value, []);
 export const formatFailure = ({ pointer, message, snippet }) => `${pointer || '(root)'}: ${message} in ${snippet}`;
 
 /** A value that failed a decoder; the message is the formatted failure. */
-export class ShapeError extends Error {
+class ShapeError extends Error {
   /** @param {Failure} failure */
   constructor(failure) {
     super(formatFailure(failure));

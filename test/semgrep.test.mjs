@@ -4,15 +4,18 @@ import { anyOf, matching } from './support/match.mjs';
 
 /**
  * A fake semgrep that writes `report` (with `{file}` and `{line}` filled in) to --output.
- * `paths: false` leaves the report's `paths` out.
- * @param {{ results?: unknown[], errors?: unknown[], scanned?: unknown, paths?: false, exit?: number, version?: string }} o
+ * `paths: false` leaves the report's `paths` out. `text` is written in the report's place, and
+ * `text: null` writes no report. `stdout` and `stderr` are written as they are.
+ * @param {{ results?: unknown[], errors?: unknown[], scanned?: unknown, paths?: false, exit?: number, version?: string, text?: string | null, stdout?: string, stderr?: string }} o
  */
 const semgrep = (o = {}) => `if (args[0] === '--version') { console.log('${o.version ?? '1.185.0'}'); process.exit(0); }
 const files = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
 const report = { version: '1.185.0', results: ${JSON.stringify(o.results ?? [])}, errors: ${JSON.stringify(o.errors ?? [])},
   paths: ${o.paths === false ? 'undefined' : `{ scanned: ${JSON.stringify(o.scanned ?? null)} ?? files }`} };
-fs.writeFileSync(arg('--output'), JSON.stringify(report));
-process.exit(${o.exit ?? 0});`;
+const text = ${o.text === undefined ? 'JSON.stringify(report)' : JSON.stringify(o.text)};
+if (text !== null) fs.writeFileSync(arg('--output'), text);
+process.stdout.write(${JSON.stringify(o.stdout ?? '')}); process.stderr.write(${JSON.stringify(o.stderr ?? '')});
+process.exitCode = ${o.exit ?? 0};`;
 
 const finding = (/** @type {number} */ line, severity = 'ERROR') => ({
   check_id: 'javascript.lang.security.audit.code-string-concat.code-string-concat',
@@ -47,6 +50,18 @@ async function semgrepCheck(o, setup) {
   return (await repo.gate(only)).result('semgrep');
 }
 
+/** Where a run writes semgrep's report, relative to the repo: the run folder is named from the clock. */
+const REPORT_PATH = matching(/^\.metrics\/quality-gates\/[^/]+\/semgrep\/semgrep\.json$/);
+
+/**
+ * The parts of a semgrep ERROR a test pins: the run report writes a field the outcome left out as null.
+ * @param {Record<string, unknown>} r
+ */
+const errorOutcome = (r) => ({ status: r.status, toolVersion: r.toolVersion, reportPath: r.reportPath, findings: r.findings, error: r.error });
+
+/** A semgrep ERROR outcome as the run reports it. @param {string} error */
+const semgrepError = (error) => ({ status: 'ERROR', toolVersion: 'semgrep 1.185.0', reportPath: REPORT_PATH, findings: [], error });
+
 describe('semgrep', () => {
   test('a finding on a changed line FAILs; one on an unchanged line is only counted', async () => {
     const repo = semgrepRepo({ semgrep: semgrep({ results: [finding(3), finding(1, 'WARNING')] }) });
@@ -79,7 +94,7 @@ describe('semgrep', () => {
 
   test('a file semgrep could not parse is ERROR: it was not looked at', async () => {
     const repo = semgrepRepo({ semgrep: semgrep({ errors: [{ code: 3, level: 'warn', type: 'Syntax error', path: 'web/src/app.ts', message: 'Syntax error at line 3' }] }) });
-    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: matching(/Syntax error.*web\/src\/app\.ts/) });
+    expect(errorOutcome((await repo.gate(only)).result('semgrep'))).toEqual(semgrepError('semgrep reported 1 error(s): Syntax error in web/src/app.ts: Syntax error at line 3'));
   });
 
   test('a result without a path or line is ERROR, not a finding about "undefined"', async () => {
@@ -101,12 +116,32 @@ describe('semgrep', () => {
 
   test('a requested file semgrep did not scan is ERROR', async () => {
     const repo = semgrepRepo({ semgrep: semgrep({ scanned: [] }) });
-    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: matching(/did not scan web\/src\/app\.ts/) });
+    expect(errorOutcome((await repo.gate(only)).result('semgrep'))).toEqual(semgrepError('semgrep did not scan web/src/app.ts (ignored or too large?)'));
   });
 
-  test('a semgrep failure exit is ERROR', async () => {
-    const repo = semgrepRepo({ semgrep: semgrep({ exit: 7 }) });
-    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: matching(/semgrep exited 7/) });
+  test.each([
+    // The tool step's tail rule (ticket 04): stdout, then stderr. It quoted only stderr before.
+    { name: 'quotes stdout, then stderr', o: { stdout: 'scanning\n', stderr: 'fatal: bad config\n' }, error: 'semgrep exited 7: scanning\nfatal: bad config' },
+    { name: 'quotes stdout when stderr is empty', o: { stdout: 'scanning\nout of memory\n' }, error: 'semgrep exited 7: scanning\nout of memory' },
+    { name: 'quotes stderr when stdout is empty', o: { stderr: 'fatal: bad config\n' }, error: 'semgrep exited 7: fatal: bad config' },
+    { name: 'quotes nothing when there is no output', o: {}, error: 'semgrep exited 7: ' },
+  ])('a semgrep failure exit is ERROR that $name', async ({ o, error }) => {
+    expect(errorOutcome(await semgrepCheck({ ...o, exit: 7 }))).toEqual(semgrepError(error));
+  });
+
+  test('a failure exit is ERROR even when the report is fine', async () => {
+    expect(errorOutcome(await semgrepCheck({ results: [finding(3)], exit: 2 }))).toEqual(semgrepError('semgrep exited 2: '));
+  });
+
+  test('a report that is not JSON is ERROR saying it cannot be read', async () => {
+    expect(errorOutcome(await semgrepCheck({ text: 'not json' }))).toEqual(semgrepError(`semgrep report cannot be read: Unexpected token 'o', "not json" is not valid JSON`));
+  });
+
+  test('no report is ERROR quoting the exit code and the output of the run', async () => {
+    const repo = semgrepRepo({ semgrep: semgrep({ text: null, stdout: 'scanning\n', stderr: 'odd\n' }) });
+    const { result } = await repo.gate(only);
+    // The run wrote no report, so the outcome does not point at one.
+    expect(errorOutcome(result('semgrep'))).toEqual({ ...semgrepError('semgrep wrote no report (exit 0): scanning\nodd'), reportPath: null });
   });
 
   test('a missing semgrep is ERROR naming the install, even with nothing to scan', async () => {
@@ -114,7 +149,12 @@ describe('semgrep', () => {
     repo.git('checkout', '-q', '-b', 'feature');
     repo.write('docs/x.md', 'x\n');
     repo.commitAll('docs');
-    expect((await repo.gate(only)).result('semgrep')).toMatchObject({ status: 'ERROR', error: matching(/semgrep is not installed.*pipx install semgrep==1\.185\.0/) });
+    expect((await repo.gate(only)).result('semgrep')).toMatchObject({
+      status: 'ERROR',
+      toolVersion: null,
+      reportPath: null,
+      error: 'semgrep is not installed (not found on PATH). Install: pipx install semgrep==1.185.0 (Windows: Python 3.10+, and set PYTHONUTF8=1); Docker image semgrep/semgrep:1.185.0 as a fallback',
+    });
   });
 
   test('is SKIP, with its reason, when no TypeScript source file changed', async () => {

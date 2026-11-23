@@ -377,7 +377,7 @@ function score(m, limit) {
  * @param {string} rawClass
  * @param {string} rawMethod
  */
-export function displayNames(rawClass, rawMethod) {
+function displayNames(rawClass, rawMethod) {
   const segments = splitTypeName(rawClass);
   let method = rawMethod;
   // Walk out of compiler-generated nested classes: state machines and closure classes.
