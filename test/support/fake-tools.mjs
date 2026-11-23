@@ -56,3 +56,37 @@ export const clone = (isNew) => ({
   firstFile: { name: 'app/src/Demo.Core/Calc.cs', start: 10, end: 21 },
   secondFile: { name: 'app/src/Demo.Core/Other.cs', start: 3, end: 14 },
 });
+
+/** A dotnet tool manifest that pins Stryker.NET 5.0.0. */
+export const MANIFEST = JSON.stringify({ version: 1, isRoot: true, tools: { 'dotnet-stryker': { version: '5.0.0', commands: ['dotnet-stryker'] } } });
+
+/**
+ * A fake Stryker.NET: prints its banner, then writes a mutation-testing-elements report with the
+ * given mutants for every file it was asked to mutate (`-m **\/<path>`). `version: null` prints no
+ * banner; `report` is written as the report's text in place of the report (`report: null`, or
+ * exit 1, writes none); `stderr` is printed to stderr after the banner.
+ * @param {{ mutants?: object[], exit?: number, thresholds?: object, files?: string[] | null, version?: string | null, extra?: Record<string, object[]>, report?: string | null, stderr?: string }} o
+ */
+export const strykerNet = (o = {}) => `${o.version === null ? '' : `console.log('Version: ${o.version ?? '5.0.0'}');`}
+${o.stderr === undefined ? '' : `process.stderr.write(${JSON.stringify(o.stderr)});`}
+const globs = args.flatMap((a, i) => (args[i - 1] === '-m' ? [a] : []));
+const files = ${JSON.stringify(o.files ?? null)} ?? globs.map((g) => g.replace(/^\\*\\*\\//, ''));
+const report = { schemaVersion: '2', thresholds: ${JSON.stringify(o.thresholds ?? { high: 100, low: 100 })},
+  files: Object.fromEntries([...files.map((f) => [f, ${JSON.stringify(o.mutants ?? [])}]), ...Object.entries(${JSON.stringify(o.extra ?? {})})]
+    .map(([f, mutants]) => [path.join(process.cwd(), '..', f), { language: 'cs', source: '', mutants }])) };
+const out = path.join(arg('-O'), 'reports');
+fs.mkdirSync(out, { recursive: true });
+${reportWrite(o)}
+process.exit(${o.exit ?? 0});`;
+
+/**
+ * The fake Stryker.NET's line that writes its report, or none.
+ * @param {{ exit?: number, report?: string | null }} o
+ */
+function reportWrite({ exit, report }) {
+  if (exit === 1 || report === null) return '';
+  return `fs.writeFileSync(path.join(out, 'mutation-report.json'), ${report === undefined ? 'JSON.stringify(report)' : JSON.stringify(report)});`;
+}
+
+/** A mutant in a mutation-testing-elements report. */
+export const mutant = (/** @type {string} */ status, line = 12, mutatorName = 'Equality') => ({ id: `${line}${status}`, mutatorName, status, location: { start: { line, column: 4 }, end: { line, column: 9 } } });

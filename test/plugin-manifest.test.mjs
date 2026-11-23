@@ -39,7 +39,7 @@ describe('the plugin and marketplace manifests', () => {
 describe('the hooks', () => {
   test('every Bash command goes to the hook entry, and a crash or timeout blocks', () => {
     expect(json('hooks/hooks.json')).toEqual({
-      description: 'The commit gate: every Bash command goes to the runner, which runs the commit checks when the command makes a git commit.',
+      description: 'The commit and push gate: every Bash command goes to the runner, which runs the commit checks when the command makes a git commit and the push checks when it makes a git push.',
       hooks: {
         PreToolUse: [
           {
