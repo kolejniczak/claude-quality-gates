@@ -60,26 +60,23 @@ function configPlan(repoRoot, stacks) {
  * Everything init would change in the repo, and what it notices but leaves alone.
  * @param {string} repoRoot @returns {Plan}
  */
-function plan(repoRoot) {
+function planFor(repoRoot) {
   const detected = detectStacks(trackedFiles(repoRoot));
   const current = currentConfig(repoRoot);
   const stacks = current.config?.stacks ?? detected.stacks;
   const outputDir = current.config?.outputDir ?? DEFAULT_OUTPUT;
   const osvPolicy = current.config?.checks['osv-scanner'];
-  const parts = [configPlan(repoRoot, detected.stacks), split(gitignorePlan(repoRoot, outputDir)), split(editorconfigPlan(repoRoot, stacks)), toolPinPlan(repoRoot, stacks)];
+  const parts = [configPlan(repoRoot, detected.stacks), gitignorePlan(repoRoot, outputDir), editorconfigPlan(repoRoot, stacks), toolPinPlan(repoRoot, stacks)];
   return {
     stacks,
     source: current.config ? `from ${CONFIG_PATH}` : 'detected',
-    changes: parts.flatMap((p) => p.changes),
-    notes: [...current.notes, ...detected.notes, ...parts.flatMap((p) => p.notes)],
+    changes: parts.flatMap((part) => part.changes),
+    notes: [...current.notes, ...detected.notes, ...parts.flatMap((part) => part.notes)],
     outputDir,
     osv: { paths: osvPolicy?.paths ?? ['.'], config: osvPolicy?.config ?? 'osv-scanner.toml' },
     tools: current.config?.tools ?? {},
   };
 }
-
-/** @param {{ change?: FileChange, notes: string[] }} part @returns {{ changes: FileChange[], notes: string[] }} */
-const split = ({ change, notes }) => ({ changes: change ? [change] : [], notes });
 
 /** The id of a plan's changes: what `--apply` must name. @param {FileChange[]} changes */
 export const planId = (changes) => createHash('sha256').update(JSON.stringify(changes.map((c) => [c.path, c.after]))).digest('hex').slice(0, 12);
@@ -100,47 +97,47 @@ function changeLines(changes) {
   return changes.map((c) => `  ${c.before === null ? 'create' : 'modify'}  ${c.path}: ${c.why}`);
 }
 
-/** Each global tool: on PATH (or configured), or its install command. @param {Plan} p @param {NodeJS.ProcessEnv} env */
-function toolLines(p, env) {
+/** Each global tool: on PATH (or configured), or its install command. @param {Plan} plan @param {NodeJS.ProcessEnv} env */
+function toolLines(plan, env) {
   return GLOBAL_TOOLS.map((name) => {
-    const found = findOnPath(p.tools[name]?.command[0] ?? name, env);
+    const found = findOnPath(plan.tools[name]?.command[0] ?? name, env);
     return `  ${name.padEnd(11)}  ${found ? 'on PATH' : `missing: install ${PINNED[name].install}`}`;
   });
 }
 
 /**
  * The preview: stacks, changes with their diffs, notes, global tools and the OSV adoption report.
- * @param {Plan} p @param {string[]} adoption @param {InitInput} input
+ * @param {Plan} plan @param {string[]} adoption @param {InitInput} input
  */
-function preview(p, adoption, input) {
+function preview(plan, adoption, input) {
   const [title, ...report] = adoption;
   return [
     `quality-gates init in ${input.repoRoot} (preview: nothing is written)`,
     '',
-    `stacks (${p.source})`,
-    ...stackLines(p.stacks),
+    `stacks (${plan.source})`,
+    ...stackLines(plan.stacks),
     '',
     'changes',
-    ...changeLines(p.changes),
-    ...p.changes.flatMap((c) => ['', ...unifiedDiff(c.path, c.before, c.after)]),
-    ...(p.notes.length ? ['', 'notes', ...p.notes.map((n) => `  ${n}`)] : []),
+    ...changeLines(plan.changes),
+    ...plan.changes.flatMap((c) => ['', ...unifiedDiff(c.path, c.before, c.after)]),
+    ...(plan.notes.length ? ['', 'notes', ...plan.notes.map((n) => `  ${n}`)] : []),
     '',
     'global tools',
-    ...toolLines(p, input.env),
+    ...toolLines(plan, input.env),
     '',
     title,
     ...report.map((line) => `  ${line}`),
-    ...(p.changes.length ? ['', `To write these changes, run: /quality-gates:init --apply ${planId(p.changes)}`] : []),
+    ...(plan.changes.length ? ['', `To write these changes, run: /quality-gates:init --apply ${planId(plan.changes)}`] : []),
   ];
 }
 
 /**
  * Write the plan's changes and the adoption report; the lines saying what was written.
- * @param {Plan} p @param {string[]} adoption @param {string} repoRoot
+ * @param {Plan} plan @param {string[]} adoption @param {string} repoRoot
  */
-function write(p, adoption, repoRoot) {
-  const report = { path: `${p.outputDir}/osv-adoption.txt`, after: `${adoption.join('\n')}\n` };
-  return [...p.changes, report].map(({ path, after }) => {
+function write(plan, adoption, repoRoot) {
+  const report = { path: `${plan.outputDir}/osv-adoption.txt`, after: `${adoption.join('\n')}\n` };
+  return [...plan.changes, report].map(({ path, after }) => {
     const file = join(repoRoot, path);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, after);
@@ -154,24 +151,24 @@ function write(p, adoption, repoRoot) {
  * @returns {Promise<number>} 0, or 1 when `apply` names another plan
  */
 export async function init(input) {
-  const p = plan(input.repoRoot);
+  const plan = planFor(input.repoRoot);
   const adoption = await osvAdoption({
     repoRoot: input.repoRoot,
-    paths: p.osv.paths,
-    configPath: p.osv.config,
-    command: p.tools['osv-scanner']?.command,
+    paths: plan.osv.paths,
+    configPath: plan.osv.config,
+    command: plan.tools['osv-scanner']?.command,
     env: input.env,
     today: input.now(),
   });
-  const lines = (/** @type {string[]} */ out) => out.forEach((line) => input.log(line));
+  const print = (/** @type {string[]} */ out) => out.forEach((line) => input.log(line));
   if (input.apply === undefined) {
-    lines(preview(p, adoption, input));
+    print(preview(plan, adoption, input));
     return 0;
   }
-  if (input.apply !== planId(p.changes)) {
-    lines([`--apply ${input.apply} does not match the changes init plans now: nothing is written. Check this preview and apply its id.`, '', ...preview(p, adoption, input)]);
+  if (input.apply !== planId(plan.changes)) {
+    print([`--apply ${input.apply} does not match the changes init plans now: nothing is written. Check this preview and apply its id.`, '', ...preview(plan, adoption, input)]);
     return 1;
   }
-  lines([`quality-gates init in ${input.repoRoot}`, ...write(p, adoption, input.repoRoot)]);
+  print([`quality-gates init in ${input.repoRoot}`, ...write(plan, adoption, input.repoRoot)]);
   return 0;
 }

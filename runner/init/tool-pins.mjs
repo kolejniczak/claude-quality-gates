@@ -7,16 +7,16 @@ import { isObject, parseJson } from '../json.mjs';
 import { jsonLike, readText } from './text-file.mjs';
 
 /** The .NET tools the gates run, at the versions the plugin pins, and their commands. */
-export const DOTNET_TOOLS = [
+const DOTNET_TOOLS = [
   { name: 'dotnet-stryker', version: '5.0.0', command: 'dotnet-stryker' },
   { name: 'dotnet-reportgenerator-globaltool', version: '5.5.11', command: 'reportgenerator' },
 ];
 
-export const JSCPD_VERSION = '5.4.2';
+const JSCPD_VERSION = '5.4.2';
 
 /**
  * @typedef {import('./text-file.mjs').FileChange} FileChange
- * @typedef {{ changes: FileChange[], notes: string[] }} PinPlan
+ * @typedef {import('./text-file.mjs').PlanPart} PinPlan
  */
 
 /** @param {string} dir @param {string} file */

@@ -7,6 +7,8 @@ import { join } from 'node:path';
 /**
  * A file init plans to create or change: its text before (null: it does not exist) and after.
  * @typedef {{ path: string, before: string | null, after: string, why: string }} FileChange
+ * @typedef {{ changes: FileChange[], notes: string[] }} PlanPart what one part of init proposes, and
+ *   what it notices but leaves alone
  */
 
 /** The text of a repo file, or null when there is none. @param {string} repoRoot @param {string} path */

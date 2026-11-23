@@ -86,11 +86,11 @@ function differences(existing, shared) {
  * The .editorconfig init proposes: the shared one when the repo has none; otherwise no change,
  * and a note for each setting where the repo's differs.
  * @param {string} repoRoot @param {import('./detect.mjs').Stacks} stacks
- * @returns {{ change?: import('./text-file.mjs').FileChange, notes: string[] }}
+ * @returns {import('./text-file.mjs').PlanPart}
  */
 export function editorconfigPlan(repoRoot, stacks) {
   const shared = sharedEditorconfig(stacks);
   const before = readText(repoRoot, '.editorconfig');
-  if (before === null) return { change: { path: '.editorconfig', before, after: shared, why: 'the shared .editorconfig' }, notes: [] };
-  return { notes: differences(before, shared).map((d) => `.editorconfig is kept; it differs from the shared one at ${d}`) };
+  if (before === null) return { changes: [{ path: '.editorconfig', before, after: shared, why: 'the shared .editorconfig' }], notes: [] };
+  return { changes: [], notes: differences(before, shared).map((d) => `.editorconfig is kept; it differs from the shared one at ${d}`) };
 }

@@ -44,10 +44,13 @@ const COMMANDS = {
 
 const INIT_USAGE = 'usage: /quality-gates:init [--apply <id>]';
 
+/** Every command the entry takes: the runner's, and init. */
+const NAMES = [...Object.keys(COMMANDS), 'init'];
+
 /** @param {string} command @returns {Command} */
 function lookup(command) {
   const found = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
-  if (!found) throw new Error(`unknown command: ${command}; commands are ${[...Object.keys(COMMANDS), 'init'].join(', ')}`);
+  if (!found) throw new Error(command === 'init' ? 'init runs init, not the runner' : `unknown command: ${command}; commands are ${NAMES.join(', ')}`);
   return found;
 }
 

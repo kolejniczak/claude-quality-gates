@@ -18,7 +18,7 @@ const TIMEOUT_MS = 600_000;
 const MAX_DAYS = 90;
 const DAY_MS = 86_400_000;
 
-export const TITLE = 'OSV adoption (proposed): nothing is added to osv-scanner.toml';
+const TITLE = 'OSV adoption (proposed): nothing is added to osv-scanner.toml';
 
 /**
  * What the inventory needs: where to scan, the config's osv-scanner.toml (repo-relative), how to
@@ -95,16 +95,16 @@ function inventoryLines(found, input) {
   const exceptions = excepted(input);
   const until = (/** @type {Advisory} */ a) => a.id.split('/').map((id) => exceptions.get(id)).find(Boolean);
   const open = found.filter((a) => !until(a));
-  const done = found.filter((a) => until(a));
+  const covered = found.filter((a) => until(a));
   const urgent = open.filter((a) => a.urgent);
   const other = open.filter((a) => !a.urgent);
-  const by = day(new Date(input.today.getTime() + MAX_DAYS * DAY_MS));
+  const expiry = day(new Date(input.today.getTime() + MAX_DAYS * DAY_MS));
   return [
     ...(found.length ? [] : ['no known advisories']),
     ...(urgent.length ? ['needs a decision: fix it, or record a mitigation in osv-scanner.toml', ...urgent.map(advisoryLine)] : []),
     ...(other.length ? ['other advisories', ...other.map(advisoryLine)] : []),
-    ...(done.length ? [`already in ${input.configPath}`, ...done.map((a) => `${advisoryLine(a)}  until ${until(a)}`)] : []),
-    ...(open.length ? exceptionTemplate(by) : []),
+    ...(covered.length ? [`already in ${input.configPath}`, ...covered.map((a) => `${advisoryLine(a)}  until ${until(a)}`)] : []),
+    ...(open.length ? exceptionTemplate(expiry) : []),
   ];
 }
 

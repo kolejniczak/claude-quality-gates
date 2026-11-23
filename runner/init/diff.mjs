@@ -42,13 +42,13 @@ function lcsTable(a, b) {
  * @param {Line[]} a @param {Line[]} b @returns {Edit[]}
  */
 function edits(a, b) {
-  const texts = { a, b, table: lcsTable(a, b) };
+  const lines = { a, b, table: lcsTable(a, b) };
   /** @type {Edit[]} */
   const out = [];
   let i = 0;
   let j = 0;
   while (i < a.length || j < b.length) {
-    const op = nextOp(texts, i, j);
+    const op = nextOp(lines, i, j);
     out.push({ op, line: op === '+' ? b[j] : a[i], oldNo: i, newNo: j });
     if (op !== '+') i++;
     if (op !== '-') j++;
@@ -59,7 +59,7 @@ function edits(a, b) {
 /**
  * The edit at old line i and new line j: keep a line both have, else remove before adding when
  * either keeps the longest common subsequence.
- * @param {{ a: Line[], b: Line[], table: number[][] }} texts @param {number} i @param {number} j
+ * @param {{ a: Line[], b: Line[], table: number[][] }} lines @param {number} i @param {number} j
  * @returns {Edit['op']}
  */
 function nextOp({ a, b, table }, i, j) {

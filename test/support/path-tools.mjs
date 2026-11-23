@@ -2,7 +2,17 @@
 // config's `tools`.
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+
+/**
+ * This process's environment with PATH set to `dirs` alone (Windows' `Path` dropped, so there is
+ * one PATH).
+ * @param {...string} dirs
+ */
+export function pathEnv(...dirs) {
+  const others = Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH');
+  return { ...Object.fromEntries(others), PATH: dirs.join(delimiter) };
+}
 
 /**
  * A temp folder holding one launcher per tool, each running a Node script with the tool's body

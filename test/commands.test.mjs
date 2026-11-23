@@ -1,14 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { findOnPath } from '../runner/exec.mjs';
 import { describe, expect, test } from 'vitest';
 import { runnerArgv } from '../runner/commands.mjs';
 import { GITLEAKS, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
-import { pathTools } from './support/path-tools.mjs';
+import { pathEnv, pathTools } from './support/path-tools.mjs';
 
 const ENTRY = resolve('runner/commands.mjs');
 const CHECK_USAGE = 'usage: /quality-gates:check [--base <ref>] [--only <check,...>] [--require <check,...>]';
@@ -48,6 +48,10 @@ describe('what each command hands the runner', () => {
     { command: 'mutate', args: ['a', 'b'], argv: ['mutate', '--report-only', 'a', 'b'] },
   ])('$command $args -> $argv', ({ command, args, argv }) => {
     expect(runnerArgv(command, args)).toEqual(argv);
+  });
+
+  test('init is not a runner command', () => {
+    expect(() => runnerArgv('init', [])).toThrow(new Error('init runs init, not the runner'));
   });
 
   test('an unknown command is refused', () => {
@@ -128,8 +132,7 @@ describe('the entry, run from the repo Claude works in', () => {
     const repo = gateRepo();
     const top = resolve(repo.git('rev-parse', '--show-toplevel'));
     const bin = pathTools({ 'osv-scanner': osvTool() });
-    const others = Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PATH');
-    const env = { ...Object.fromEntries(others), PATH: [bin, dirname(/** @type {string} */ (findOnPath('git')))].join(delimiter) };
+    const env = pathEnv(bin, dirname(/** @type {string} */ (findOnPath('git'))));
     const preview = entry(join(repo.root, 'docs'), ['init'], env);
     const last = preview.stdout.trimEnd().split('\n').at(-1) ?? '';
     expect({ status: preview.status, stderr: preview.stderr, first: preview.stdout.split('\n')[0], last }).toEqual({

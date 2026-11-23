@@ -6,7 +6,7 @@ import { git } from '../git.mjs';
 import { eolOf, joinLines, linesOf, readText } from './text-file.mjs';
 
 /** The .claude files a repo with the gates commits. */
-export const COMMITTED = ['.claude/settings.json', '.claude/quality-gates.json', '.claude/hooks/quality-gates-guard.mjs'];
+const COMMITTED = ['.claude/settings.json', '.claude/quality-gates.json', '.claude/hooks/quality-gates-guard.mjs'];
 
 /** The lines that ignore the rest of .claude/ but not the committed files. */
 const UNIGNORE = ['!.claude/settings.json', '!.claude/quality-gates.json', '!.claude/hooks/', '.claude/hooks/*', '!.claude/hooks/quality-gates-guard.mjs'];
@@ -17,7 +17,7 @@ const WHOLE_FOLDER = ['.claude', '.claude/', '.claude/*', '.claude/**'];
 /**
  * A rule that ignores a path: where it is and what it says.
  * @typedef {{ source: string, line: number, pattern: string, path: string }} Rule
- * @typedef {{ change?: import('./text-file.mjs').FileChange, notes: string[] }} GitignorePlan
+ * @typedef {import('./text-file.mjs').PlanPart} GitignorePlan
  */
 
 /**
@@ -82,6 +82,6 @@ export function gitignorePlan(repoRoot, outputDir) {
   const claude = unignoreClaude(lines, ignoringRules(repoRoot, COMMITTED));
   const after = ignoreReports(claude.lines, repoRoot, outputDir);
   const why = [claude.lines !== lines ? 'un-ignore the committed .claude files' : '', after !== claude.lines ? `ignore ${after.at(-1)}` : ''].filter(Boolean);
-  if (!why.length) return { notes: claude.notes };
-  return { change: { path: '.gitignore', before, after: joinLines(after, eolOf(before)), why: why.join('; ') }, notes: claude.notes };
+  if (!why.length) return { changes: [], notes: claude.notes };
+  return { changes: [{ path: '.gitignore', before, after: joinLines(after, eolOf(before)), why: why.join('; ') }], notes: claude.notes };
 }
