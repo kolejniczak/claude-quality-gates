@@ -9,4 +9,4 @@ The quality-gates runner has run on this repo:
 
 !`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" check`
 
-Show the runner's output above to the user verbatim, in a code block. Then say in one line what the verdict is. A SKIP is not a pass: name each skipped check and its reason. Do not rerun the checks and do not fix anything unless the user asks.
+Show the runner's output above to the user in a code block, copied exactly: do not retype, shorten, reorder or correct any line. Then say in one line what the verdict is. A SKIP is not a pass: name each skipped check and its reason. Do not rerun the checks and do not fix anything unless the user asks.

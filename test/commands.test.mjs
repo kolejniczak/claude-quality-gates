@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { runnerArgv } from '../runner/commands.mjs';
-import { USAGE } from '../runner/cli.mjs';
 import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 
@@ -32,13 +31,13 @@ describe('what each command hands the runner', () => {
 });
 
 describe('the entry, run from the repo Claude works in', () => {
-  test('mutate with a path outside the repo shows the runner usage error and exits 0', () => {
+  test.each([
+    { name: 'mutate with a path outside the repo', args: ['mutate', '../elsewhere'], stdout: '../elsewhere is outside the repo\nusage: /quality-gates:mutate [path | --all]\n' },
+    { name: 'mutate with two paths', args: ['mutate', 'a', 'b'], stdout: 'mutate takes one path or --all, not both\nusage: /quality-gates:mutate [path | --all]\n' },
+    { name: 'check with a stray argument', args: ['check', 'please'], stdout: 'unexpected argument: please\nusage: /quality-gates:check\n' },
+  ])('$name shows the runner usage error with the command usage, and exits 0', ({ args, stdout }) => {
     const repo = gateRepo();
-    expect(entry(repo.root, ['mutate', '../elsewhere'])).toEqual({
-      status: 0,
-      stdout: `../elsewhere is outside the repo\n${USAGE}\n`,
-      stderr: '',
-    });
+    expect(entry(repo.root, args)).toEqual({ status: 0, stdout, stderr: '' });
   });
 
   test('an unknown command exits 2 with the message', () => {
