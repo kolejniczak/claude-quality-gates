@@ -1,0 +1,177 @@
+// /quality-gates:init: set a repo up for the gates. It previews every file change as a diff and
+// writes nothing; `--apply <id>` writes the changes the preview with that id showed, and refuses
+// when the plan has changed since. A second run on a set-up repo proposes no change. init never
+// installs a tool: it prints the install command of each missing one.
+
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { ConfigError, loadConfig } from '../config.mjs';
+import { errorMessage, findOnPath, PINNED } from '../exec.mjs';
+import { trackedFiles } from '../git.mjs';
+import { detectStacks } from './detect.mjs';
+import { unifiedDiff } from './diff.mjs';
+import { editorconfigPlan } from './editorconfig.mjs';
+import { gitignorePlan } from './gitignore.mjs';
+import { osvAdoption } from './osv-adoption.mjs';
+import { toolPinPlan } from './tool-pins.mjs';
+
+const CONFIG_PATH = '.claude/quality-gates.json';
+const DEFAULT_OUTPUT = '.metrics/quality-gates';
+const GLOBAL_TOOLS = /** @type {const} */ (['gitleaks', 'osv-scanner', 'semgrep', 'cs']);
+
+/**
+ * @typedef {import('./text-file.mjs').FileChange} FileChange
+ * @typedef {import('./detect.mjs').Stacks} Stacks
+ * @typedef {{ repoRoot: string, apply?: string, env: NodeJS.ProcessEnv, now: () => Date, log: (line: string) => void }} InitInput
+ * @typedef {{
+ *   stacks: Stacks, source: string, changes: FileChange[], notes: string[], outputDir: string,
+ *   osv: { paths: string[], config: string }, tools: Record<string, { command: string[] }>,
+ * }} Plan
+ */
+
+/**
+ * The repo's current config, if it has one that loads; a note when it has one that does not.
+ * @param {string} repoRoot
+ * @returns {{ config?: import('../config.mjs').Config, notes: string[] }}
+ */
+function currentConfig(repoRoot) {
+  if (!existsSync(join(repoRoot, CONFIG_PATH))) return { notes: [] };
+  try {
+    return { config: loadConfig(repoRoot).config, notes: [] };
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    return { notes: [`${CONFIG_PATH} is kept, but it does not load, so init works from the detected stacks: ${errorMessage(e)}`] };
+  }
+}
+
+/**
+ * The config change for detected stacks: none when the repo has a config or no stack.
+ * @param {string} repoRoot @param {Stacks} stacks @returns {{ changes: FileChange[], notes: string[] }}
+ */
+function configPlan(repoRoot, stacks) {
+  if (existsSync(join(repoRoot, CONFIG_PATH))) return { changes: [], notes: [] };
+  if (!Object.keys(stacks).length) return { changes: [], notes: ['no stack detected: init writes no config'] };
+  const after = `${JSON.stringify({ stacks }, null, 2)}\n`;
+  return { changes: [{ path: CONFIG_PATH, before: null, after, why: "the gates' config, for the stacks above" }], notes: [] };
+}
+
+/**
+ * Everything init would change in the repo, and what it notices but leaves alone.
+ * @param {string} repoRoot @returns {Plan}
+ */
+function plan(repoRoot) {
+  const detected = detectStacks(trackedFiles(repoRoot));
+  const current = currentConfig(repoRoot);
+  const stacks = current.config?.stacks ?? detected.stacks;
+  const outputDir = current.config?.outputDir ?? DEFAULT_OUTPUT;
+  const osvPolicy = current.config?.checks['osv-scanner'];
+  const parts = [configPlan(repoRoot, detected.stacks), split(gitignorePlan(repoRoot, outputDir)), split(editorconfigPlan(repoRoot, stacks)), toolPinPlan(repoRoot, stacks)];
+  return {
+    stacks,
+    source: current.config ? `from ${CONFIG_PATH}` : 'detected',
+    changes: parts.flatMap((p) => p.changes),
+    notes: [...current.notes, ...detected.notes, ...parts.flatMap((p) => p.notes)],
+    outputDir,
+    osv: { paths: osvPolicy?.paths ?? ['.'], config: osvPolicy?.config ?? 'osv-scanner.toml' },
+    tools: current.config?.tools ?? {},
+  };
+}
+
+/** @param {{ change?: FileChange, notes: string[] }} part @returns {{ changes: FileChange[], notes: string[] }} */
+const split = ({ change, notes }) => ({ changes: change ? [change] : [], notes });
+
+/** The id of a plan's changes: what `--apply` must name. @param {FileChange[]} changes */
+export const planId = (changes) => createHash('sha256').update(JSON.stringify(changes.map((c) => [c.path, c.after]))).digest('hex').slice(0, 12);
+
+/** @param {Stacks} stacks */
+function stackLines(stacks) {
+  const lines = [
+    ...(stacks.dotnet ? [`  dotnet      ${stacks.dotnet.paths.join(', ')} (solution ${stacks.dotnet.solution})`] : []),
+    ...(stacks.typescript ? [`  typescript  ${stacks.typescript.paths.join(', ')}`] : []),
+    ...(stacks.python ? [`  python      ${stacks.python.paths.join(', ')}: not gated (no recipe)`] : []),
+  ];
+  return lines.length ? lines : ['  none'];
+}
+
+/** @param {FileChange[]} changes */
+function changeLines(changes) {
+  if (!changes.length) return ['  none: this repo is set up for the gates'];
+  return changes.map((c) => `  ${c.before === null ? 'create' : 'modify'}  ${c.path}: ${c.why}`);
+}
+
+/** Each global tool: on PATH (or configured), or its install command. @param {Plan} p @param {NodeJS.ProcessEnv} env */
+function toolLines(p, env) {
+  return GLOBAL_TOOLS.map((name) => {
+    const found = findOnPath(p.tools[name]?.command[0] ?? name, env);
+    return `  ${name.padEnd(11)}  ${found ? 'on PATH' : `missing: install ${PINNED[name].install}`}`;
+  });
+}
+
+/**
+ * The preview: stacks, changes with their diffs, notes, global tools and the OSV adoption report.
+ * @param {Plan} p @param {string[]} adoption @param {InitInput} input
+ */
+function preview(p, adoption, input) {
+  const [title, ...report] = adoption;
+  return [
+    `quality-gates init in ${input.repoRoot} (preview: nothing is written)`,
+    '',
+    `stacks (${p.source})`,
+    ...stackLines(p.stacks),
+    '',
+    'changes',
+    ...changeLines(p.changes),
+    ...p.changes.flatMap((c) => ['', ...unifiedDiff(c.path, c.before, c.after)]),
+    ...(p.notes.length ? ['', 'notes', ...p.notes.map((n) => `  ${n}`)] : []),
+    '',
+    'global tools',
+    ...toolLines(p, input.env),
+    '',
+    title,
+    ...report.map((line) => `  ${line}`),
+    ...(p.changes.length ? ['', `To write these changes, run: /quality-gates:init --apply ${planId(p.changes)}`] : []),
+  ];
+}
+
+/**
+ * Write the plan's changes and the adoption report; the lines saying what was written.
+ * @param {Plan} p @param {string[]} adoption @param {string} repoRoot
+ */
+function write(p, adoption, repoRoot) {
+  const report = { path: `${p.outputDir}/osv-adoption.txt`, after: `${adoption.join('\n')}\n` };
+  return [...p.changes, report].map(({ path, after }) => {
+    const file = join(repoRoot, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, after);
+    return `wrote ${path}`;
+  });
+}
+
+/**
+ * Preview, or with `apply`, write what the preview with that id showed.
+ * @param {InitInput} input
+ * @returns {Promise<number>} 0, or 1 when `apply` names another plan
+ */
+export async function init(input) {
+  const p = plan(input.repoRoot);
+  const adoption = await osvAdoption({
+    repoRoot: input.repoRoot,
+    paths: p.osv.paths,
+    configPath: p.osv.config,
+    command: p.tools['osv-scanner']?.command,
+    env: input.env,
+    today: input.now(),
+  });
+  const lines = (/** @type {string[]} */ out) => out.forEach((line) => input.log(line));
+  if (input.apply === undefined) {
+    lines(preview(p, adoption, input));
+    return 0;
+  }
+  if (input.apply !== planId(p.changes)) {
+    lines([`--apply ${input.apply} does not match the changes init plans now: nothing is written. Check this preview and apply its id.`, '', ...preview(p, adoption, input)]);
+    return 1;
+  }
+  lines([`quality-gates init in ${input.repoRoot}`, ...write(p, adoption, input.repoRoot)]);
+  return 0;
+}
