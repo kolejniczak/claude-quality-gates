@@ -12,6 +12,7 @@ import { auditExceptions } from '../checks/osv-exceptions.mjs';
 import { readText } from './text-file.mjs';
 
 const VULNS_FOUND = 1;
+const SCANNED = [0, VULNS_FOUND];
 const NO_PACKAGES = 128;
 const TIMEOUT_MS = 600_000;
 const MAX_DAYS = 90;
@@ -48,14 +49,20 @@ function rate(score) {
   return { severity: `${name} (${score})`, urgent: n >= 7 };
 }
 
+/** A report's file path, repo-relative when it is inside the repo. @param {string} path @param {string} repoRoot */
+function shownPath(path, repoRoot) {
+  if (!isAbsolute(path)) return path;
+  const inRepo = relative(repoRoot, path);
+  return inRepo.startsWith('..') ? path : inRepo.replaceAll('\\', '/');
+}
+
 /**
  * Every advisory in the report: one per group of aliases, in report order.
  * @param {import('../decode.mjs').Infer<typeof osvReport>} report @param {string} repoRoot @returns {Advisory[]}
  */
 function advisories(report, repoRoot) {
   return report.results.flatMap((result) => {
-    const path = result.source?.path ?? '?';
-    const file = isAbsolute(path) && !relative(repoRoot, path).startsWith('..') ? relative(repoRoot, path).replaceAll('\\', '/') : path;
+    const file = shownPath(result.source?.path ?? '?', repoRoot);
     return (result.packages ?? []).flatMap(({ package: pkg = {}, groups = [] }) =>
       groups.map((group) => ({
         id: (group.ids ?? []).join('/'),
@@ -130,7 +137,7 @@ async function scan(input, dir) {
   const args = ['scan', 'source', '-r', ...input.paths, '--config', config, '--format', 'json', '--output-file', output];
   const run = await runTool(osvCommand(input), args, { cwd: input.repoRoot, timeoutMs: TIMEOUT_MS, env: input.env });
   if (run.exitCode === NO_PACKAGES) return `osv-scanner found no packages under ${input.paths.join(', ')}: commit lock files so it can see them`;
-  if (run.timedOut || (run.exitCode !== 0 && run.exitCode !== VULNS_FOUND)) {
+  if (run.timedOut || !SCANNED.includes(run.exitCode ?? -1)) {
     return `ERROR: osv-scanner ${run.timedOut ? 'timed out' : `exited ${run.exitCode}`}: ${run.stderr.trim().slice(0, 300)}`;
   }
   return advisories(decodeOrThrow(osvReport, parseJson(readFileSync(output, 'utf8'))), input.repoRoot);

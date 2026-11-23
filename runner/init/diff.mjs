@@ -42,29 +42,31 @@ function lcsTable(a, b) {
  * @param {Line[]} a @param {Line[]} b @returns {Edit[]}
  */
 function edits(a, b) {
-  const table = lcsTable(a, b);
+  const texts = { a, b, table: lcsTable(a, b) };
   /** @type {Edit[]} */
   const out = [];
   let i = 0;
   let j = 0;
   while (i < a.length || j < b.length) {
-    const edit = nextEdit(a, b, table, i, j);
-    out.push(edit);
-    if (edit.op !== '+') i++;
-    if (edit.op !== '-') j++;
+    const op = nextOp(texts, i, j);
+    out.push({ op, line: op === '+' ? b[j] : a[i], oldNo: i, newNo: j });
+    if (op !== '+') i++;
+    if (op !== '-') j++;
   }
   return out;
 }
 
 /**
- * The edit at old line i and new line j.
- * @param {Line[]} a @param {Line[]} b @param {number[][]} table @param {number} i @param {number} j
- * @returns {Edit}
+ * The edit at old line i and new line j: keep a line both have, else remove before adding when
+ * either keeps the longest common subsequence.
+ * @param {{ a: Line[], b: Line[], table: number[][] }} texts @param {number} i @param {number} j
+ * @returns {Edit['op']}
  */
-function nextEdit(a, b, table, i, j) {
-  if (i < a.length && j < b.length && same(a[i], b[j])) return { op: ' ', line: a[i], oldNo: i, newNo: j };
-  if (i < a.length && (j >= b.length || table[i + 1][j] >= table[i][j + 1])) return { op: '-', line: a[i], oldNo: i, newNo: j };
-  return { op: '+', line: b[j], oldNo: i, newNo: j };
+function nextOp({ a, b, table }, i, j) {
+  if (i >= a.length) return '+';
+  if (j >= b.length) return '-';
+  if (same(a[i], b[j])) return ' ';
+  return table[i + 1][j] >= table[i][j + 1] ? '-' : '+';
 }
 
 /**
