@@ -1,0 +1,19 @@
+{
+  "description": "The commit gate: every Bash command goes to the runner, which runs the commit checks when the command makes a git commit.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/runner/hook.mjs"],
+            "timeout": 3600,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

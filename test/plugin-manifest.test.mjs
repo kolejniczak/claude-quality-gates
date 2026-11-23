@@ -36,12 +36,38 @@ describe('the plugin and marketplace manifests', () => {
   });
 });
 
+describe('the hooks', () => {
+  test('every Bash command goes to the hook entry, and a crash or timeout blocks', () => {
+    expect(json('hooks/hooks.json')).toEqual({
+      description: 'The commit gate: every Bash command goes to the runner, which runs the commit checks when the command makes a git commit.',
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/runner/hook.mjs'], timeout: 3600, onFailure: 'block' }],
+          },
+        ],
+      },
+    });
+  });
+});
+
 describe('the skills', () => {
-  test('the plugin ships check, init, mutate and principles', () => {
-    expect(readdirSync('skills').sort()).toEqual(['check', 'init', 'mutate', 'principles']);
+  test('the plugin ships audit, check, init, mutate and principles', () => {
+    expect(readdirSync('skills').sort()).toEqual(['audit', 'check', 'init', 'mutate', 'principles']);
   });
 
   test.each([
+    {
+      name: 'audit',
+      shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" audit $ARGUMENTS`'],
+      frontmatter: [
+        'name: audit',
+        'description: Audit this repo against its own standards, read-only. Runs every check but mutation on the whole repo, gathers CodeScene evidence, lists every crap-allow marker, Stryker suppression and OSV exception, and reports findings. Implements nothing.',
+        'disable-model-invocation: true',
+        'allowed-tools: Bash(node:*), Read, Grep, Glob',
+      ],
+    },
     {
       name: 'check',
       shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" check $ARGUMENTS`'],
@@ -88,7 +114,7 @@ describe('the skills', () => {
       ],
     },
   ])('$name: its front matter, and the runner called through the plugin root', ({ name, shell, frontmatter: lines }) => {
-    // check, init and mutate are user-invoked only; principles may be loaded by the model and runs nothing.
+    // audit, check, init and mutate are user-invoked only; principles may be loaded by the model and runs nothing.
     expect({ frontmatter: frontmatter(name), shell: shellLines(name) }).toEqual({ frontmatter: lines, shell });
   });
 });

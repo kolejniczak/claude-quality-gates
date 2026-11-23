@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // quality-gates runner. Internal to the plugin: entry points call it via ${CLAUDE_PLUGIN_ROOT}.
 //
-//   node runner/cli.mjs --mode <commit|push|manual> [--base <ref>] [--repo <dir>]
+//   node runner/cli.mjs --mode <commit|push|manual> [--base <ref> | --whole] [--repo <dir>]
 //                       [--only <check,...>] [--require <check,...>] [--report-only]
 //   node runner/cli.mjs mutate [<path> | --all] [--base <ref>] [--repo <dir>]
 //                              [--require <check,...>] [--report-only]
 //
 // mutate runs the mutation checks on a manual scope: with no argument, the critical-path files
 // changed in scope; with a path, the source files under it; with --all, every critical path.
+//
+// --whole checks every file in the repo (manual mode): the scope starts at the root, not at a
+// base, so every check sees the whole repo. The audit uses it.
 //
 // --require names checks that must actually run: one that SKIPs, or that the repo's stacks or the
 // mode leave out, blocks the run. Each name must be a check this run selects.
@@ -24,13 +27,13 @@ import { CHECKS, MUTATION_CHECKS, runGates } from './run.mjs';
 import { errorMessage } from './exec.mjs';
 
 export const USAGE = [
-  'usage: cli.mjs --mode <commit|push|manual> [--base <ref>] [--repo <dir>] [--only <check,...>] [--require <check,...>] [--report-only]',
+  'usage: cli.mjs --mode <commit|push|manual> [--base <ref> | --whole] [--repo <dir>] [--only <check,...>] [--require <check,...>] [--report-only]',
   '       cli.mjs mutate [<path> | --all] [--base <ref>] [--repo <dir>] [--require <check,...>] [--report-only]',
 ].join('\n');
 
 /**
  * What runGates takes from the command line.
- * @typedef {Pick<import('./run.mjs').RunInput, 'repoRoot' | 'mode' | 'base' | 'only' | 'required' | 'mutateTarget'>} CliOptions
+ * @typedef {Pick<import('./run.mjs').RunInput, 'repoRoot' | 'mode' | 'base' | 'whole' | 'only' | 'required' | 'mutateTarget'>} CliOptions
  * @typedef {{ usage: string }} UsageError why the arguments are unusable
  */
 
@@ -83,7 +86,7 @@ function parseCli(argv, cwd) {
   // The --mode rule has passed, so the mode is one of the three.
   const mode = /** @type {import('./config.mjs').Mode} */ (request.mode);
   /** @type {CliOptions} */
-  const options = { repoRoot, mode, base: values.base, only, required };
+  const options = { repoRoot, mode, base: values.base, whole: values.whole, only, required };
   if (!request.mutate) return { options };
   const target = resolveMutateTarget(repoRoot, positionals[0], values.all);
   return 'usage' in target ? target : { options: { ...options, mutateTarget: target } };
@@ -94,7 +97,7 @@ function parseCli(argv, cwd) {
  * @typedef {object} Request
  * @property {boolean} mutate
  * @property {string[]} positionals the ones after `mutate`, when it is there
- * @property {{ mode?: string, base?: string, repo?: string, only?: string, require?: string, all?: boolean }} values the flags as given
+ * @property {{ mode?: string, base?: string, whole?: boolean, repo?: string, only?: string, require?: string, all?: boolean }} values the flags as given
  * @property {string | undefined} mode the mode the run would use: --mode, or manual for mutate
  * @property {string[] | undefined} only the checks the run would select: --only, or the mutation checks for mutate
  * @property {string[] | undefined} required
@@ -146,6 +149,11 @@ const RULES = [
     usage: () => '--base applies to --mode manual only',
   },
   {
+    name: '--whole only in a manual run, without --base or mutate',
+    broken: (r) => Boolean(r.values.whole) && (r.mutate || r.mode !== 'manual' || r.values.base !== undefined),
+    usage: () => '--whole applies to --mode manual only, without --base or mutate',
+  },
+  {
     name: 'known --only checks',
     broken: (r) => checkNamesProblem(r.only) !== undefined,
     usage: (r) => `unknown check: ${checkNamesProblem(r.only)}`,
@@ -182,6 +190,7 @@ function parseFlags(argv) {
       options: {
         mode: { type: 'string' },
         base: { type: 'string' },
+        whole: { type: 'boolean' },
         repo: { type: 'string' },
         only: { type: 'string' },
         require: { type: 'string' },
