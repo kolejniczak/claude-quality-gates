@@ -104,3 +104,30 @@ export const WIRED_FILES = [
   ['.claude/settings.json', FRESH_SETTINGS],
   ['CLAUDE.md', `${CLAUDE_LINE}\n`],
 ];
+
+export const SHA = '0123456789abcdef0123456789abcdef01234567';
+/** The guard's hook entry, with the guard's arguments after its path. @param {string[]} args */
+export const guardHook = (...args) => ({
+  type: 'command',
+  command: 'node',
+  args: ['${CLAUDE_PROJECT_DIR}/.claude/hooks/quality-gates-guard.mjs', ...args],
+  timeout: 60,
+  onFailure: 'block',
+});
+
+/** The marketplace entry pinned to `ref`. @param {string} ref */
+export const marketplace = (ref) => ({ source: { source: 'git', url: 'https://github.com/kolejniczak/claude-quality-gates.git', ref } });
+
+/** settings.json as init writes it: two-space JSON with a final newline. @param {unknown} value */
+export const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+
+/** Settings wired to a plugin at `version` with the marketplace pinned to the commit `SHA`. @param {string} version */
+export const shaSettings = (version) =>
+  json({
+    extraKnownMarketplaces: { 'claude-quality-gates': marketplace(SHA) },
+    enabledPlugins: { 'quality-gates@claude-quality-gates': true },
+    hooks: {
+      SessionStart: [{ hooks: [guardHook('--expect-version', version, '--expect-ref', SHA)] }],
+      PreToolUse: [{ matcher: 'Bash', hooks: [guardHook('--expect-version', version, '--expect-ref', SHA)] }],
+    },
+  });

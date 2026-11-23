@@ -8,13 +8,13 @@ import { parseJson } from '../runner/json.mjs';
 import { entry, runLines } from './support/command-entry.mjs';
 import { GITLEAKS, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
+import { SHA, shaSettings } from './support/init-run.mjs';
 import { matching } from './support/match.mjs';
 import { pathEnv, pathTools } from './support/path-tools.mjs';
 
 const CHECK_USAGE = 'usage: /quality-gates:check [--base <ref>] [--only <check,...>] [--require <check,...>]';
 const MUTATE_USAGE = 'usage: /quality-gates:mutate [path | --all]';
 const INIT_USAGE = 'usage: /quality-gates:init [--ref <commit sha>] [--apply <id>]';
-const SHA = '0123456789abcdef0123456789abcdef01234567';
 
 /**
  * Run /quality-gates:check on gitleaks alone in a fresh gate repo, with durations and the run
@@ -153,6 +153,7 @@ describe('the entry, run from the repo Claude works in', () => {
       ].join('\n'),
     });
     expect(readFileSync(join(repo.root, '.claude', 'hooks', 'quality-gates-guard.mjs'), 'utf8')).toBe(readFileSync('guard/quality-gates-guard.mjs', 'utf8'));
-    expect(parseJson(readFileSync(join(repo.root, '.claude', 'settings.json'), 'utf8'))).toMatchObject({ extraKnownMarketplaces: { 'claude-quality-gates': { source: { ref: SHA } } } });
+    const { version } = /** @type {{ version: string }} */ (parseJson(readFileSync('.claude-plugin/plugin.json', 'utf8')));
+    expect(readFileSync(join(repo.root, '.claude', 'settings.json'), 'utf8')).toBe(shaSettings(version));
   });
 });

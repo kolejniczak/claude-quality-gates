@@ -91,7 +91,7 @@ const TEMPO_FILES = [
     '.env\r\n\r\n# Claude Code\r\n.claude/*\r\n!.claude/settings.json\r\n!.claude/quality-gates.json\r\n!.claude/hooks/\r\n.claude/hooks/*\r\n!.claude/hooks/quality-gates-guard.mjs\r\nsettings.local.json\r\n\r\n# quality-gates reports\r\n.metrics/\r\n',
   ],
   ['.editorconfig', EDITORCONFIG_DOTNET],
-  ...WIRED_FILES.slice(0, 2),
+  ...WIRED_FILES.filter(([path]) => path !== 'CLAUDE.md'),
   ['CLAUDE.md', `${TEMPO_CLAUDE}${CLAUDE_LINE}\n`],
 ];
 
@@ -372,7 +372,8 @@ const MIXED_FILES = [
     ),
   ],
   ['site/package.json', '{\n  "name": "site",\n  "dependencies": {\n    "jscpd": "5.4.2"\n  }\n}'],
-  ['web/package.json', '{\n\t"name": "web",\n\t"private": true,\n\t"devDependencies": {\n\t\t"vitest": "5.1.0",\n\t\t"jscpd": "5.4.2"\n\t}\n}\n'],  ...WIRED_FILES,
+  ['web/package.json', '{\n\t"name": "web",\n\t"private": true,\n\t"devDependencies": {\n\t\t"vitest": "5.1.0",\n\t\t"jscpd": "5.4.2"\n\t}\n}\n'],
+  ...WIRED_FILES,
 ];
 
 /** Every global tool on PATH, osv-scanner finding nothing. */

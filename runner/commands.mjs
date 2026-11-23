@@ -19,6 +19,7 @@ import { main } from './cli.mjs';
 import { errorMessage } from './exec.mjs';
 import { git } from './git.mjs';
 import { init } from './init/init.mjs';
+import { COMMIT_SHA } from './init/plugin-wiring.mjs';
 
 /**
  * A slash command: its fixed runner arguments, which the user's arguments follow; the flags the
@@ -83,7 +84,7 @@ function initRequest(args) {
     request[flag.slice(2)] = value;
   }
   const { ref } = request;
-  if (ref !== undefined && !/^[0-9a-f]{40}$/.test(ref)) return { usage: `--ref takes a full 40-character commit SHA, not ${ref}; the plugin's own tag is the default` };
+  if (ref !== undefined && !COMMIT_SHA.test(ref)) return { usage: `--ref takes a full 40-character commit SHA, not ${ref}; the plugin's own tag is the default` };
   return request;
 }
 

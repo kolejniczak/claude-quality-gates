@@ -15,7 +15,8 @@ const SHIPPED_GUARD = 'guard/quality-gates-guard.mjs';
 const SETTINGS_PATH = '.claude/settings.json';
 const CLAUDE_MD = 'CLAUDE.md';
 const GUARD_TIMEOUT_S = 60;
-const COMMIT_SHA = /^[0-9a-f]{40}$/;
+/** A full commit SHA, which init accepts in place of the plugin's tag. */
+export const COMMIT_SHA = /^[0-9a-f]{40}$/;
 
 export const REQUIRED_GATES_LINE =
   '- Quality gates are required here: Claude\'s git commit and git push go through the quality-gates plugin\'s checks. Do not work around a blocked commit or push; fix what the checks report. If a session says "quality gates NOT active", fix the plugin install before committing.';
@@ -39,7 +40,7 @@ export function readPlugin(root) {
 }
 
 /** @param {FileChange | undefined} change @returns {PlanPart} */
-const only = (change) => ({ changes: change ? [change] : [], notes: [] });
+const partOf = (change) => ({ changes: change ? [change] : [], notes: [] });
 
 /**
  * The guard as the plugin ships it; one that differs is an update, shown with its diff.
@@ -47,10 +48,10 @@ const only = (change) => ({ changes: change ? [change] : [], notes: [] });
  */
 export function guardPlan(repoRoot, plugin) {
   const before = readText(repoRoot, GUARD_PATH);
-  if (before === plugin.guard) return only(undefined);
-  if (before !== null) return only({ path: GUARD_PATH, before, after: plugin.guard, why: "update the install guard to the plugin's copy" });
+  if (before === plugin.guard) return partOf(undefined);
+  if (before !== null) return partOf({ path: GUARD_PATH, before, after: plugin.guard, why: "update the install guard to the plugin's copy" });
   const summary = `(a copy of the plugin's ${SHIPPED_GUARD}, ${linesOf(plugin.guard).length} lines)`;
-  return only({ path: GUARD_PATH, before, after: plugin.guard, why: "the install guard, a copy of the plugin's", summary });
+  return partOf({ path: GUARD_PATH, before, after: plugin.guard, why: "the install guard, a copy of the plugin's", summary });
 }
 
 /**
@@ -66,28 +67,26 @@ const guardHook = (plugin, ref) => ({
   onFailure: 'block',
 });
 
-/** @param {unknown} hook */
-const isGuardHook = (hook) => isObject(hook) && JSON.stringify([hook.command, hook.args]).includes('quality-gates-guard.mjs');
+/** Whether a hook entry runs the guard: its path is among the hook's arguments. @param {unknown} hook */
+const isGuardHook = (hook) => isObject(hook) && Array.isArray(hook.args) && hook.args.some((arg) => typeof arg === 'string' && arg.endsWith(GUARD_PATH));
+
+/** A hook group's hooks with every guard entry replaced by `hook`. @param {unknown} group @param {object} hook */
+function withGuard(group, hook) {
+  if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.some(isGuardHook)) return group;
+  return { ...group, hooks: /** @type {unknown[]} */ (group.hooks).map((h) => (isGuardHook(h) ? hook : h)) };
+}
 
 /**
- * Where the guard runs in a hook group with this matcher: its index in the group's hooks, or -1.
- * @param {unknown} group @param {string | undefined} matcher
- */
-const guardIndex = (group, matcher) => (isObject(group) && group.matcher === matcher && Array.isArray(group.hooks) ? group.hooks.findIndex(isGuardHook) : -1);
-
-/**
- * An event's hook groups with the guard in them: updated where it is, else in a group of its own
- * at the end.
+ * An event's hook groups with the guard in them: every registration updated where it is, whatever
+ * its matcher, else one in a group of its own at the end.
  * @param {Record<string, unknown>} hooks @param {string} event @param {string | undefined} matcher @param {object} hook
  */
 function wiredEvent(hooks, event, matcher, hook) {
   const value = hooks[event] ?? [];
   if (!Array.isArray(value)) throw new Error(`${SETTINGS_PATH}: hooks.${event} is not a list`);
   const groups = /** @type {unknown[]} */ (value);
-  const at = groups.findIndex((group) => guardIndex(group, matcher) >= 0);
-  if (at < 0) return [...groups, { ...(matcher ? { matcher } : {}), hooks: [hook] }];
-  const group = /** @type {{ hooks: unknown[] }} */ (groups[at]);
-  return groups.with(at, { ...group, hooks: group.hooks.with(guardIndex(group, matcher), hook) });
+  const updated = groups.map((group) => withGuard(group, hook));
+  return updated.some((group, at) => group !== groups[at]) ? updated : [...groups, { ...(matcher ? { matcher } : {}), hooks: [hook] }];
 }
 
 /** @param {unknown} value the settings' hooks @param {object} hook */
@@ -103,8 +102,8 @@ function wiredHooks(value, hook) {
  * @param {Record<string, unknown>} marketplace the settings' entry for the marketplace @param {Plugin} plugin @param {string | undefined} asked
  */
 function refFor(marketplace, plugin, asked) {
-  const pinned = objectAt(marketplace, 'source').ref;
   if (asked) return asked;
+  const pinned = objectAt(marketplace, 'source').ref;
   return typeof pinned === 'string' && COMMIT_SHA.test(pinned) ? pinned : `v${plugin.version}`;
 }
 
@@ -131,15 +130,16 @@ function wiredSettings(repoRoot, plugin, asked) {
 }
 
 /**
- * The committed settings wired to the plugin; settings init cannot read are a note.
+ * The committed settings wired to the plugin. Settings init cannot read stop init: left alone,
+ * they would leave the guard unregistered, and a session would not say the gates are off.
  * @param {string} repoRoot @param {Plugin} plugin @param {string | undefined} ref a ref asked for
  * @returns {PlanPart}
  */
 export function settingsPlan(repoRoot, plugin, ref) {
   try {
-    return only(wiredSettings(repoRoot, plugin, ref));
+    return partOf(wiredSettings(repoRoot, plugin, ref));
   } catch (e) {
-    return { changes: [], notes: [`${errorMessage(e)}: init leaves it alone`] };
+    throw new Error(`${errorMessage(e)}: init cannot wire the plugin into it, so it writes nothing; fix it and run init again`);
   }
 }
 
@@ -149,8 +149,8 @@ export function settingsPlan(repoRoot, plugin, ref) {
  */
 export function claudeMdPlan(repoRoot) {
   const before = readText(repoRoot, CLAUDE_MD);
-  if (before !== null && linesOf(before).includes(REQUIRED_GATES_LINE)) return only(undefined);
+  if (before !== null && linesOf(before).includes(REQUIRED_GATES_LINE)) return partOf(undefined);
   const eol = eolOf(before);
   const kept = before === null || before === '' || before.endsWith('\n') ? (before ?? '') : `${before}${eol}`;
-  return only({ path: CLAUDE_MD, before, after: `${kept}${REQUIRED_GATES_LINE}${eol}`, why: 'the required-gates line' });
+  return partOf({ path: CLAUDE_MD, before, after: `${kept}${REQUIRED_GATES_LINE}${eol}`, why: 'the required-gates line' });
 }

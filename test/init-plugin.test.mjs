@@ -7,26 +7,11 @@ import { describe, expect, test } from 'vitest';
 import { parseJson } from '../runner/json.mjs';
 import { osvTool } from './support/fake-tools.mjs';
 import { makeRepo } from './support/git-repo.mjs';
-import { CLAUDE_LINE, FAKE_GUARD, FRESH_SETTINGS, fakePlugin, previewId, runInit, WIRED_FILES } from './support/init-run.mjs';
+import { planId } from '../runner/init/init.mjs';
+import { CLAUDE_LINE, FAKE_GUARD, FRESH_SETTINGS, fakePlugin, guardHook, json, marketplace, previewId, runInit, SHA, shaSettings, WIRED_FILES } from './support/init-run.mjs';
 import { pathTools } from './support/path-tools.mjs';
 
 const GUARD = '.claude/hooks/quality-gates-guard.mjs';
-const SHA = '0123456789abcdef0123456789abcdef01234567';
-/** The guard's hook entry, with the guard's arguments after its path. @param {string[]} args */
-const guardHook = (...args) => ({
-  type: 'command',
-  command: 'node',
-  args: ['${CLAUDE_PROJECT_DIR}/.claude/hooks/quality-gates-guard.mjs', ...args],
-  timeout: 60,
-  onFailure: 'block',
-});
-
-/** The marketplace entry pinned to `ref`. @param {string} ref */
-const marketplace = (ref) => ({ source: { source: 'git', url: 'https://github.com/kolejniczak/claude-quality-gates.git', ref } });
-
-/** settings.json as init writes it: two-space JSON with a final newline. @param {unknown} value */
-const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
-
 /** A repo with no stack whose other init parts are done, plus `files`. @param {Record<string, string>} [files] */
 function repoWith(files = {}) {
   const repo = makeRepo('qg-init-plugin-');
@@ -107,15 +92,7 @@ describe('init wires a repo without settings to the plugin', () => {
 
 const OTHER_HOOK = { type: 'command', command: 'echo hi' };
 
-/** Settings wired to the fake plugin with the marketplace pinned to the commit SHA. */
-const SHA_SETTINGS = json({
-  extraKnownMarketplaces: { 'claude-quality-gates': marketplace(SHA) },
-  enabledPlugins: { 'quality-gates@claude-quality-gates': true },
-  hooks: {
-    SessionStart: [{ hooks: [guardHook('--expect-version', '1.2.3', '--expect-ref', SHA)] }],
-    PreToolUse: [{ matcher: 'Bash', hooks: [guardHook('--expect-version', '1.2.3', '--expect-ref', SHA)] }],
-  },
-});
+const SHA_SETTINGS = shaSettings('1.2.3');
 
 describe('init keeps every existing setting and hook', () => {
   test.each([
@@ -166,6 +143,23 @@ describe('init keeps every existing setting and hook', () => {
       }),
     },
     {
+      name: 'every registration is updated where it is, whatever its matcher, and none is added',
+      before: json({
+        hooks: {
+          SessionStart: [{ matcher: 'startup', hooks: [guardHook('--expect-version', '1.0.0')] }],
+          PreToolUse: [{ matcher: 'Bash', hooks: [guardHook('--expect-version', '1.0.0')] }, { matcher: 'Bash|Edit', hooks: [OTHER_HOOK, guardHook('--expect-version', '1.0.0')] }],
+        },
+      }),
+      after: json({
+        hooks: {
+          SessionStart: [{ matcher: 'startup', hooks: [guardHook('--expect-version', '1.2.3')] }],
+          PreToolUse: [{ matcher: 'Bash', hooks: [guardHook('--expect-version', '1.2.3')] }, { matcher: 'Bash|Edit', hooks: [OTHER_HOOK, guardHook('--expect-version', '1.2.3')] }],
+        },
+        extraKnownMarketplaces: { 'claude-quality-gates': marketplace('v1.2.3') },
+        enabledPlugins: { 'quality-gates@claude-quality-gates': true },
+      }),
+    },
+    {
       name: 'a commit SHA pinned by hand is kept, and the guard expects it',
       before: json({ extraKnownMarketplaces: { 'claude-quality-gates': marketplace(SHA) } }),
       after: SHA_SETTINGS,
@@ -185,21 +179,21 @@ describe('init keeps every existing setting and hook', () => {
   test('--ref pins a commit SHA in place of the tag; the apply line names it', async () => {
     const repo = repoWith();
     const { out } = await runInit(repo, noTools(), { ref: SHA });
-    expect(out.at(-1)).toMatch(new RegExp(`^To write these changes, run: /quality-gates:init --ref ${SHA} --apply [0-9a-f]{12}$`));
+    const planned = [[GUARD, FAKE_GUARD], ['.claude/settings.json', SHA_SETTINGS], ['CLAUDE.md', `${CLAUDE_LINE}\n`]].map(([path, after]) => ({ path, after, before: null, why: '' }));
+    expect(out.at(-1)).toBe(`To write these changes, run: /quality-gates:init --ref ${SHA} --apply ${planId(planned)}`);
     await applyTwice(repo, { ref: SHA });
     expect(read(repo, '.claude/settings.json')).toBe(SHA_SETTINGS);
   });
 
   test.each([
-    { name: 'not JSON', before: '{ nope', error: '.claude/settings.json is not valid JSON: Expected property name or \'}\' in JSON at position 2 (line 1 column 3)' },
+    { name: 'not JSON', before: '{ nope', error: ".claude/settings.json is not valid JSON: Expected property name or '}' in JSON at position 2 (line 1 column 3)" },
     { name: 'not an object', before: '[]\n', error: '.claude/settings.json is not a JSON object' },
     { name: 'hooks not an object', before: '{"hooks":[]}', error: '.claude/settings.json: hooks is not an object' },
     { name: 'an event not a list', before: '{"hooks":{"PreToolUse":{}}}', error: '.claude/settings.json: hooks.PreToolUse is not a list' },
-  ])('settings that are $name are left alone, with a note', async ({ before, error }) => {
-    const repo = repoWith({ ...Object.fromEntries(WIRED_FILES), '.claude/settings.json': before });
-    const { out } = await runInit(repo, noTools());
-    expect(changes(out)).toEqual(SET_UP);
-    expect(out.filter((line) => line.includes('settings.json'))).toEqual([`  ${error}: init leaves it alone`]);
+  ])('settings that are $name stop init, and nothing is written', async ({ before, error }) => {
+    const repo = repoWith({ '.claude/settings.json': before });
+    await expect(runInit(repo, noTools())).rejects.toThrow(new Error(`${error}: init cannot wire the plugin into it, so it writes nothing; fix it and run init again`));
+    expect(repo.git('status', '--porcelain', '--untracked-files=all')).toBe('');
   });
 });
 
