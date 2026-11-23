@@ -1,20 +1,13 @@
-import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { runnerArgv } from '../runner/commands.mjs';
+import { entry } from './support/command-entry.mjs';
 import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
 
-const ENTRY = resolve('runner/commands.mjs');
 const CHECK_USAGE = 'usage: /quality-gates:check [--base <ref>] [--only <check,...>] [--require <check,...>]';
 const MUTATE_USAGE = 'usage: /quality-gates:mutate [path | --all]';
-
-/** Run the plugin's command entry the way a skill's shell line does: from the repo, with argv. @param {string} cwd @param {string[]} args */
-function entry(cwd, args) {
-  const r = spawnSync(process.execPath, [ENTRY, ...args], { cwd, encoding: 'utf8' });
-  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
-}
 
 /**
  * Run /quality-gates:check on gitleaks alone in a fresh gate repo, with durations and the run
@@ -43,7 +36,7 @@ describe('what each command hands the runner', () => {
   });
 
   test('an unknown command is refused', () => {
-    expect(() => runnerArgv('audit', [])).toThrow(new Error('unknown command: audit; commands are check, mutate'));
+    expect(() => runnerArgv('bogus', [])).toThrow(new Error('unknown command: bogus; commands are check, mutate, audit, audit-after'));
   });
 });
 
@@ -63,7 +56,7 @@ describe('the entry, run from the repo Claude works in', () => {
 
   test('an unknown command exits 2 with the message', () => {
     const repo = gateRepo();
-    expect(entry(repo.root, ['audit'])).toEqual({ status: 2, stdout: '', stderr: 'unknown command: audit; commands are check, mutate\n' });
+    expect(entry(repo.root, ['bogus'])).toEqual({ status: 2, stdout: '', stderr: 'unknown command: bogus; commands are check, mutate, audit, audit-after\n' });
   });
 
   test('check runs the manual scope in the working directory, and a SKIP stays a SKIP with its reason', () => {
