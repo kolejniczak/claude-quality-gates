@@ -36,6 +36,22 @@ describe('the plugin and marketplace manifests', () => {
   });
 });
 
+describe('the hooks', () => {
+  test('every Bash command goes to the hook entry, and a crash or timeout blocks', () => {
+    expect(json('hooks/hooks.json')).toEqual({
+      description: 'The commit gate: every Bash command goes to the runner, which runs the commit checks when the command makes a git commit.',
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/runner/hook.mjs'], timeout: 3600, onFailure: 'block' }],
+          },
+        ],
+      },
+    });
+  });
+});
+
 describe('the skills', () => {
   test('the plugin ships audit, check, mutate and principles', () => {
     expect(readdirSync('skills').sort()).toEqual(['audit', 'check', 'mutate', 'principles']);
