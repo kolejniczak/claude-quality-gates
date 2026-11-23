@@ -135,7 +135,7 @@ version, is `ERROR`, and the message names the install command.
 
 | Tool | Version | Notes |
 |---|---|---|
-| gitleaks | 8.30.1 | Run with `--exit-code 2`, because gitleaks also exits 1 on its own errors. Stays until Betterleaks v2 ships stable (on 2026-11-17 the newest v2 was still rc.8). |
+| gitleaks | 8.30.1 | Run with `--exit-code 2`, because gitleaks also exits 1 on its own errors. Stays until Betterleaks v2 ships stable (on 2026-11-23 the newest v2 was still rc.9). |
 | osv-scanner | 2.7.1 | `scan source -r … --config … --format json --output-file …` |
 | jscpd | 5.4.2 | Through `npx --yes jscpd@5.4.2`: `--baseline-from-ref <merge-base> --fail-on-new-clones --fail-on-empty` |
 | semgrep | 1.185.0 | `pipx install semgrep==1.185.0`; the runner sets `PYTHONUTF8=1`. |
@@ -331,13 +331,15 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   timeout; those files are named as not scored. Files scored by delta are still read.
 - It is SKIP with a one-line notice when:
   - `cs` is missing;
-  - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset;
+  - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset
+    (signed out, cs 1.0.58 exits 1 there and prints nothing);
   - or any cs command prints `License check failed: [<status>] …`. That is how cs reports an
     invalid or expired licence or token.
 - The same prefix without a status (`could not reach CodeScene servers`, SSL errors) is a network
   problem, and `ERROR`, like any other cs error.
 - None of this cs behaviour is in CodeScene's docs. It comes from CodeScene's own MCP server,
-  which wraps cs, and it is proven here with fake tools only, since `cs` is not installed.
+  which wraps cs, and was checked against real cs 1.0.58 on tempo on 2026-11-23
+  ([running-on-tempo.md](docs/running-on-tempo.md), section 7).
 
 ## Semgrep (`semgrep`)
 
