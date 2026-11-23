@@ -28,6 +28,13 @@ export const NOT_COMMITS = [
   ['echo "unclosed'],
 ];
 
+/**
+ * The lines in NOT_COMMITS that push. The guard stops them as pushes (it stops any line that
+ * mentions git and push, until the push hook brings its own recognition and table); keep this next
+ * to NOT_COMMITS so a row that mentions push is added to both.
+ */
+export const NOT_COMMITS_THAT_PUSH = ['git push origin main'];
+
 /** Commits gated in the directories given. @type {[string, string[]][]} */
 export const GATED = [
   ['git commit -m "msg"', ['.']],

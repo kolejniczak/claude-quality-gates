@@ -3,18 +3,23 @@
 // .claude/hooks/quality-gates-guard.mjs (generated from this module and the commit recognition it
 // imports by tools/build-guard.mjs), and registers it in the repo's .claude/settings.json as
 //
-//   SessionStart          node <guard> --expect-version <version> [--expect-ref <ref>]
+//   SessionStart          node <guard> --expect-version <version> [--expect-ref <ref>] [--claude-timeout <s>]
 //   PreToolUse on Bash    the same
 //
 // The plugin is active when `claude plugin list --json` lists quality-gates@claude-quality-gates
-// enabled, without load errors and at the expected version, and the settings pin the
-// claude-quality-gates marketplace to the expected ref (by default v<version>). Otherwise it is NOT
-// active, and so is it when the check itself fails: no `claude`, output it cannot read, unreadable
-// settings or arguments. While active the guard says nothing and blocks nothing. While NOT active
-// it says so at session start (to the user and to Claude), and it blocks Claude's git commit and
-// git push (exit 2, the reason on stderr). It needs nothing but Node and imports nothing but Node.
+// enabled, without load errors, with its install folder and at the expected version, and the
+// settings enable it and pin the claude-quality-gates marketplace to the expected ref (by default
+// v<version>). Otherwise it is NOT active, and so is it when the check itself fails: no `claude`,
+// `claude` failing or not finishing in time (30 s by default; it and its children are killed),
+// output it cannot read, unreadable settings or arguments, a crash.
+//
+// While active the guard says nothing and blocks nothing. While NOT active it says so at session
+// start (to the user and to Claude), and it blocks Claude's git commit and git push (exit 2, the
+// reason on stderr). Hook input it cannot read is blocked only while NOT active: while active, the
+// plugin's own hook reads the same input and blocks it, so the guard need not, and it never blocks
+// while active. It needs nothing but Node and imports nothing but Node.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,10 +29,11 @@ import { recogniseCommit } from './commit-command.mjs';
 export const PLUGIN = 'quality-gates@claude-quality-gates';
 const MARKETPLACE = 'claude-quality-gates';
 const PLUGIN_LIST = '`claude plugin list --json`';
-const CLAUDE_TIMEOUT_MS = 30000;
+const DEFAULT_CLAUDE_TIMEOUT_S = 30;
 
 /** What the guard does: exit code, stdout and stderr. @typedef {{ code: 0 | 2, stdout: string, stderr: string }} GuardResult */
-/** @typedef {{ version: string, ref: string }} Expected */
+/** What the repo expects, from the guard's arguments. @typedef {{ version: string, ref: string, timeoutS: number }} Expected */
+/** One run of the check. @typedef {{ expected: Expected, projectDir: string, env: NodeJS.ProcessEnv }} Check */
 /** Why the plugin is NOT active. @typedef {{ problem: string }} Problem */
 /**
  * The hook input, as far as the guard needs it.
@@ -57,11 +63,11 @@ export function mentionsPush(command) {
 /**
  * The guard's answer to one hook input; a crash is NOT active too, said the same way.
  * @param {string[]} argv the guard's arguments @param {string} stdin the hook JSON @param {NodeJS.ProcessEnv} env
- * @returns {GuardResult}
+ * @returns {Promise<GuardResult>}
  */
-export function answerHook(argv, stdin, env) {
+export async function answerHook(argv, stdin, env) {
   try {
-    return runGuard(argv, stdin, env);
+    return await runGuard(argv, stdin, env);
   } catch (e) {
     const input = /** @type {GuardInput} */ ({ event: 'unreadable', cwd: undefined, problem: 'the guard crashed', ...safely(() => readInput(stdin)) });
     return answerNotActive(input, notActiveMessage([`the guard crashed: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`]));
@@ -82,12 +88,12 @@ function safely(compute) {
 
 /**
  * @param {string[]} argv @param {string} stdin @param {NodeJS.ProcessEnv} env
- * @returns {GuardResult}
+ * @returns {Promise<GuardResult>}
  */
-function runGuard(argv, stdin, env) {
+async function runGuard(argv, stdin, env) {
   const input = readInput(stdin);
   if (input.event === 'PreToolUse' && !guardsCommand(input.command)) return QUIET;
-  const problems = notActiveBecause(argv, env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), env);
+  const problems = await notActiveBecause(argv, env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), env);
   return problems.length === 0 ? QUIET : answerNotActive(input, notActiveMessage(problems));
 }
 
@@ -137,13 +143,7 @@ function readEvent(raw) {
  * @param {string} text
  * @returns {{ value: unknown } | undefined}
  */
-function readJson(text) {
-  try {
-    return { value: /** @type {unknown} */ (JSON.parse(text)) };
-  } catch {
-    return undefined;
-  }
-}
+const readJson = (text) => safely(() => ({ value: /** @type {unknown} */ (JSON.parse(text)) }));
 
 /**
  * The value at a path of keys in parsed JSON, or undefined where an object is missing.
@@ -158,42 +158,42 @@ const isRecord = (value) => typeof value === 'object' && value !== null && !Arra
 /**
  * Why the plugin is NOT active in the repo at `projectDir`; none when it is active.
  * @param {string[]} argv @param {string} projectDir @param {NodeJS.ProcessEnv} env
- * @returns {string[]}
+ * @returns {Promise<string[]>}
  */
-function notActiveBecause(argv, projectDir, env) {
+async function notActiveBecause(argv, projectDir, env) {
   const expected = readExpected(argv);
   if ('problem' in expected) return [expected.problem];
-  return [...pluginProblems(expected, projectDir, env), ...refProblems(expected, projectDir)];
+  const check = { expected, projectDir, env };
+  return [...(await pluginProblems(check)), ...settingsProblems(check)];
 }
 
 /**
- * The version and ref the repo expects, from the guard's arguments, or what is wrong with them.
+ * The version, ref and claude timeout the repo expects, from the guard's arguments, or what is wrong with them.
  * @param {string[]} argv
  * @returns {Expected | Problem}
  */
 function readExpected(argv) {
-  try {
-    const { values } = parseArgs({ args: argv, options: { 'expect-version': { type: 'string' }, 'expect-ref': { type: 'string' } } });
-    const version = values['expect-version'];
-    if (!version) return { problem: "the guard's arguments in .claude/settings.json give no --expect-version." };
-    return { version, ref: values['expect-ref'] ?? `v${version}` };
-  } catch (e) {
-    return { problem: `the guard's arguments in .claude/settings.json cannot be read: ${e instanceof Error ? e.message : String(e)}` };
-  }
+  const parsed = safely(() => parseArgs({ args: argv, options: { 'expect-version': { type: 'string' }, 'expect-ref': { type: 'string' }, 'claude-timeout': { type: 'string' } } }));
+  if (!parsed) return { problem: `the guard's arguments in .claude/settings.json cannot be read: ${argv.join(' ')}` };
+  const { 'expect-version': version, 'expect-ref': ref, 'claude-timeout': timeout = String(DEFAULT_CLAUDE_TIMEOUT_S) } = parsed.values;
+  if (!version) return { problem: "the guard's arguments in .claude/settings.json give no --expect-version." };
+  const timeoutS = Number(timeout);
+  if (!(timeoutS > 0)) return { problem: `the guard's arguments in .claude/settings.json give --claude-timeout ${timeout}, not a number of seconds.` };
+  return { version, ref: ref ?? `v${version}`, timeoutS };
 }
 
 /**
  * What is wrong with the installed plugin, from `claude plugin list --json`.
- * @param {Expected} expected @param {string} projectDir @param {NodeJS.ProcessEnv} env
- * @returns {string[]}
+ * @param {Check} check
+ * @returns {Promise<string[]>}
  */
-function pluginProblems(expected, projectDir, env) {
-  const installs = listInstalls(projectDir, env);
+async function pluginProblems(check) {
+  const installs = await listInstalls(check);
   if ('problem' in installs) return [installs.problem];
   if (installs.length === 0) return [`${PLUGIN} is not installed. Run \`claude plugin install ${PLUGIN}\`.`];
   const enabled = installs.filter((p) => p.enabled);
   if (enabled.length === 0) return [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN}\`.`];
-  return enabled.flatMap((p) => installProblems(p, expected));
+  return enabled.flatMap((p) => installProblems(p, check.expected));
 }
 
 /** @typedef {{ id: string, version: string, scope: unknown, enabled: boolean, installPath: string, errors: string[] }} PluginEntry */
@@ -215,26 +215,65 @@ function installProblems(plugin, expected) {
 
 /**
  * The plugin's installs, or why they cannot be listed.
- * @param {string} cwd @param {NodeJS.ProcessEnv} env
- * @returns {PluginEntry[] | Problem}
+ * @param {Check} check
+ * @returns {Promise<PluginEntry[] | Problem>}
  */
-function listInstalls(cwd, env) {
-  const claude = findOnPath('claude', env);
+async function listInstalls(check) {
+  const claude = findOnPath('claude', check.env);
   if (!claude) return { problem: '`claude` is not on PATH, so the guard cannot check the plugin.' };
-  const run = spawnClaude(claude, cwd, env);
-  if (run.error) return { problem: `${PLUGIN_LIST} did not run: ${run.error.message}` };
+  const run = await runClaude(claude, check);
+  if ('timedOut' in run) return { problem: `${PLUGIN_LIST} did not finish within ${check.expected.timeoutS} s.` };
+  if ('error' in run) return { problem: `${PLUGIN_LIST} did not run (${run.error}).` };
   if (run.status !== 0) return { problem: `${PLUGIN_LIST} failed (exit ${String(run.status)}): ${run.stderr.trim() || 'no error output'}` };
   return readInstalls(run.stdout);
 }
 
+/** @typedef {{ status: number | null, stdout: string, stderr: string } | { error: string } | { timedOut: true }} ClaudeRun */
+
 /**
- * Run `claude plugin list --json`: a .cmd or .bat launcher on Windows needs a shell.
- * @param {string} claude @param {string} cwd @param {NodeJS.ProcessEnv} env
+ * Run `claude plugin list --json` in the project dir. A .cmd or .bat launcher on Windows needs a
+ * shell. On timeout it and everything it started are killed, and the guard stops waiting for them.
+ * @param {string} claude @param {Check} check
+ * @returns {Promise<ClaudeRun>}
  */
-function spawnClaude(claude, cwd, env) {
-  const options = { cwd, env, encoding: /** @type {const} */ ('utf8'), timeout: CLAUDE_TIMEOUT_MS, windowsHide: true };
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(claude)) return spawnSync(`"${claude}" plugin list --json`, { ...options, shell: true });
-  return spawnSync(claude, ['plugin', 'list', '--json'], options);
+function runClaude(claude, check) {
+  const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(claude);
+  /** @type {import('node:child_process').SpawnOptionsWithStdioTuple<import('node:child_process').StdioNull, import('node:child_process').StdioPipe, import('node:child_process').StdioPipe>} */
+  const options = { cwd: check.projectDir, env: check.env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] };
+  const child = shell ? spawn(`"${claude}" plugin list --json`, { ...options, shell: true }) : spawn(claude, ['plugin', 'list', '--json'], options);
+  return new Promise((settle) => {
+    const out = { stdout: '', stderr: '' };
+    child.stdout.on('data', (/** @type {Buffer} */ chunk) => (out.stdout += chunk.toString('utf8')));
+    child.stderr.on('data', (/** @type {Buffer} */ chunk) => (out.stderr += chunk.toString('utf8')));
+    const timer = setTimeout(() => {
+      abandon(child);
+      settle({ timedOut: true });
+    }, check.expected.timeoutS * 1000);
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      settle({ error: String(/** @type {NodeJS.ErrnoException} */ (e).code) });
+    });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      settle({ status, ...out });
+    });
+  });
+}
+
+/**
+ * Kill a process and its children, and stop holding their pipes, so the guard can exit.
+ * @param {import('node:child_process').ChildProcess} child
+ */
+function abandon(child) {
+  const pid = child.pid ?? 0;
+  if (process.platform === 'win32') {
+    spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } else {
+    safely(() => process.kill(-pid, 'SIGKILL'));
+  }
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
 }
 
 /**
@@ -278,20 +317,28 @@ const isPluginEntry = (p) =>
   typeof p.version === 'string' &&
   typeof p.enabled === 'boolean' &&
   typeof p.installPath === 'string' &&
-  Array.isArray(p.errors) && p.errors.every((/** @type {unknown} */ e) => typeof e === 'string');
+  Array.isArray(p.errors) &&
+  p.errors.every((/** @type {unknown} */ e) => typeof e === 'string');
 
 /**
- * What is wrong with the marketplace ref the repo's settings pin.
- * @param {Expected} expected @param {string} projectDir
+ * What is wrong with the repo's committed settings: the plugin not enabled, or the marketplace ref.
+ * @param {Check} check
  * @returns {string[]}
  */
-function refProblems(expected, projectDir) {
+function settingsProblems({ expected, projectDir }) {
   const read = readSettings(join(projectDir, '.claude', 'settings.json'));
   if ('problem' in read) return [read.problem];
-  const ref = at(read.settings, ['extraKnownMarketplaces', MARKETPLACE, 'source', 'ref']);
-  if (typeof ref !== 'string') return [`.claude/settings.json pins no ref for the marketplace ${MARKETPLACE} (extraKnownMarketplaces.${MARKETPLACE}.source.ref).`];
-  if (ref !== expected.ref) return [`.claude/settings.json pins the marketplace ${MARKETPLACE} to ref ${ref}, but the guard expects ${expected.ref}.`];
-  return [];
+  const enabled = at(read.settings, ['enabledPlugins', PLUGIN]) === true;
+  return [enabled ? '' : `.claude/settings.json does not enable ${PLUGIN} (enabledPlugins).`, refProblem(at(read.settings, ['extraKnownMarketplaces', MARKETPLACE, 'source', 'ref']), expected)].filter(Boolean);
+}
+
+/**
+ * What is wrong with the marketplace ref the settings pin, if anything.
+ * @param {unknown} ref @param {Expected} expected
+ */
+function refProblem(ref, expected) {
+  if (typeof ref !== 'string') return `.claude/settings.json pins no ref for the marketplace ${MARKETPLACE} (extraKnownMarketplaces.${MARKETPLACE}.source.ref).`;
+  return ref === expected.ref ? '' : `.claude/settings.json pins the marketplace ${MARKETPLACE} to ref ${ref}, but the guard expects ${expected.ref}.`;
 }
 
 /**
@@ -311,7 +358,7 @@ function readSettings(file) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const result = answerHook(process.argv.slice(2), safely(() => readFileSync(0, 'utf8')) ?? '', process.env);
+  const result = await answerHook(process.argv.slice(2), safely(() => readFileSync(0, 'utf8')) ?? '', process.env);
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.code;

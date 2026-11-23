@@ -6,27 +6,33 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
+import { answerHook } from '../guard/quality-gates-guard.mjs';
 import { pathEnv, pathTools } from './support/path-tools.mjs';
 
 const GUARD = fileURLToPath(new URL('../guard/quality-gates-guard.mjs', import.meta.url));
 const PLUGIN = 'quality-gates@claude-quality-gates';
-/** The plugin's install folder: the guard checks it exists. Nothing writes to it. */
-const INSTALL_PATH = mkdtempSync(join(tmpdir(), 'qg-plugin-install-'));
-const NO_FOLDER = join(INSTALL_PATH, 'gone');
 
-/** The plugin's entry in `claude plugin list --json`, as Claude Code 2.1.330 prints it. @param {Record<string, unknown>} [changes] */
+/** A fresh, empty folder. @param {string} prefix */
+const freshDir = (prefix) => mkdtempSync(join(tmpdir(), prefix));
+
+/**
+ * The plugin's entry in `claude plugin list --json`, as Claude Code 2.1.330 prints it, with a
+ * fresh install folder (the guard checks it exists).
+ * @param {Record<string, unknown>} [changes]
+ */
 const installed = (changes = {}) => ({
   id: PLUGIN,
   version: '0.1.0',
   scope: 'project',
   enabled: true,
-  installPath: INSTALL_PATH,
+  installPath: freshDir('qg-plugin-install-'),
   installedAt: '2026-11-23T09:00:00.000Z',
   lastUpdated: '2026-11-23T09:00:00.000Z',
   projectEnabled: true,
   ...changes,
 });
 const OTHER = { id: 'codescene@codescene', version: '1.5.21', scope: 'user', enabled: true, installPath: 'C:\\cs', projectEnabled: false };
+const NO_FOLDER = join(freshDir('qg-plugin-gone-'), 'gone');
 
 /** A fake claude that answers `plugin list --json` with `body` and anything else with an error. @param {string} body */
 const claudeAnswering = (body) => `if (args.join(' ') !== 'plugin list --json') { console.error('unexpected: ' + args.join(' ')); process.exit(9); }
@@ -34,10 +40,10 @@ ${body}`;
 /** @param {unknown[]} plugins */
 const listing = (plugins) => claudeAnswering(`console.log(${JSON.stringify(JSON.stringify(plugins, null, 2))});`);
 
-/** A committed settings.json pinning the marketplace to `ref`. @param {string} ref */
-const pinned = (ref) => ({
+/** A committed settings.json pinning the marketplace to `ref`. @param {string} ref @param {boolean} [enabled] */
+const pinned = (ref, enabled = true) => ({
   extraKnownMarketplaces: { 'claude-quality-gates': { source: { source: 'github', repo: 'kolejniczak/claude-quality-gates', ref } } },
-  enabledPlugins: { [PLUGIN]: true },
+  enabledPlugins: { [PLUGIN]: enabled },
 });
 
 /** @param {string} cwd */
@@ -46,19 +52,26 @@ const sessionStart = (cwd) => JSON.stringify({ session_id: 's1', hook_event_name
 const bash = (command) => (cwd) => JSON.stringify({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
 
 /**
- * Run the guard in a fresh repo.
- * @param {{ claude?: string | null, settings?: unknown, input?: (cwd: string) => string, args?: string[] }} [options]
- *   claude: the fake claude's body (null: no claude on PATH); settings: .claude/settings.json (null: none;
- *   a string: written as it is)
+ * @typedef {object} GuardRun
+ * @property {string | null} [claude] the fake claude's body (null: no claude on PATH)
+ * @property {unknown} [settings] .claude/settings.json (null: none; a string: written as it is)
+ * @property {(cwd: string) => string} [input] the hook JSON for the repo
+ * @property {string[]} [args] the guard's arguments
+ * @property {(repo: string) => string} [projectDir] CLAUDE_PROJECT_DIR for the repo
  */
-function runGuard({ claude = listing([OTHER, installed()]), settings = pinned('v0.1.0'), input = sessionStart, args = ['--expect-version', '0.1.0'] } = {}) {
-  const repo = mkdtempSync(join(tmpdir(), 'qg-guard-'));
+
+/**
+ * Run the guard in a fresh repo.
+ * @param {GuardRun} [options]
+ */
+function runGuard({ claude = listing([OTHER, installed()]), settings = pinned('v0.1.0'), input = sessionStart, args = ['--expect-version', '0.1.0'], projectDir = (repo) => repo } = {}) {
+  const repo = freshDir('qg-guard-');
   mkdirSync(join(repo, '.claude'));
   if (settings !== null) writeFileSync(join(repo, '.claude', 'settings.json'), typeof settings === 'string' ? settings : JSON.stringify(settings, null, 2));
-  const bin = claude === null ? mkdtempSync(join(tmpdir(), 'qg-empty-path-')) : pathTools({ claude });
+  const bin = claude === null ? freshDir('qg-empty-path-') : pathTools({ claude });
   const run = spawnSync(process.execPath, [GUARD, ...args], {
     input: input(repo),
-    env: { ...pathEnv(bin), CLAUDE_PROJECT_DIR: repo },
+    env: { ...pathEnv(bin), CLAUDE_PROJECT_DIR: projectDir(repo) },
     encoding: 'utf8',
   });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
@@ -87,9 +100,16 @@ const sessionNotice = (message) => ({
   stderr: '',
 });
 
-const UNREADABLE = '`claude plugin list --json` printed output the guard cannot read:';
+test('the session-start notice, word for word', () => {
+  expect(runGuard({ claude: listing([OTHER]) }).stdout).toBe(
+    '{"systemMessage":"quality gates NOT active in this repo:\\n- quality-gates@claude-quality-gates is not installed. Run `claude plugin install quality-gates@claude-quality-gates`.\\nUntil this is fixed, Claude\'s git commit and git push are blocked here.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"quality gates NOT active in this repo:\\n- quality-gates@claude-quality-gates is not installed. Run `claude plugin install quality-gates@claude-quality-gates`.\\nUntil this is fixed, Claude\'s git commit and git push are blocked here."}}\n',
+  );
+});
 
-/** @type {[string, Parameters<typeof runGuard>[0], string[]][]} */
+const UNREADABLE = '`claude plugin list --json` printed output the guard cannot read:';
+const ARGS = "the guard's arguments in .claude/settings.json";
+
+/** @type {[string, GuardRun, string[]][]} */
 const NOT_ACTIVE_CASES = [
   ['not installed', { claude: listing([OTHER]) }, [`${PLUGIN} is not installed. Run \`claude plugin install ${PLUGIN}\`.`]],
   ['disabled', { claude: listing([installed({ enabled: false })]) }, [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN}\`.`]],
@@ -127,8 +147,14 @@ const NOT_ACTIVE_CASES = [
       '.claude/settings.json pins the marketplace claude-quality-gates to ref v0.0.9, but the guard expects v0.1.0.',
     ],
   ],
+  ['settings do not enable the plugin', { settings: pinned('v0.1.0', false) }, [`.claude/settings.json does not enable ${PLUGIN} (enabledPlugins).`]],
   ['claude missing', { claude: null }, ['`claude` is not on PATH, so the guard cannot check the plugin.']],
   ['claude fails', { claude: claudeAnswering("console.error('error: not logged in'); process.exit(1);") }, ['`claude plugin list --json` failed (exit 1): error: not logged in']],
+  [
+    'claude cannot start (no project folder)',
+    { projectDir: (repo) => join(repo, 'gone') },
+    ['`claude plugin list --json` did not run (ENOENT).', '.claude/settings.json is missing.'],
+  ],
   ['claude prints text', { claude: claudeAnswering("console.log('No plugins installed.');") }, [`${UNREADABLE} it is not JSON.`]],
   ['claude prints an object', { claude: claudeAnswering("console.log('{}');") }, [`${UNREADABLE} it is not a list of plugins with ids.`]],
   ['claude prints an entry without an id', { claude: listing([{ version: '0.1.0' }]) }, [`${UNREADABLE} it is not a list of plugins with ids.`]],
@@ -143,15 +169,31 @@ const NOT_ACTIVE_CASES = [
     [`${UNREADABLE} its entry for ${PLUGIN} has no string version, boolean enabled, string installPath or list of errors.`],
   ],
   ['no settings', { settings: null }, ['.claude/settings.json is missing.']],
-  ['settings without the marketplace', { settings: { enabledPlugins: { [PLUGIN]: true } } }, ['.claude/settings.json pins no ref for the marketplace claude-quality-gates (extraKnownMarketplaces.claude-quality-gates.source.ref).']],
+  [
+    'settings without the marketplace',
+    { settings: { enabledPlugins: { [PLUGIN]: true } } },
+    ['.claude/settings.json pins no ref for the marketplace claude-quality-gates (extraKnownMarketplaces.claude-quality-gates.source.ref).'],
+  ],
   ['settings that are not JSON', { settings: '{ "extraKnownMarketplaces": ' }, ['.claude/settings.json is not JSON.']],
-  ['no --expect-version', { args: [] }, ["the guard's arguments in .claude/settings.json give no --expect-version."]],
+  ['no --expect-version', { args: [] }, [`${ARGS} give no --expect-version.`]],
+  ['--expect-version without a value', { args: ['--expect-version'] }, [`${ARGS} cannot be read: --expect-version`]],
+  ['an unknown argument', { args: ['--expect-version', '0.1.0', '--strict'] }, [`${ARGS} cannot be read: --expect-version 0.1.0 --strict`]],
+  ['a timeout that is not a number', { args: ['--expect-version', '0.1.0', '--claude-timeout', 'soon'] }, [`${ARGS} give --claude-timeout soon, not a number of seconds.`]],
 ];
 
 describe('while the plugin is NOT active the guard says so at session start', () => {
   test.each(NOT_ACTIVE_CASES)('%s', (_, options, problems) => {
     expect(runGuard(options)).toEqual(sessionNotice(notActive(...problems)));
   });
+});
+
+test('a claude that hangs, and the process it started, are killed at the timeout', () => {
+  const hangs = claudeAnswering(`const { spawn } = await import('node:child_process');
+spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
+setTimeout(() => {}, 60000);`);
+  const started = Date.now();
+  const outcome = runGuard({ claude: hangs, args: ['--expect-version', '0.1.0', '--claude-timeout', '1'] });
+  expect({ outcome, quick: Date.now() - started < 20000 }).toEqual({ outcome: sessionNotice(notActive('`claude plugin list --json` did not finish within 1 s.')), quick: true });
 });
 
 const NOT_INSTALLED = { claude: listing([OTHER]) };
@@ -189,7 +231,8 @@ describe('hook input the guard cannot read', () => {
     );
   });
 
-  test('is quiet while active', () => {
+  // While active the plugin's own hook reads the same input and blocks it; the guard never blocks then.
+  test('is left to the plugin while active', () => {
     expect(runGuard({ input: () => 'git commit' })).toEqual(QUIET);
   });
 });
@@ -211,12 +254,10 @@ describe('a crash is NOT active, said the same way', () => {
     ['on a commit', bash('git commit -m x')('.'), blocked('quality-gates guard blocked this command.', message)],
     ['on bad input', 'git commit', blocked('quality-gates guard cannot read the hook input (it is not JSON), so it blocks.', message)],
   ])('%s', async (_, stdin, outcome) => {
-    const { answerHook } = await import('../guard/quality-gates-guard.mjs');
-    expect(answerHook(['--expect-version', '0.1.0'], stdin, env)).toEqual(asAnswer(outcome));
+    expect(await answerHook(['--expect-version', '0.1.0'], stdin, env)).toEqual(asAnswer(outcome));
   });
 
   test('a command the guard does not stop goes through without reading the environment', async () => {
-    const { answerHook } = await import('../guard/quality-gates-guard.mjs');
-    expect(answerHook([], bash('npm test')('.'), env)).toEqual(asAnswer(QUIET));
+    expect(await answerHook([], bash('npm test')('.'), env)).toEqual(asAnswer(QUIET));
   });
 });

@@ -4,7 +4,9 @@
 //
 //   node tools/build-guard.mjs      writes guard/quality-gates-guard.mjs
 //
-// test/guard-bundle.test.mjs fails when the committed guard is not what this builds.
+// The build stops rather than write a guard that would break when it runs: a relative import or
+// re-export of a module it does not inline, or two inlined modules declaring the same top-level
+// name. test/guard-bundle.test.mjs fails when the committed guard is not what this builds.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -23,26 +25,48 @@ const HEADER = `#!/usr/bin/env node
  * @param {string} root the repo root
  */
 export function buildGuard(root) {
-  const parts = GUARD_SOURCES.map((source) => `\n// ---- ${source} ----\n\n${withoutRelativeImports(readFileSync(join(root, source), 'utf8'))}`);
-  return HEADER + parts.join('');
+  const texts = GUARD_SOURCES.map((source) => withoutRelativeImports(readFileSync(join(root, source), 'utf8')));
+  refuseClashingNames(texts);
+  return HEADER + texts.map((text, i) => `\n// ---- ${GUARD_SOURCES[i]} ----\n\n${text}`).join('');
 }
 
 /**
- * A module's text without its imports of sibling modules, which the guard inlines: the import
- * statements, and the JSDoc typedefs that import a type under its own name.
+ * A module's text without its links to sibling modules, which the guard inlines: import
+ * statements are dropped, a JSDoc typedef that imports a type under its own name is dropped, and
+ * any other JSDoc type import names the type alone.
  * @param {string} text
  */
 const withoutRelativeImports = (text) =>
-  text.replace(/^import [^;]* from '\.\/([^']+)';\n/gm, inlined).replace(/^ \* @typedef \{import\('\.\/[^']+'\)\.(\w+)\} \1\n/gm, '');
+  text
+    .replace(/^(?:import|export) [^;]* from '\.\/([^']+)';\n/gm, dropInlinedImport)
+    .replace(/^ \* @typedef \{import\('\.\/[^']+'\)\.(\w+)\} \1\n/gm, '')
+    .replace(/import\('\.\/[^']+'\)\./g, '');
 
 /**
- * Drop an import of a module the guard inlines. Any other relative import would be lost from the
- * one file, so it stops the build.
+ * Drop an import of a module the guard inlines. A re-export, or an import of a module it does not
+ * inline, would be lost from the one file, so it stops the build.
  * @param {string} statement @param {string} module the imported file, relative to runner/
  */
-function inlined(statement, module) {
+function dropInlinedImport(statement, module) {
+  if (statement.startsWith('export')) throw new Error(`the guard cannot inline a re-export: ${statement.trim()}`);
   if (!GUARD_SOURCES.includes(`runner/${module}`)) throw new Error(`the guard imports runner/${module}, which is not in GUARD_SOURCES: ${statement.trim()}`);
   return '';
+}
+
+/**
+ * Stop when two modules declare the same top-level name: in one file it would not load.
+ * @param {string[]} texts the modules' texts, in GUARD_SOURCES order
+ */
+function refuseClashingNames(texts) {
+  /** @type {Map<string, string>} */
+  const declaredIn = new Map();
+  texts.forEach((text, i) => {
+    for (const [, name] of text.matchAll(/^(?:export )?(?:async )?(?:const|let|var|class|function\*?) (\w+)/gm)) {
+      const earlier = declaredIn.get(name);
+      if (earlier) throw new Error(`${GUARD_SOURCES[i]} and ${earlier} both declare ${name}, so the guard cannot inline them into one file`);
+      declaredIn.set(name, GUARD_SOURCES[i]);
+    }
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
