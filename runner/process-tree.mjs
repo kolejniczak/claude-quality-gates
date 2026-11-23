@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** How long taskkill or a process-table listing may take before it counts as failed. */
-const TOOL_TIMEOUT_MS = 10000;
+export const TOOL_TIMEOUT_MS = 10000;
 
 /**
  * One process in the table; `created` is 0 when the listing has no creation time.
