@@ -1,0 +1,7 @@
+{
+  "name": "quality-gates",
+  "version": "0.0.0",
+  "description": "Quality gates for Claude: checks before commit and push, mutation testing, and the principles skill.",
+  "author": { "name": "Krzysztof Olejniczak" },
+  "repository": "https://github.com/kolejniczak/claude-quality-gates"
+}
