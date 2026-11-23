@@ -571,28 +571,28 @@ describe('init where the repo has some of it already', () => {
     ]);
   });
 
-  test('a rule other than one for all of .claude/ is left alone, with a note per file it ignores', async () => {
-    const repo = solutionRepo({ '.gitignore': '*.json\n.metrics/\n', '.editorconfig': EDITORCONFIG_DOTNET, '.config/dotnet-tools.json': TEMPO_MANIFEST });
-    const { out } = await runInit(repo, allTools());
+  test.each([
+    {
+      name: 'a rule other than one for all of .claude/ is left alone, with a note per file it ignores',
+      gitignore: '*.json\n.metrics/\n',
+      notes: [
+        '  .claude/settings.json is ignored by .gitignore:1 (*.json): init cannot un-ignore it; change that rule by hand',
+        '  .claude/quality-gates.json is ignored by .gitignore:1 (*.json): init cannot un-ignore it; change that rule by hand',
+      ],
+    },
+    {
+      name: 'un-ignore lines in the wrong order are a note, not a change',
+      gitignore: '!.claude/settings.json\n!.claude/quality-gates.json\n!.claude/hooks/\n.claude/hooks/*\n!.claude/hooks/quality-gates-guard.mjs\n.claude/*\n.metrics/\n',
+      notes: [
+        '  .claude/settings.json is ignored by .gitignore:6 (.claude/*) although the un-ignore lines are there: put them after it',
+        '  .claude/quality-gates.json is ignored by .gitignore:6 (.claude/*) although the un-ignore lines are there: put them after it',
+        '  .claude/hooks/quality-gates-guard.mjs is ignored by .gitignore:6 (.claude/*) although the un-ignore lines are there: put them after it',
+      ],
+    },
+  ])('$name', async ({ gitignore, notes }) => {
+    const { out } = await runInit(setUpRepo({ '.gitignore': gitignore }), allTools());
     expect(section(out, 'changes')).toEqual(['changes', "  create  .claude/quality-gates.json: the gates' config, for the stacks above"]);
-    expect(section(out, 'notes')).toEqual([
-      'notes',
-      '  .claude/settings.json is ignored by .gitignore:1 (*.json): init cannot un-ignore it; change that rule by hand',
-      '  .claude/quality-gates.json is ignored by .gitignore:1 (*.json): init cannot un-ignore it; change that rule by hand',
-    ]);
-  });
-
-  test('un-ignore lines in the wrong order are a note, not a change', async () => {
-    const gitignore = '!.claude/settings.json\n!.claude/quality-gates.json\n!.claude/hooks/\n.claude/hooks/*\n!.claude/hooks/quality-gates-guard.mjs\n.claude/*\n.metrics/\n';
-    const repo = solutionRepo({ '.gitignore': gitignore, '.editorconfig': EDITORCONFIG_DOTNET, '.config/dotnet-tools.json': TEMPO_MANIFEST });
-    const { out } = await runInit(repo, allTools());
-    expect(section(out, 'changes')).toEqual(['changes', "  create  .claude/quality-gates.json: the gates' config, for the stacks above"]);
-    expect(section(out, 'notes')).toEqual([
-      'notes',
-      '  .claude/settings.json is ignored by .gitignore:6 (.claude/*) although the un-ignore lines are there: put them after it',
-      '  .claude/quality-gates.json is ignored by .gitignore:6 (.claude/*) although the un-ignore lines are there: put them after it',
-      '  .claude/hooks/quality-gates-guard.mjs is ignored by .gitignore:6 (.claude/*) although the un-ignore lines are there: put them after it',
-    ]);
+    expect(section(out, 'notes')).toEqual(['notes', ...notes]);
   });
 });
 
