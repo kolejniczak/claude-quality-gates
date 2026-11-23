@@ -10,7 +10,7 @@
 // An argument that would change what the command is (another mode, another repo) is refused. An
 // unknown command exits 2. audit and audit-after are the runner's part of the audit (audit.mjs).
 // init does not run the runner: it previews the repo's set-up, or with --apply <id> writes what
-// that preview showed.
+// that preview showed; --ref <sha> pins the plugin's marketplace to a commit in place of its tag.
 
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -44,7 +44,9 @@ const COMMANDS = {
   },
 };
 
-const INIT_USAGE = 'usage: /quality-gates:init [--apply <id>]';
+const INIT_USAGE = 'usage: /quality-gates:init [--ref <commit sha>] [--apply <id>]';
+/** init's flags, each with the value it needs. */
+const INIT_FLAGS = /** @type {Record<string, string>} */ ({ '--apply': 'the id the preview printed', '--ref': 'a full commit SHA' });
 
 /**
  * The commands that are not a runner run with fixed arguments: the audit's, which run more than
@@ -66,15 +68,23 @@ function lookup(command) {
 }
 
 /**
- * What init's arguments ask for: a preview (no argument) or applying the preview with an id.
- * @param {string[]} args @returns {{ apply?: string } | { usage: string }}
+ * What init's arguments ask for: a preview, or applying the preview with an id; either with the
+ * marketplace pinned to a commit SHA in place of the plugin's tag.
+ * @param {string[]} args @returns {{ apply?: string, ref?: string } | { usage: string }}
  */
 function initRequest(args) {
-  const [first, id, ...rest] = args;
-  if (first === undefined) return {};
-  if (first !== '--apply') return { usage: `unexpected argument: ${first}` };
-  if (id === undefined) return { usage: '--apply needs the id the preview printed' };
-  return rest.length ? { usage: `unexpected argument: ${rest[0]}` } : { apply: id };
+  /** @type {Record<string, string>} */
+  const request = {};
+  for (let at = 0; at < args.length; at += 2) {
+    const [flag, value] = [args[at], args[at + 1]];
+    if (!Object.hasOwn(INIT_FLAGS, flag)) return { usage: `unexpected argument: ${flag}` };
+    if (value === undefined) return { usage: `${flag} needs ${INIT_FLAGS[flag]}` };
+    if (Object.hasOwn(request, flag.slice(2))) return { usage: `${flag} is given twice` };
+    request[flag.slice(2)] = value;
+  }
+  const { ref } = request;
+  if (ref !== undefined && !/^[0-9a-f]{40}$/.test(ref)) return { usage: `--ref takes a full 40-character commit SHA, not ${ref}; the plugin's own tag is the default` };
+  return request;
 }
 
 /**
@@ -93,7 +103,7 @@ async function runInit(args, log) {
     log(`init runs in a git repo; ${process.cwd()} is in none\n${INIT_USAGE}`);
     return 0;
   }
-  await init({ repoRoot: resolve(top.stdout.trim()), apply: request.apply, env: process.env, now: () => new Date(), log });
+  await init({ repoRoot: resolve(top.stdout.trim()), apply: request.apply, ref: request.ref, env: process.env, now: () => new Date(), log });
   return 0;
 }
 

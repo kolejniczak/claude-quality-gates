@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ConfigError, loadConfig } from '../config.mjs';
 import { errorMessage, findOnPath, PINNED } from '../exec.mjs';
 import { trackedFiles } from '../git.mjs';
@@ -14,16 +15,22 @@ import { unifiedDiff } from './diff.mjs';
 import { editorconfigPlan } from './editorconfig.mjs';
 import { gitignorePlan } from './gitignore.mjs';
 import { osvAdoption } from './osv-adoption.mjs';
+import { claudeMdPlan, guardPlan, readPlugin, settingsPlan } from './plugin-wiring.mjs';
 import { toolPinPlan } from './tool-pins.mjs';
 
 const CONFIG_PATH = '.claude/quality-gates.json';
 const DEFAULT_OUTPUT = '.metrics/quality-gates';
 const GLOBAL_TOOLS = /** @type {const} */ (['gitleaks', 'osv-scanner', 'semgrep', 'cs']);
+/** The plugin this init belongs to: two folders up from runner/init. */
+const PLUGIN_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 /**
  * @typedef {import('./text-file.mjs').FileChange} FileChange
  * @typedef {import('./detect.mjs').Stacks} Stacks
- * @typedef {{ repoRoot: string, apply?: string, env: NodeJS.ProcessEnv, now: () => Date, log: (line: string) => void }} InitInput
+ * @typedef {{
+ *   repoRoot: string, apply?: string, ref?: string, plugin?: string,
+ *   env: NodeJS.ProcessEnv, now: () => Date, log: (line: string) => void,
+ * }} InitInput `ref`: the marketplace ref to pin (a commit SHA); `plugin`: the plugin's folder, by default this one
  * @typedef {{
  *   stacks: Stacks, source: string, changes: FileChange[], notes: string[], outputDir: string,
  *   osv: { paths: string[], config: string }, tools: Record<string, { command: string[] }>,
@@ -58,15 +65,17 @@ function configPlan(repoRoot, stacks) {
 
 /**
  * Everything init would change in the repo, and what it notices but leaves alone.
- * @param {string} repoRoot @returns {Plan}
+ * @param {InitInput} input @returns {Plan}
  */
-function planFor(repoRoot) {
+function planFor({ repoRoot, plugin: pluginRoot = PLUGIN_ROOT, ref }) {
+  const plugin = readPlugin(pluginRoot);
   const detected = detectStacks(trackedFiles(repoRoot));
   const current = currentConfig(repoRoot);
   const stacks = current.config?.stacks ?? detected.stacks;
   const outputDir = current.config?.outputDir ?? DEFAULT_OUTPUT;
   const osvPolicy = current.config?.checks['osv-scanner'];
   const parts = [configPlan(repoRoot, detected.stacks), gitignorePlan(repoRoot, outputDir), editorconfigPlan(repoRoot, stacks), toolPinPlan(repoRoot, stacks)];
+  parts.push(guardPlan(repoRoot, plugin), settingsPlan(repoRoot, plugin, ref), claudeMdPlan(repoRoot));
   return {
     stacks,
     source: current.config ? `from ${CONFIG_PATH}` : 'detected',
@@ -90,6 +99,9 @@ function stackLines(stacks) {
   ];
   return lines.length ? lines : ['  none'];
 }
+
+/** A change's diff, or its summary where the preview gives one. @param {FileChange} c */
+const diffOf = (c) => (c.summary ? ['--- /dev/null', `+++ b/${c.path}`, `  ${c.summary}`] : unifiedDiff(c.path, c.before, c.after));
 
 /** @param {FileChange[]} changes */
 function changeLines(changes) {
@@ -119,7 +131,7 @@ function preview(plan, adoption, input) {
     '',
     'changes',
     ...changeLines(plan.changes),
-    ...plan.changes.flatMap((c) => ['', ...unifiedDiff(c.path, c.before, c.after)]),
+    ...plan.changes.flatMap((c) => ['', ...diffOf(c)]),
     ...(plan.notes.length ? ['', 'notes', ...plan.notes.map((n) => `  ${n}`)] : []),
     '',
     'global tools',
@@ -127,7 +139,7 @@ function preview(plan, adoption, input) {
     '',
     title,
     ...report.map((line) => `  ${line}`),
-    ...(plan.changes.length ? ['', `To write these changes, run: /quality-gates:init --apply ${planId(plan.changes)}`] : []),
+    ...(plan.changes.length ? ['', `To write these changes, run: /quality-gates:init ${input.ref ? `--ref ${input.ref} ` : ''}--apply ${planId(plan.changes)}`] : []),
   ];
 }
 
@@ -151,7 +163,7 @@ function write(plan, adoption, repoRoot) {
  * @returns {Promise<number>} 0, or 1 when `apply` names another plan
  */
 export async function init(input) {
-  const plan = planFor(input.repoRoot);
+  const plan = planFor(input);
   const adoption = await osvAdoption({
     repoRoot: input.repoRoot,
     paths: plan.osv.paths,

@@ -96,7 +96,7 @@ describe('the skills', () => {
       frontmatter: [
         'name: init',
         "description: Set this repo up for the quality gates. Shows every change as a preview and a diff; writes only with --apply and the preview's id.",
-        'argument-hint: "[--apply <id>]"',
+        'argument-hint: "[--ref <commit sha>] [--apply <id>]"',
         'disable-model-invocation: true',
         'allowed-tools: Bash(node:*)',
       ],

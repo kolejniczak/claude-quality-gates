@@ -3,10 +3,13 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { errorMessage } from '../exec.mjs';
+import { isObject, parseJson } from '../json.mjs';
 
 /**
- * A file init plans to create or change: its text before (null: it does not exist) and after.
- * @typedef {{ path: string, before: string | null, after: string, why: string }} FileChange
+ * A file init plans to create or change: its text before (null: it does not exist) and after, and
+ * what the preview shows in place of the diff, if not the diff.
+ * @typedef {{ path: string, before: string | null, after: string, why: string, summary?: string }} FileChange
  * @typedef {{ changes: FileChange[], notes: string[] }} PlanPart what one part of init proposes, and
  *   what it notices but leaves alone
  */
@@ -42,3 +45,30 @@ export function jsonLike(before, value) {
   const text = JSON.stringify(value, null, indent).replaceAll('\n', eol);
   return finalNewline ? `${text}${eol}` : text;
 }
+
+/** @param {string} text @param {string} path @returns {unknown} */
+function parseNamed(text, path) {
+  try {
+    return parseJson(text);
+  } catch (e) {
+    throw new Error(`${path} is not valid JSON: ${errorMessage(e)}`);
+  }
+}
+
+/**
+ * A JSON object file, parsed; a file that does not exist is `empty`.
+ * @param {string | null} text @param {string} path @param {Record<string, unknown>} [empty]
+ * @returns {Record<string, unknown>}
+ */
+export function readObject(text, path, empty = {}) {
+  if (text === null) return empty;
+  const value = parseNamed(text, path);
+  if (!isObject(value)) throw new Error(`${path} is not a JSON object`);
+  return value;
+}
+
+/** The object at `key`, or an empty one. @param {Record<string, unknown>} value @param {string} key @returns {Record<string, unknown>} */
+export const objectAt = (value, key) => {
+  const found = value[key];
+  return isObject(found) ? found : {};
+};
