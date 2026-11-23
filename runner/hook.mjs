@@ -134,20 +134,55 @@ function repoRoot({ mode, dir, sources }) {
   const verb = mode === 'commit' ? 'commits in' : 'pushes from';
   if (!top.ok) return block(`quality-gates blocked this ${mode}: ${dir} is not in a git work tree, so the gate cannot tell which repo it ${verb}.`);
   const root = resolve(top.stdout.trim());
-  const other = otherThanHead(root, sources);
-  if (other === undefined) return root;
-  return block(
-    `quality-gates refused this push: \`git push\` sends ${other}, which is not HEAD in ${root}, so the gate cannot check what is pushed: it checks the commits HEAD adds. Check out ${other} and push from there.`,
-  );
+  const problem = mode === 'push' ? pushProblem(root, sources) : undefined;
+  return problem === undefined ? root : block(`quality-gates refused this push: ${problem}`);
 }
 
 /**
- * The first ref a push sends that does not name HEAD's commit; undefined when each does.
+ * Why the gate cannot check a push from this repo of these refs: the repo's config makes it send
+ * more than HEAD, or a ref is not HEAD's commit; undefined when it can.
+ * @param {string} root @param {string[]} sources
+ */
+function pushProblem(root, sources) {
+  const setting = widePushSetting(root);
+  if (setting) {
+    return `the git config of ${root} sets ${setting.key} ${setting.value}, so \`git push\` sends more than HEAD and the gate cannot check what is pushed: it checks the commits HEAD adds. Unset it (\`git config --unset ${setting.key}\`) to push through the gate.`;
+  }
+  const other = otherThanHead(root, sources);
+  if (other === undefined) return undefined;
+  return `\`git push\` sends ${other}, which is not HEAD in ${root}, so the gate cannot check what is pushed: it checks the commits HEAD adds. Check out ${other} and push from there.`;
+}
+
+/**
+ * A setting in the repo's git config that makes a push send more than HEAD: push.default
+ * matching, a remote's push refspecs, or a mirror remote.
+ * @param {string} root
+ */
+function widePushSetting(root) {
+  const listed = git(root, ['config', '--get-regexp', '^(push\\.default|remote\\..+\\.(push|mirror))$'], { allowFail: true });
+  const settings = listed.stdout.split('\n').filter(Boolean).map((line) => {
+    const space = line.indexOf(' ');
+    return { key: line.slice(0, space), value: line.slice(space + 1) };
+  });
+  return settings.find(sendsMoreThanHead);
+}
+
+/** @param {{ key: string, value: string }} setting */
+const sendsMoreThanHead = ({ key, value }) =>
+  key.endsWith('.push') || (key === 'push.default' ? value === 'matching' : value === 'true');
+
+/**
+ * The first ref a push sends that does not name HEAD's commit (or names no commit); undefined when each is HEAD.
  * @param {string} root @param {string[]} sources
  */
 function otherThanHead(root, sources) {
+  const named = sources.filter((source) => source !== 'HEAD');
+  if (named.length === 0) return undefined;
   const head = revParse(root, 'HEAD');
-  return sources.find((source) => source !== 'HEAD' && revParse(root, source) !== head);
+  return named.find((source) => {
+    const commit = revParse(root, source);
+    return commit === null || commit !== head;
+  });
 }
 
 /** Read all of stdin. */

@@ -21,11 +21,12 @@ import { Unparsable } from './shell-words.mjs';
 /** @type {import('./git-line.mjs').GitRule<Push>} */
 const PUSH = {
   subcommand: 'push',
-  keeps: new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'cat-file', 'describe', 'blame', 'grep', 'shortlog', 'reflog', 'fetch', 'tag', 'push']),
+  keeps: new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'cat-file', 'describe', 'blame', 'grep', 'shortlog', 'reflog', 'push']),
   what: 'pushed',
   changedFirst: (earlier) =>
     `\`git ${earlier}\` runs before \`git push\` in this command, so the gate would check commits that are not the ones pushed. Run \`git ${earlier}\` on its own first, then \`git push\`.`,
   read: (call) => {
+    refusePushConfig(call.config);
     const sources = pushedSources(call.args);
     return sources && { dir: call.dir, sources };
   },
@@ -54,12 +55,12 @@ const kinds = (names, kind) => Object.fromEntries(names.map((name) => [name, kin
 const SHORT_KINDS = { ...kinds(['o'], 'value'), ...kinds(['u', 'f', 'q', 'v', '4', '6'], 'flag'), ...kinds(['n', 'd'], 'nothing') };
 /** The long options, in the order an abbreviation is matched: those that refuse first, then those that send nothing. */
 const LONG_KINDS = {
-  ...kinds(['--all', '--branches', '--mirror'], 'more'),
+  ...kinds(['--all', '--branches', '--mirror', '--tags'], 'more'),
   ...kinds(['--dry-run', '--delete'], 'nothing'),
   ...kinds(['--push-option', '--repo', '--receive-pack', '--exec'], 'value'),
   ...kinds(
     [
-      '--set-upstream', '--force', '--force-with-lease', '--force-if-includes', '--tags', '--follow-tags', '--no-follow-tags', '--atomic',
+      '--set-upstream', '--force', '--force-with-lease', '--force-if-includes', '--follow-tags', '--no-follow-tags', '--atomic',
       '--no-atomic', '--porcelain', '--quiet', '--verbose', '--progress', '--no-progress', '--verify', '--no-verify', '--thin', '--no-thin',
       '--signed', '--no-signed', '--recurse-submodules', '--no-recurse-submodules', '--no-force-with-lease', '--ipv4', '--ipv6', '--prune',
     ],
@@ -124,6 +125,7 @@ function readLongPushOption(read, args, i) {
   const name = fullLongOption(given, LONG_NAMES);
   const kind = optionKind(LONG_KINDS, name, args[i]);
   if (kind === 'more') throw pushesMore(name);
+  if (pushesSubmodules(name, attached)) throw pushesMore(`${name}=${attached}`);
   return takesValue(read, kind) && attached === undefined ? i + 2 : i + 1;
 }
 
@@ -184,6 +186,23 @@ function refspecSource(refspec) {
   const source = refspec.replace(/^\+/, '').split(':')[0];
   return source === '' ? [] : [source];
 }
+
+/** Config keys that change what a push sends: push.default, and a remote's push refspecs and mirror flag. */
+const PUSH_CONFIG = /^(?:push\.default|remote\..+\.(?:push|mirror))$/;
+
+/**
+ * Refuse a push whose -c settings change what it sends.
+ * @param {string[]} keys the keys set with -c, in lower case
+ */
+export function refusePushConfig(keys) {
+  const key = keys.find((k) => PUSH_CONFIG.test(k));
+  if (key) {
+    throw new Refusal(`\`-c ${key}\` changes what \`git push\` sends, so the gate cannot check what is pushed. Run \`git push\` without it.`);
+  }
+}
+
+/** Whether --recurse-submodules with this value pushes submodule commits. @param {string} name @param {string | undefined} value */
+const pushesSubmodules = (name, value) => name === '--recurse-submodules' && (value === 'on-demand' || value === 'only');
 
 /** @param {string} what */
 const pushesMore = (what) =>

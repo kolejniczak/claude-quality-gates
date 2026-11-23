@@ -118,6 +118,28 @@ describe('a push', () => {
     expect(run.repo.calls('gitleaks')).toEqual([]);
   });
 
+  test('of a ref that names no commit is refused', () => {
+    const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    expect(hook(bashInput('git push origin nosuch', run.repo.root))).toEqual(
+      refused(`\`git push\` sends nosuch, which is not HEAD in ${run.top}, so the gate cannot check what is pushed: it checks the commits HEAD adds. Check out nosuch and push from there.`),
+    );
+  });
+
+  test.each([
+    ['push.default', 'matching'],
+    ['remote.origin.push', 'refs/heads/*:refs/heads/*'],
+    ['remote.origin.mirror', 'true'],
+  ])('from a repo whose git config sets %s %s is refused, and nothing is checked', (key, value) => {
+    const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    run.repo.git('config', key, value);
+    expect(hook(bashInput('git push', run.repo.root))).toEqual(
+      refused(
+        `the git config of ${run.top} sets ${key} ${value}, so \`git push\` sends more than HEAD and the gate cannot check what is pushed: it checks the commits HEAD adds. Unset it (\`git config --unset ${key}\`) to push through the gate.`,
+      ),
+    );
+    expect(run.repo.calls('gitleaks')).toEqual([]);
+  });
+
   test('after a commit in the same line is refused, and nothing is checked', () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
     expect(hook(bashInput('git commit -m x && git push', run.repo.root))).toEqual(

@@ -43,6 +43,10 @@ const pushesMore = (what) =>
 const otherRepo = (what) =>
   `${what} points git at another repo, work tree or index, so the hook cannot tell what is pushed. Run \`git push\` without it.`;
 
+/** @param {string} key */
+const pushConfig = (key) =>
+  `\`-c ${key}\` changes what \`git push\` sends, so the gate cannot check what is pushed. Run \`git push\` without it.`;
+
 describe('pushes the gate cannot check are refused', () => {
   test.each([
     ['git commit -m x && git push', changedFirst('commit')],
@@ -56,12 +60,25 @@ describe('pushes the gate cannot check are refused', () => {
     ['git branch -u origin/main && git push', changedFirst('branch')],
     ['git config branch.main.merge refs/heads/x && git push', changedFirst('config')],
     ['git -C sub am patch && git -C sub push', changedFirst('am')],
+    ['git tag -f v1 other && git push origin v1', changedFirst('tag')],
+    ['git fetch . other:rel && git push origin rel', changedFirst('fetch')],
+    ['git fetch && git push', changedFirst('fetch')],
     ['git push --all', pushesMore('--all')],
+    ['git push --tags', pushesMore('--tags')],
+    ['git push --tags origin', pushesMore('--tags')],
+    ['git push --recurse-submodules=on-demand origin main', pushesMore('--recurse-submodules=on-demand')],
+    ['git push --recurse-submodules=only', pushesMore('--recurse-submodules=only')],
+    ['git -c remote.origin.push=refs/heads/*:refs/heads/* push', pushConfig('remote.origin.push')],
+    ['git -c remote.origin.mirror=true push', pushConfig('remote.origin.mirror')],
+    ['git -c push.default=matching push', pushConfig('push.default')],
+    ['git -c Remote.Origin.Push=x push', pushConfig('remote.origin.push')],
     ['git push --al origin', pushesMore('--all')],
     ['git push --branches origin', pushesMore('--branches')],
     ['git push --mirror backup', pushesMore('--mirror')],
     ['git push origin "refs/heads/*:refs/heads/*"', pushesMore('refs/heads/*:refs/heads/*')],
     ['GIT_DIR=other.git git push', otherRepo('GIT_DIR')],
+    ['export GIT_DIR=other.git; git push', otherRepo('GIT_DIR')],
+    ['export A=1 GIT_WORK_TREE=..\ngit push', otherRepo('GIT_WORK_TREE')],
     ['GIT_WORK_TREE=.. git push', otherRepo('GIT_WORK_TREE')],
     ['git --git-dir=.git push', otherRepo('--git-dir')],
   ])('%j', (command, reason) => {
@@ -107,8 +124,6 @@ describe('pushes are gated in the repo they run in, with what they push', () => 
     ['git push -f origin main', '.', ['main']],
     ['git push --force origin main', '.', ['main']],
     ['git push -uf origin main', '.', ['main']],
-    ['git push --tags', '.', HEAD],
-    ['git push --tags origin', '.', HEAD],
     ['git push --follow-tags origin main', '.', ['main']],
     ['git push -o ci.skip origin main', '.', ['main']],
     ['git push --push-option=ci.skip', '.', HEAD],
@@ -117,19 +132,19 @@ describe('pushes are gated in the repo they run in, with what they push', () => 
     ['git push --no-verify -q origin main', '.', ['main']],
     ['git push --atomic --porcelain origin main', '.', ['main']],
     ['git push --recurse-submodules=check origin main', '.', ['main']],
+    ['git push --no-recurse-submodules origin main', '.', ['main']],
     ['git push origin main --', '.', ['main']],
     ['git push --forc origin main', '.', ['main']],
     ['npm run check && git push', '.', HEAD],
     ['npm test; git push', '.', HEAD],
     ['npm test || git push', '.', HEAD],
     ['git push 2>&1 | tail -5', '.', HEAD],
-    ['git status && git log -1 && git fetch && git push', '.', HEAD],
-    ['git tag v1.0 && git push origin v1.0', '.', ['v1.0']],
+    ['git status && git log -1 && git push', '.', HEAD],
     ['cd sub && git push', 'sub', HEAD],
     ['cd /c/src/repo && git push origin main', '/c/src/repo', ['main']],
     ['git -C ../other push', '../other', HEAD],
     ['git -C a -C b push', 'a/b', HEAD],
-    ['git -c push.default=current push', '.', HEAD],
+    ['git -c core.quotepath=off push', '.', HEAD],
     ['"git" push', '.', HEAD],
     ["'git' 'push' 'origin' 'main'", '.', ['main']],
     ['git.exe push', '.', HEAD],

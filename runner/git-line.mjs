@@ -20,8 +20,9 @@ import { Unparsable, splitCommands } from './shell-words.mjs';
 
 /**
  * @typedef {import('./shell-words.mjs').Word} Word
- * @typedef {{ dir: string, otherRepo: string | null, subcommand: Word | undefined, args: Word[] }} GitCall
+ * @typedef {{ dir: string, otherRepo: string | null, config: string[], subcommand: Word | undefined, args: Word[] }} GitCall
  *   otherRepo: the variable or option that points git at another repo, work tree or index, if any
+ *   config: the keys the call sets with -c, in lower case
  */
 
 /**
@@ -73,7 +74,8 @@ const mentions = (text, { subcommand }) => /git/i.test(text) && text.toLowerCase
 
 /**
  * @template T
- * @typedef {{ rule: GitRule<T>, cwd: string, earlier: string | null, items: T[] }} Walk
+ * @typedef {{ rule: GitRule<T>, cwd: string, earlier: string | null, exported: string | null, items: T[] }} Walk
+ *   exported: a variable that points git at another repo, exported earlier in the line
  */
 
 /**
@@ -84,7 +86,7 @@ const mentions = (text, { subcommand }) => /git/i.test(text) && text.toLowerCase
  */
 function gatedItems(commands, rule) {
   /** @type {Walk<T>} */
-  const walk = { rule, cwd: '.', earlier: null, items: [] };
+  const walk = { rule, cwd: '.', earlier: null, exported: null, items: [] };
   for (const words of commands) {
     for (const word of words) refuseGateInSubstitution(word, rule);
     const { assigned, rest } = withoutPrefixes(words, rule);
@@ -122,11 +124,14 @@ const unfollowedDirectoryChange = ({ name }) => {
 
 /**
  * What each command this module follows does to the walk.
- * @type {Record<string, (v: { walk: Walk<any>, assigned: string[], name: string, words: Word[] }) => void>}
+ * @type {Record<string, (v: { walk: Walk<unknown>, assigned: string[], name: string, words: Word[] }) => void>}
  */
 const VISITORS = {
   cd: ({ walk, words }) => {
     walk.cwd = changeDirectory(walk.cwd, words.slice(1));
+  },
+  export: ({ walk, words }) => {
+    walk.exported ??= words.slice(1).map((w) => /^[A-Za-z_][A-Za-z0-9_]*/.exec(w.text)?.[0] ?? '').find((name) => OTHER_REPO_VARIABLES.has(name)) ?? null;
   },
   pushd: unfollowedDirectoryChange,
   popd: unfollowedDirectoryChange,
@@ -207,9 +212,10 @@ function visitGit(walk, call) {
  * @template T
  * @param {Walk<T>} walk @param {GitCall} call
  */
-function checkedItem({ rule, earlier }, call) {
-  if (call.otherRepo) {
-    throw new Refusal(`${call.otherRepo} points git at another repo, work tree or index, so the hook cannot tell what is ${rule.what}. Run \`git ${rule.subcommand}\` without it.`);
+function checkedItem({ rule, earlier, exported }, call) {
+  const otherRepo = call.otherRepo ?? exported;
+  if (otherRepo) {
+    throw new Refusal(`${otherRepo} points git at another repo, work tree or index, so the hook cannot tell what is ${rule.what}. Run \`git ${rule.subcommand}\` without it.`);
   }
   if (earlier) throw new Refusal(rule.changedFirst(earlier));
   return rule.read(call);
@@ -230,7 +236,7 @@ const GIT_OTHER_REPO = new Set(['--git-dir', '--work-tree']);
  */
 function readGitCall(cwd, assigned, words) {
   /** @type {GitCall} */
-  const call = { dir: cwd, otherRepo: assigned.find((name) => OTHER_REPO_VARIABLES.has(name)) ?? null, subcommand: undefined, args: [] };
+  const call = { dir: cwd, otherRepo: assigned.find((name) => OTHER_REPO_VARIABLES.has(name)) ?? null, config: [], subcommand: undefined, args: [] };
   let i = 0;
   while (i < words.length && words[i].text.startsWith('-')) {
     i = readGitOption(call, words, i);
@@ -261,7 +267,17 @@ function readGitOption(call, words, i) {
  */
 function readGitValue(call, name, value) {
   if (name === '-C') call.dir = joinDir(call.dir, directoryValue(value));
-  if (name === '-c' && value?.text.startsWith('alias.')) throw new Unparsable(`a git alias defined on the command line: ${value.text}`);
+  if (name === '-c') readConfigValue(call, value);
+}
+
+/**
+ * A -c key=value: its key is recorded; an alias.* defines a subcommand this module cannot read.
+ * @param {GitCall} call @param {Word | undefined} value
+ */
+function readConfigValue(call, value) {
+  const key = (value?.text ?? '').split('=')[0].toLowerCase();
+  if (key.startsWith('alias.')) throw new Unparsable(`a git alias defined on the command line: ${value?.text}`);
+  call.config.push(key);
 }
 
 /** @param {Word | undefined} value */
