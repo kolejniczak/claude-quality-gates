@@ -211,6 +211,7 @@ describe('a check that cannot give a verdict is ERROR and blocks the push (DoD 7
     { name: 'a missing tool', gitleaks: { command: ['/no/such/dir/gitleaks'] }, error: 'gitleaks is not installed (not found on PATH). Install: INSTALL', took: '[Ns]' },
     { name: 'an unreadable report', gitleaks: { tool: GITLEAKS.garbage }, error: 'commits scan: gitleaks report cannot be read: REASON', took: '[Ns, gitleaks 8.30.1]' },
   ])('$name', ({ gitleaks, error, took }) => {
+    /** @type {Record<string, string>} */
     const tools = gitleaks.tool ? { gitleaks: gitleaks.tool } : {};
     const config = pushConfig([], {
       checks: { ...pushConfig().checks, gitleaks: gitleaks.timeoutSeconds ? { timeoutSeconds: gitleaks.timeoutSeconds } : {} },
