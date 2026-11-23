@@ -111,11 +111,27 @@ function refuseGateInSubstitution(word, rule) {
  */
 function visit(walk, assigned, words) {
   const name = commandName(words[0]);
-  if (name === 'cd') walk.cwd = changeDirectory(walk.cwd, words.slice(1));
-  else if (name === 'pushd' || name === 'popd') throw new Unparsable(`a directory change by ${name}`);
-  else if (name === 'git') visitGit(walk, readGitCall(walk.cwd, assigned, words.slice(1)));
+  if (Object.hasOwn(VISITORS, name)) VISITORS[name]({ walk, assigned, name, words });
   else if (RUNNERS.has(name)) refuseToFollow(name, words, walk.rule);
 }
+
+/** @param {{ name: string }} v */
+const unfollowedDirectoryChange = ({ name }) => {
+  throw new Unparsable(`a directory change by ${name}`);
+};
+
+/**
+ * What each command this module follows does to the walk.
+ * @type {Record<string, (v: { walk: Walk<any>, assigned: string[], name: string, words: Word[] }) => void>}
+ */
+const VISITORS = {
+  cd: ({ walk, words }) => {
+    walk.cwd = changeDirectory(walk.cwd, words.slice(1));
+  },
+  pushd: unfollowedDirectoryChange,
+  popd: unfollowedDirectoryChange,
+  git: ({ walk, assigned, words }) => visitGit(walk, readGitCall(walk.cwd, assigned, words.slice(1))),
+};
 
 /**
  * Drop leading variable assignments, reserved words and transparent commands (with env's own

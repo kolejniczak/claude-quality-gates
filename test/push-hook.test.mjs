@@ -82,21 +82,30 @@ describe('a push', () => {
     );
   });
 
-  test('whose scope cannot be computed is blocked, naming the cause, and nothing is checked', () => {
-    const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean }, upstream: false, config: pushConfig([], { baseBranch: 'unrelated' }) });
-    run.repo.git('checkout', '-q', '--orphan', 'unrelated');
-    const unrelated = run.repo.commitAll('unrelated history');
-    run.repo.git('checkout', '-q', 'feature');
-    const why = `No merge-base between ${unrelated.slice(0, 12)} and ${run.head.slice(0, 12)}.`;
-    expect(hook(bashInput('git push', run.repo.root))).toEqual(blocked([`quality-gates push in ${run.top}`, `ERROR scope: ${why}`, `BLOCK ${why}`]));
-    expect(run.repo.calls('gitleaks')).toEqual([]);
-  });
-
-  test('with uncommitted changes in gated paths is refused, and nothing is checked', () => {
-    const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    run.repo.write('app/src/Demo.Core/Calc.cs', 'not committed\n');
-    const why =
-      'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first. unstaged changes: app/src/Demo.Core/Calc.cs';
+  test.each([
+    {
+      name: 'whose scope cannot be computed',
+      repo: () => pushRepo({ tools: { gitleaks: GITLEAKS.clean }, upstream: false, config: pushConfig([], { baseBranch: 'unrelated' }) }),
+      /** @param {PushRun} run */
+      spoil: (run) => {
+        run.repo.git('checkout', '-q', '--orphan', 'unrelated');
+        const unrelated = run.repo.commitAll('unrelated history');
+        run.repo.git('checkout', '-q', 'feature');
+        return `No merge-base between ${unrelated.slice(0, 12)} and ${run.head.slice(0, 12)}.`;
+      },
+    },
+    {
+      name: 'with uncommitted changes in gated paths',
+      repo: () => pushRepo({ tools: { gitleaks: GITLEAKS.clean } }),
+      /** @param {PushRun} run */
+      spoil: (run) => {
+        run.repo.write('app/src/Demo.Core/Calc.cs', 'not committed\n');
+        return 'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first. unstaged changes: app/src/Demo.Core/Calc.cs';
+      },
+    },
+  ])('$name is blocked, naming the cause, and nothing is checked', ({ repo, spoil }) => {
+    const run = repo();
+    const why = spoil(run);
     expect(hook(bashInput('git push', run.repo.root))).toEqual(blocked([`quality-gates push in ${run.top}`, `ERROR scope: ${why}`, `BLOCK ${why}`]));
     expect(run.repo.calls('gitleaks')).toEqual([]);
   });

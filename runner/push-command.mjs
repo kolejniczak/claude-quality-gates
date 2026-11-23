@@ -40,23 +40,33 @@ export function recognisePush(command) {
   return request.kind === 'gate' ? { kind: 'gate', pushes: request.items } : request;
 }
 
-/** git push's options that take a value: short (the rest of the word or the next word) and long (`=` or the next word). */
-const PUSH_SHORT_VALUES = 'o';
-const PUSH_LONG_VALUES = ['--push-option', '--repo', '--receive-pack', '--exec'];
-/** git push's short and long options that take no value, or one only after `=`. */
-const PUSH_SHORT_FLAGS = 'ufqv46';
-const PUSH_LONG_FLAGS = [
-  '--set-upstream', '--force', '--force-with-lease', '--force-if-includes', '--tags', '--follow-tags', '--no-follow-tags', '--atomic',
-  '--no-atomic', '--porcelain', '--quiet', '--verbose', '--progress', '--no-progress', '--verify', '--no-verify', '--thin', '--no-thin',
-  '--signed', '--no-signed', '--recurse-submodules', '--no-recurse-submodules', '--no-force-with-lease', '--ipv4', '--ipv6', '--prune',
-];
-/** git push's options that send no commits: a dry run, a deletion. */
-const PUSH_SHORT_NOTHING = 'nd';
-const PUSH_LONG_NOTHING = ['--dry-run', '--delete'];
-/** git push's options that push more than HEAD. */
-const PUSH_LONG_MORE = ['--all', '--branches', '--mirror'];
-/** The long options this module knows, those that refuse first and then those that send nothing. */
-const PUSH_LONG = [...PUSH_LONG_MORE, ...PUSH_LONG_NOTHING, ...PUSH_LONG_VALUES, ...PUSH_LONG_FLAGS];
+/**
+ * What a git push option does to the reading: it takes a value (the rest of the word, after `=`,
+ * or the next word), is a flag (with a value only after `=`), sends no commits (a dry run, a
+ * deletion), or pushes more than HEAD.
+ * @typedef {'value' | 'flag' | 'nothing' | 'more'} OptionKind
+ */
+
+/** @param {string[]} names @param {OptionKind} kind @returns {Record<string, OptionKind>} */
+const kinds = (names, kind) => Object.fromEntries(names.map((name) => [name, kind]));
+
+/** @type {Record<string, OptionKind>} */
+const SHORT_KINDS = { ...kinds(['o'], 'value'), ...kinds(['u', 'f', 'q', 'v', '4', '6'], 'flag'), ...kinds(['n', 'd'], 'nothing') };
+/** The long options, in the order an abbreviation is matched: those that refuse first, then those that send nothing. */
+const LONG_KINDS = {
+  ...kinds(['--all', '--branches', '--mirror'], 'more'),
+  ...kinds(['--dry-run', '--delete'], 'nothing'),
+  ...kinds(['--push-option', '--repo', '--receive-pack', '--exec'], 'value'),
+  ...kinds(
+    [
+      '--set-upstream', '--force', '--force-with-lease', '--force-if-includes', '--tags', '--follow-tags', '--no-follow-tags', '--atomic',
+      '--no-atomic', '--porcelain', '--quiet', '--verbose', '--progress', '--no-progress', '--verify', '--no-verify', '--thin', '--no-thin',
+      '--signed', '--no-signed', '--recurse-submodules', '--no-recurse-submodules', '--no-force-with-lease', '--ipv4', '--ipv6', '--prune',
+    ],
+    'flag',
+  ),
+};
+const LONG_NAMES = Object.keys(LONG_KINDS);
 
 /**
  * The local refs a push sends: the source of each refspec after the remote, or HEAD when it names
@@ -86,18 +96,23 @@ function readPushOptions(args) {
   /** @type {PushArgs} */
   const read = { positionals: [], sendsNothing: false };
   let i = 0;
-  while (i < args.length) {
-    const word = args[i];
-    if (word.text === '--') {
-      read.positionals.push(...args.slice(i + 1));
-      return read;
-    }
-    if (!/^-./.test(word.text)) {
-      read.positionals.push(word);
-      i += 1;
-    } else i = word.text.startsWith('--') ? readLongPushOption(read, args, i) : readShortPushOptions(read, args, i);
-  }
+  while (i < args.length && args[i].text !== '--') i = readPushWord(read, args, i);
+  read.positionals.push(...args.slice(i + 1));
   return read;
+}
+
+/**
+ * Read the word at args[i]: a positional, or an option and its value.
+ * @param {PushArgs} read @param {Word[]} args @param {number} i
+ * @returns {number} the index of the word after it
+ */
+function readPushWord(read, args, i) {
+  const { text } = args[i];
+  if (!/^-./.test(text)) {
+    read.positionals.push(args[i]);
+    return i + 1;
+  }
+  return text.startsWith('--') ? readLongPushOption(read, args, i) : readShortPushOptions(read, args, i);
 }
 
 /**
@@ -106,12 +121,10 @@ function readPushOptions(args) {
  */
 function readLongPushOption(read, args, i) {
   const [given, attached] = splitOption(args[i].text);
-  const name = fullLongOption(given, PUSH_LONG);
-  if (PUSH_LONG_MORE.includes(name)) throw pushesMore(name);
-  if (PUSH_LONG_NOTHING.includes(name)) read.sendsNothing = true;
-  if (PUSH_LONG_VALUES.includes(name)) return attached === undefined ? i + 2 : i + 1;
-  if (PUSH_LONG_FLAGS.includes(name) || PUSH_LONG_NOTHING.includes(name)) return i + 1;
-  throw new Unparsable(`an unknown git push option: ${args[i].text}`);
+  const name = fullLongOption(given, LONG_NAMES);
+  const kind = optionKind(LONG_KINDS, name, args[i]);
+  if (kind === 'more') throw pushesMore(name);
+  return takesValue(read, kind) && attached === undefined ? i + 2 : i + 1;
 }
 
 /**
@@ -122,32 +135,54 @@ function readLongPushOption(read, args, i) {
 function readShortPushOptions(read, args, i) {
   const letters = args[i].text.slice(1);
   for (let k = 0; k < letters.length; k += 1) {
-    if (PUSH_SHORT_VALUES.includes(letters[k])) return k === letters.length - 1 ? i + 2 : i + 1;
-    if (PUSH_SHORT_NOTHING.includes(letters[k])) read.sendsNothing = true;
-    else if (!PUSH_SHORT_FLAGS.includes(letters[k])) throw new Unparsable(`an unknown git push option: ${args[i].text}`);
+    if (takesValue(read, optionKind(SHORT_KINDS, letters[k], args[i]))) return k === letters.length - 1 ? i + 2 : i + 1;
   }
   return i + 1;
 }
 
 /**
- * The source of each refspec: the part before `:`, without a leading `+`; `tag <name>` is that
- * tag. A refspec with no source deletes a remote ref and sends nothing.
+ * The kind of a known option; an unknown one cannot be read.
+ * @param {Record<string, OptionKind>} table @param {string} name @param {Word} word the word it is in
+ */
+function optionKind(table, name, word) {
+  if (!Object.hasOwn(table, name)) throw new Unparsable(`an unknown git push option: ${word.text}`);
+  return table[name];
+}
+
+/**
+ * Record what an option of this kind does; whether it takes a value.
+ * @param {PushArgs} read @param {OptionKind} kind
+ */
+function takesValue(read, kind) {
+  read.sendsNothing ||= kind === 'nothing';
+  return kind === 'value';
+}
+
+/**
+ * The source of each refspec; `tag <name>` is that tag.
  * @param {string[]} refspecs
  */
 function refspecSources(refspecs) {
   /** @type {string[]} */
   const sources = [];
   for (let i = 0; i < refspecs.length; i += 1) {
-    if (refspecs[i] === 'tag' && i + 1 < refspecs.length) {
-      i += 1;
-      sources.push(`refs/tags/${refspecs[i]}`);
-      continue;
-    }
-    if (refspecs[i].includes('*')) throw pushesMore(refspecs[i]);
-    const source = refspecs[i].replace(/^\+/, '').split(':')[0];
-    if (source !== '') sources.push(source);
+    const tag = refspecs[i] === 'tag' && i + 1 < refspecs.length;
+    if (tag) i += 1;
+    sources.push(...(tag ? [`refs/tags/${refspecs[i]}`] : refspecSource(refspecs[i])));
   }
   return sources;
+}
+
+/**
+ * A refspec's source: the part before `:`, without a leading `+`. A refspec with no source deletes
+ * a remote ref and sends nothing; a pattern pushes every ref it matches.
+ * @param {string} refspec
+ * @returns {string[]}
+ */
+function refspecSource(refspec) {
+  if (refspec.includes('*')) throw pushesMore(refspec);
+  const source = refspec.replace(/^\+/, '').split(':')[0];
+  return source === '' ? [] : [source];
 }
 
 /** @param {string} what */
