@@ -15,7 +15,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 const { KILL_GRACE_MS, runTool } = await import('../runner/exec.mjs');
-const { isAlive, killProcessTree, systemOs } = await import('../runner/process-tree.mjs');
+const { KILL_SETTLE_MS, TOOL_TIMEOUT_MS, isAlive, killProcessTree, systemOs } = await import('../runner/process-tree.mjs');
 const { spawn } = await import('node:child_process');
 
 const forever = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
@@ -73,14 +73,16 @@ describe('runTool timeout', () => {
 
   test('kills the descendants too when the tree kill fails', async () => {
     failTreeKill();
-    const run = await runTool(withGrandchild, [], { cwd: tmpdir(), timeoutMs: 1500 });
+    // The kill reaches the descendants listed when the timeout fires, so the timeout leaves the
+    // parent time to start its grandchild first, even when a loaded machine starts Node slowly.
+    const run = await runTool(withGrandchild, [], { cwd: tmpdir(), timeoutMs: 5000 });
     const grandchild = Number(/grandchild (\d+)/.exec(run.stdout)?.[1]);
     expect(grandchild).toBeGreaterThan(0);
     const alive = isAlive(grandchild);
     if (alive) process.kill(grandchild);
     expect(alive).toBe(false);
     expect(run.survivors).toEqual([]);
-  }, 15000);
+  }, 30000);
 
   test('settles after the grace period when the process survives every kill', async () => {
     // Every kill is refused; the liveness probe (signal 0) still works.
@@ -95,9 +97,12 @@ describe('runTool timeout', () => {
     for (const p of run.survivors) if (isAlive(p)) process.kill(p);
     expect(run.timedOut).toBe(true);
     expect(run.exitCode).toBeNull();
-    expect(run.durationMs).toBeLessThan(300 + KILL_GRACE_MS + 5000);
+    // It waits out the grace period, and settles within runTool's bound: the timeout, the time to
+    // list the tree (at most TOOL_TIMEOUT_MS; taskkill is mocked), the grace and the settle time.
+    expect(run.durationMs).toBeGreaterThanOrEqual(300 + KILL_GRACE_MS);
+    expect(run.durationMs).toBeLessThan(300 + TOOL_TIMEOUT_MS + KILL_GRACE_MS + KILL_SETTLE_MS + 1000);
     expect(run.stderr).toMatch(/did not close \d+ms after the kill; abandoned/);
     expect(run.survivors).toContain(pid);
     expect(run.stderr).toMatch(new RegExp(`still running after the kill: pid ${pid}`));
-  }, 15000);
+  }, 30000);
 });
