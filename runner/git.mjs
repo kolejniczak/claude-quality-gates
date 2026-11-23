@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import { lstatSync, readlinkSync } from 'node:fs';
+import { join } from 'node:path';
 
 export class GitError extends Error {}
 
@@ -48,3 +50,27 @@ export function trackedFiles(repoRoot) {
 }
 
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+/**
+ * A blob id for each untracked path, in order. A symbolic link is hashed by its link text, as git
+ * stores a committed link, and never followed: git hash-object follows a link, so a link to a
+ * directory cannot be hashed, and a link to a file would be hashed as its target's content. The
+ * text is what the file system reports (on Windows, possibly with backslashes), which identifies
+ * the state but need not equal the id git would commit. A path gone since git status listed it
+ * goes to git hash-object, whose failure blocks as before.
+ * @param {string} repoRoot
+ * @param {string[]} untracked
+ */
+export function untrackedBlobIds(repoRoot, untracked) {
+  const isLink = (/** @type {string} */ file) => lstatSync(join(repoRoot, file), { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+  const regular = untracked.filter((f) => !isLink(f));
+  const regularIds = regular.length ? git(repoRoot, ['hash-object', '--', ...regular]).stdout.split('\n') : [];
+  const ids = new Map(regular.map((f, i) => [f, regularIds[i]]));
+  return untracked.map((f) => ids.get(f) ?? linkBlobId(repoRoot, f));
+}
+
+/** @param {string} repoRoot @param {string} link */
+function linkBlobId(repoRoot, link) {
+  const text = readlinkSync(join(repoRoot, link), { encoding: 'buffer' });
+  return git(repoRoot, ['hash-object', '--stdin'], { input: text }).stdout.trim();
+}

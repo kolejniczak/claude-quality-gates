@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { main, USAGE } from '../runner/cli.mjs';
+import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 
 const CHECKS = 'dotnet-tests, crap, tsc, eslint, prettier, vitest, ts-crap, jscpd, gitleaks, codescene, semgrep, osv-scanner, stryker-net, stryker-js';
+const WHOLE = '--whole applies to --mode manual only, without --base or mutate';
 const UNKNOWN_FLAG =
   "Unknown option '--bogus'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--bogus\"";
 
@@ -47,6 +49,10 @@ describe('usage errors', () => {
     { name: '--base in commit mode', argv: ['--mode', 'commit', '--base', 'main'], message: '--base applies to --mode manual only' },
     { name: '--base in push mode', argv: ['--mode', 'push', '--base', 'main'], message: '--base applies to --mode manual only' },
     { name: 'an --only of no names', argv: ['--mode', 'manual', '--only', ','], message: `unknown check: (none given); checks are ${CHECKS}` },
+    { name: '--whole in commit mode', argv: ['--mode', 'commit', '--whole'], message: WHOLE },
+    { name: '--whole in push mode', argv: ['--mode', 'push', '--whole'], message: WHOLE },
+    { name: '--whole with --base', argv: ['--mode', 'manual', '--whole', '--base', 'main'], message: WHOLE },
+    { name: '--whole with mutate', argv: ['mutate', '--whole'], message: WHOLE },
   ])('$name exits 2 with the message and the usage', async ({ argv, message }) => {
     expect(await cli(argv)).toMatchObject({ code: 2, output: `${message}\n${USAGE}` });
   });
@@ -151,6 +157,16 @@ describe('which usage error wins when several apply', () => {
   ])('$argv fails with the $winner rule', async ({ argv, winner }) => {
     const message = messageOf[/** @type {keyof typeof messageOf} */ (winner)];
     expect(await cli(['--repo', dir, ...argv])).toMatchObject({ code: 2, output: `${message}\n${USAGE}` });
+  });
+});
+
+describe('--whole', () => {
+  test('checks every file in the repo, from the root, whatever the branch base', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    const head = repo.git('rev-parse', 'HEAD');
+    const run = await repo.gate(['--mode', 'manual', '--whole', '--only', 'gitleaks']);
+    expect(run.output.split('\n')[1]).toBe(`scope   manual: whole repo, root..${head.slice(0, 12)}, 1 commit, 5 files`);
+    expect(run.result('gitleaks').status).toBe('PASS');
   });
 });
 

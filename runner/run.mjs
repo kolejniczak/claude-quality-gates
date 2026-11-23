@@ -74,6 +74,7 @@ export const MUTATION_CHECKS = ['stryker-net', 'stryker-js'];
  *   repoRoot: string,
  *   mode: import('./config.mjs').Mode,
  *   base?: string,
+ *   whole?: boolean,
  *   only?: string[],
  *   required?: string[],
  *   reportOnly?: boolean,
@@ -154,7 +155,7 @@ function preflight(input, out) {
   out.report.configHash = hash;
   const mutateTarget = input.mutateTarget ?? { kind: 'scope' };
   if (!placesUsable(input.repoRoot, config, mutateTarget, out)) return undefined;
-  const scopeInput = { repoRoot: input.repoRoot, mode: input.mode, gatedPaths: gatedPaths(config.stacks), baseBranch: config.baseBranch, base: input.base };
+  const scopeInput = { repoRoot: input.repoRoot, mode: input.mode, gatedPaths: gatedPaths(config.stacks), baseBranch: config.baseBranch, base: input.base, whole: input.whole };
   const scope = attempt(() => resolveScope(scopeInput), ScopeError, 'scope', out);
   return scope && { config, hash, mutateTarget, scope };
 }
