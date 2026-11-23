@@ -5,44 +5,14 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { findOnPath } from '../runner/exec.mjs';
 import { parseJson } from '../runner/json.mjs';
+import { MANIFEST, mutant, strykerNet } from './support/fake-tools.mjs';
 import { gateRepo, tsPackage } from './support/gate-repo.mjs';
 import { anyOf, arrayContaining, matching } from './support/match.mjs';
 import { outcome, wholeOutcome } from './support/outcome.mjs';
 
-const MANIFEST = JSON.stringify({ version: 1, isRoot: true, tools: { 'dotnet-stryker': { version: '5.0.0', commands: ['dotnet-stryker'] } } });
-
-/**
- * A fake Stryker.NET: prints its banner, then writes a mutation-testing-elements report with the
- * given mutants for every file it was asked to mutate (`-m **\/<path>`). `version: null` prints no
- * banner; `report` is written as the report's text in place of the report (`report: null`, or
- * exit 1, writes none); `stderr` is printed to stderr after the banner.
- * @param {{ mutants?: object[], exit?: number, thresholds?: object, files?: string[] | null, version?: string | null, extra?: Record<string, object[]>, report?: string | null, stderr?: string }} o
- */
-const strykerNet = (o = {}) => `${o.version === null ? '' : `console.log('Version: ${o.version ?? '5.0.0'}');`}
-${o.stderr === undefined ? '' : `process.stderr.write(${JSON.stringify(o.stderr)});`}
-const globs = args.flatMap((a, i) => (args[i - 1] === '-m' ? [a] : []));
-const files = ${JSON.stringify(o.files ?? null)} ?? globs.map((g) => g.replace(/^\\*\\*\\//, ''));
-const report = { schemaVersion: '2', thresholds: ${JSON.stringify(o.thresholds ?? { high: 100, low: 100 })},
-  files: Object.fromEntries([...files.map((f) => [f, ${JSON.stringify(o.mutants ?? [])}]), ...Object.entries(${JSON.stringify(o.extra ?? {})})]
-    .map(([f, mutants]) => [path.join(process.cwd(), '..', f), { language: 'cs', source: '', mutants }])) };
-const out = path.join(arg('-O'), 'reports');
-fs.mkdirSync(out, { recursive: true });
-${reportWrite(o)}
-process.exit(${o.exit ?? 0});`;
-
-/**
- * The fake Stryker.NET's line that writes its report, or none.
- * @param {{ exit?: number, report?: string | null }} o
- */
-function reportWrite({ exit, report }) {
-  if (exit === 1 || report === null) return '';
-  return `fs.writeFileSync(path.join(out, 'mutation-report.json'), ${report === undefined ? 'JSON.stringify(report)' : JSON.stringify(report)});`;
-}
-
 /** A report file key as a JSON pointer names it (RFC 6901: ~ is ~0, / is ~1). @param {string} key */
 const pointerKey = (key) => key.replaceAll('~', '~0').replaceAll('/', '~1');
 
-const mutant = (/** @type {string} */ status, line = 12, mutatorName = 'Equality') => ({ id: `${line}${status}`, mutatorName, status, location: { start: { line, column: 4 }, end: { line, column: 9 } } });
 
 /** @param {Record<string, string>} tools @param {Record<string, unknown>} [config] */
 function netRepo(tools, config = {}) {

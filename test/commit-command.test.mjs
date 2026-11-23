@@ -121,6 +121,8 @@ describe('commits that would not commit the index as it is now are refused', () 
     ['git commit -m x -- src/a.ts', WITH_PATHS],
     ['git commit src/a.ts -m x', WITH_PATHS],
     ['GIT_DIR=other.git git commit -m x', otherRepo('GIT_DIR')],
+    ['export GIT_DIR=other.git; git commit -m x', otherRepo('GIT_DIR')],
+    ['export GIT_INDEX_FILE=/tmp/i && git commit -m x', otherRepo('GIT_INDEX_FILE')],
     ['GIT_WORK_TREE=.. git commit -m x', otherRepo('GIT_WORK_TREE')],
     ['GIT_INDEX_FILE=/tmp/i git commit -m x', otherRepo('GIT_INDEX_FILE')],
     ['git --git-dir=.git commit -m x', otherRepo('--git-dir')],
