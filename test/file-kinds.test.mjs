@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'vitest';
 import { fileKind } from '../runner/file-kinds.mjs';
 
+/** @typedef {[import('../runner/file-kinds.mjs').Stack, string, import('../runner/file-kinds.mjs').FileKind]} KindCase stack, file, kind */
+
 // Paths that match a stack's notSource rules: build output, generated code and installed packages.
 // Any other file there is not source, even under a test folder. A dependency or config file there
 // keeps its kind, unless it is under a test folder: then it is a test file.
 
-/** @type {[import('../runner/file-kinds.mjs').Stack, string, import('../runner/file-kinds.mjs').FileKind][]} */
+/** @type {KindCase[]} */
 const CASES = [
   ['dotnet', 'src/App/Program.cs', 'source'],
   ['dotnet', 'src/App/bin/Debug/App.cs', 'other'],
@@ -33,8 +35,133 @@ const CASES = [
   ['typescript', 'tests/dist/tsconfig.json', 'test'],
 ];
 
-describe('fileKind on paths that match notSource', () => {
-  test.each(CASES)('%s: %s is %s', (stack, file, kind) => {
+// One or more paths per rule, at the root and in a folder, and near misses for each rule's anchors:
+// a name with a prefix, a name with a suffix, the optional letters left out. Rules that the
+// notSource table above already pins (.g.cs, .d.mts, dist/ and others) get only their near misses.
+
+/** @type {KindCase[]} */
+const DOTNET_RULE_CASES = [
+  ['dotnet', 'README.md', 'other'],
+  ['dotnet', 'docs/notes.txt', 'other'],
+  ['dotnet', 'src/App.Tests/x.cs', 'test'],
+  ['dotnet', 'App.Test/x.cs', 'test'],
+  ['dotnet', 'src/App.Tests.cs', 'source'],
+  ['dotnet', 'tests/x.cs', 'test'],
+  ['dotnet', 'src/test/x.cs', 'test'],
+  ['dotnet', 'src/mytests/x.cs', 'source'],
+  ['dotnet', 'src/App/App.csproj', 'dependency'],
+  ['dotnet', 'App.fsproj', 'dependency'],
+  ['dotnet', 'App.vbproj', 'dependency'],
+  ['dotnet', 'App.csproj.user', 'other'],
+  ['dotnet', 'Directory.Packages.props', 'dependency'],
+  ['dotnet', 'src/Directory.Packages.props', 'dependency'],
+  ['dotnet', 'MyDirectory.Packages.props', 'config'],
+  ['dotnet', 'Directory.Packages.props.bak', 'other'],
+  ['dotnet', 'packages.lock.json', 'dependency'],
+  ['dotnet', 'src/App/packages.lock.json', 'dependency'],
+  ['dotnet', 'xpackages.lock.json', 'other'],
+  ['dotnet', 'packages.lock.json.bak', 'other'],
+  ['dotnet', 'global.json', 'dependency'],
+  ['dotnet', 'src/global.json', 'dependency'],
+  ['dotnet', 'myglobal.json', 'other'],
+  ['dotnet', 'global.json.bak', 'other'],
+  ['dotnet', 'dotnet-tools.json', 'dependency'],
+  ['dotnet', '.config/dotnet-tools.json', 'dependency'],
+  ['dotnet', 'xdotnet-tools.json', 'other'],
+  ['dotnet', 'dotnet-tools.json.bak', 'other'],
+  ['dotnet', 'NuGet.Config', 'dependency'],
+  ['dotnet', 'src/nuget.config', 'dependency'],
+  ['dotnet', 'mynuget.config', 'other'],
+  ['dotnet', 'nuget.config.bak', 'other'],
+  ['dotnet', '.editorconfig', 'config'],
+  ['dotnet', 'src/.editorconfig', 'config'],
+  ['dotnet', 'x.editorconfig', 'other'],
+  ['dotnet', '.editorconfig.bak', 'other'],
+  ['dotnet', '.EditorConfig', 'other'],
+  ['dotnet', 'stryker-config.json', 'config'],
+  ['dotnet', 'src/stryker-config.release.json', 'config'],
+  ['dotnet', 'xstryker-config.json', 'other'],
+  ['dotnet', 'stryker-config.json.bak', 'other'],
+  ['dotnet', 'App.sln', 'config'],
+  ['dotnet', 'App.slnx', 'config'],
+  ['dotnet', 'App.sln.bak', 'other'],
+  ['dotnet', 'Build.props', 'config'],
+  ['dotnet', 'Build.targets', 'config'],
+  ['dotnet', 'Build.props.bak', 'other'],
+  ['dotnet', 'unit.runsettings', 'config'],
+  ['dotnet', 'unit.runsettings.bak', 'other'],
+  ['dotnet', 'Program.cs.bak', 'other'],
+  ['dotnet', 'bin/x.cs', 'other'],
+  ['dotnet', 'src/mybin/x.cs', 'source'],
+  ['dotnet', 'src/obj.cs', 'source'],
+  ['dotnet', 'src/myobj/x.cs', 'source'],
+  ['dotnet', 'src/Form.g.cs.cs', 'source'],
+  ['dotnet', 'src/Form.g.i.cs.cs', 'source'],
+  ['dotnet', 'src/Form.Designer.cs.cs', 'source'],
+  ['dotnet', 'src/Client.generated.cs.cs', 'source'],
+];
+
+/** @type {KindCase[]} */
+const TYPESCRIPT_RULE_CASES = [
+  ['typescript', 'README.md', 'other'],
+  ['typescript', 'src/a.test.ts', 'test'],
+  ['typescript', 'src/a.spec.js', 'test'],
+  ['typescript', 'src/a.test.mjs', 'test'],
+  ['typescript', 'src/a.test.cts', 'test'],
+  ['typescript', 'src/a.test.tsx', 'test'],
+  ['typescript', 'src/a.test.ts.bak', 'other'],
+  ['typescript', 'test/a.ts', 'test'],
+  ['typescript', 'src/tests/a.ts', 'test'],
+  ['typescript', 'src/__tests__/a.ts', 'test'],
+  ['typescript', 'src/__mocks__/a.ts', 'test'],
+  ['typescript', 'src/mytest/a.ts', 'source'],
+  ['typescript', 'src/my__tests__/a.ts', 'source'],
+  ['typescript', 'src/my__mocks__/a.ts', 'source'],
+  ['typescript', 'src/test.ts', 'source'],
+  ['typescript', 'setupTests.ts', 'test'],
+  ['typescript', 'src/setupTests.mjs', 'test'],
+  ['typescript', 'setupTests.tsx', 'test'],
+  ['typescript', 'src/mysetupTests.ts', 'source'],
+  ['typescript', 'setupTests.ts.bak', 'other'],
+  ['typescript', 'package.json', 'dependency'],
+  ['typescript', 'web/package.json', 'dependency'],
+  ['typescript', 'mypackage.json', 'other'],
+  ['typescript', 'package.json.bak', 'other'],
+  ['typescript', 'package-lock.json', 'dependency'],
+  ['typescript', 'web/package-lock.json', 'dependency'],
+  ['typescript', 'xpackage-lock.json', 'other'],
+  ['typescript', 'package-lock.json.bak', 'other'],
+  ['typescript', '.npmrc', 'dependency'],
+  ['typescript', 'web/.npmrc', 'dependency'],
+  ['typescript', 'x.npmrc', 'other'],
+  ['typescript', '.npmrc.bak', 'other'],
+  ['typescript', 'tsconfig.json', 'config'],
+  ['typescript', 'web/tsconfig.build.json', 'config'],
+  ['typescript', 'mytsconfig.json', 'other'],
+  ['typescript', 'tsconfig.json.bak', 'other'],
+  ['typescript', 'vite.config.ts', 'config'],
+  ['typescript', 'web/vitest.config.mjs', 'config'],
+  ['typescript', 'vite.config.tsx', 'source'],
+  ['typescript', '.babelrc', 'config'],
+  ['typescript', 'web/.babelrc', 'config'],
+  ['typescript', 'x.babelrc', 'other'],
+  ['typescript', '.babelrc.bak', 'other'],
+  ['typescript', 'src/a.mjs', 'source'],
+  ['typescript', 'src/a.jsx', 'source'],
+  ['typescript', 'src/a.ts.bak', 'other'],
+  ['typescript', 'web/x.d.tsx', 'source'],
+  ['typescript', 'src/node_modules/a.js', 'other'],
+  ['typescript', 'src/coverage/a.js', 'other'],
+  ['typescript', 'src/mycoverage/a.js', 'source'],
+  ['typescript', 'src/mydist/a.js', 'source'],
+  ['typescript', 'src/dist.js', 'source'],
+];
+
+describe.each([
+  ['paths that match notSource', CASES],
+  ['each rule, its near misses, and files no rule matches', [...DOTNET_RULE_CASES, ...TYPESCRIPT_RULE_CASES]],
+])('fileKind on %s', (_, cases) => {
+  test.each(cases)('%s: %s is %s', (stack, file, kind) => {
     expect(fileKind(stack, file)).toBe(kind);
   });
 });
