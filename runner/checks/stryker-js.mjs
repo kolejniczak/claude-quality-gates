@@ -197,14 +197,17 @@ function sandboxOptions(ctx, pkg) {
 }
 
 /**
- * The `vitest` config entry: named when the policy names a Vitest config, or when StrykerJS runs
- * from the repo root, where it would not find the package's.
+ * The `vitest` config entry. The pool is forks, as in `vitest run`: StrykerJS's default worker
+ * threads give each test a case-sensitive copy of the env (`COMSPEC`, no `comspec`), so a test
+ * that spawns a .cmd through a shell loses `cmd.exe`. The config file is named when the policy
+ * names one, or when StrykerJS runs from the repo root, where it would not find the package's.
  * @param {PackageRun} job
  */
 function vitestOption({ ctx, pkg, layout }) {
   const { vitestConfig } = ctx.config.checks['stryker-js'];
-  if (!vitestConfig && !layout.repoSandbox) return {};
-  return { vitest: { configFile: layout.fromCwd(`${pkg.path}/${vitestConfig ?? 'vitest.config.ts'}`) } };
+  const named = vitestConfig || layout.repoSandbox;
+  const configFile = named ? { configFile: layout.fromCwd(`${pkg.path}/${vitestConfig ?? 'vitest.config.ts'}`) } : {};
+  return { vitest: { pool: 'forks', ...configFile } };
 }
 
 /**

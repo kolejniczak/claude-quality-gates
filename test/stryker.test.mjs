@@ -453,6 +453,9 @@ describe('stryker-js', () => {
     expect(config).toMatchObject({ testRunner: 'vitest', mutate: ['src/app.ts'], thresholds: { high: 100, low: 100, break: 100 }, reporters: arrayContaining(['json']) });
     // StrykerJS must not add // @ts-nocheck or remove // @ts-… directives in the sandbox copies.
     expect(config).toHaveProperty('disableTypeChecks', false);
+    // Vitest in forks, as `vitest run` does: StrykerJS's default worker threads hand each test a
+    // case-sensitive env copy (COMSPEC, no comspec), so a test spawning a .cmd loses its shell.
+    expect(config).toHaveProperty('vitest', { pool: 'forks' });
     // The package sandbox copies only the package: nothing to leave out.
     expect(config).not.toHaveProperty('ignorePatterns');
   });
@@ -471,11 +474,11 @@ describe('stryker-js', () => {
     const written = parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'));
     expect(written).toMatchObject({
       mutate: ['web/src/app.ts'],
-      vitest: { configFile: 'web/vitest.mutation.config.ts' },
       plugins: [join(repo.root, 'web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js').replaceAll('\\', '/')],
       // Stryker reads these as .gitignore lines: anchored, so only the folders at the repo root go.
       ignorePatterns: ['/app', '/tools', '/.metrics/quality-gates', '**/bin', '**/obj'],
     });
+    expect(written).toHaveProperty('vitest', { pool: 'forks', configFile: 'web/vitest.mutation.config.ts' });
   });
 
   test('sandbox "repo" keeps a stack at the root, or one holding the package, in the copy', async () => {
