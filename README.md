@@ -258,6 +258,11 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
     fixture is matched to its recorded coverage by line. The sandbox is still instrumented and
     mutated. With the directives left in place, a test or build step that checks types (Vitest's
     `typecheck` mode, a `tsc` step) can now report a mutant's type error and fail on it.
+  - `vitest.pool: 'forks'`, as `vitest run` uses. StrykerJS's own default is worker threads,
+    which give each test a case-sensitive copy of the env: on Windows `COMSPEC` stays but
+    `comspec` is gone. A test that spawns a `.cmd` through a shell, with a PATH that leaves out
+    the system folder, then fails with `spawn cmd.exe ENOENT` and so fails the dry run. The
+    pool is set even when the repo's Vitest config names its own; StrykerJS always overrode it.
   - StrykerJS exits 1 both when the break threshold fails and on its own errors. So exit 1
     without a survivor is `ERROR`.
   - With zero mutants, StrykerJS still starts its dry run and stops without a report. Its
