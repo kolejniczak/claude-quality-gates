@@ -205,8 +205,8 @@ function sandboxOptions(ctx, pkg) {
  */
 function vitestOption({ ctx, pkg, layout }) {
   const { vitestConfig } = ctx.config.checks['stryker-js'];
-  const named = vitestConfig || layout.repoSandbox;
-  const configFile = named ? { configFile: layout.fromCwd(`${pkg.path}/${vitestConfig ?? 'vitest.config.ts'}`) } : {};
+  const namesConfig = Boolean(vitestConfig) || layout.repoSandbox;
+  const configFile = namesConfig ? { configFile: layout.fromCwd(`${pkg.path}/${vitestConfig ?? 'vitest.config.ts'}`) } : {};
   return { vitest: { pool: 'forks', ...configFile } };
 }
 
