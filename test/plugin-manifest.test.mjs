@@ -37,13 +37,15 @@ describe('the plugin and marketplace manifests', () => {
 });
 
 describe('the hooks', () => {
-  test('every Bash command goes to the hook entry, and a crash or timeout blocks', () => {
+  test('every Bash and PowerShell command goes to the hook entry, and a crash or timeout blocks', () => {
     expect(json('hooks/hooks.json')).toEqual({
-      description: 'The commit and push gate: every Bash command goes to the runner, which runs the commit checks when the command makes a git commit and the push checks when it makes a git push.',
+      description:
+        'The commit and push gate: every Bash command goes to the runner, which runs the commit checks when the command makes a git commit and the push checks when it makes a git push. '
+        + 'A PowerShell command that mentions git with commit or push is refused, since the runner does not read PowerShell.',
       hooks: {
         PreToolUse: [
           {
-            matcher: 'Bash',
+            matcher: 'Bash|PowerShell',
             hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/runner/hook.mjs'], timeout: 3600, onFailure: 'block' }],
           },
         ],
