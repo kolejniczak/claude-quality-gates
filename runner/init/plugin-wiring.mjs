@@ -1,6 +1,6 @@
 // What wires a repo to the plugin: the install guard copied into the repo, the committed
 // .claude/settings.json (the marketplace pinned to a ref, the plugin enabled, the guard registered
-// at SessionStart and before Bash), and the required-gates line in CLAUDE.md. Every existing
+// at SessionStart and before Bash and PowerShell), and the required-gates line in CLAUDE.md. Every existing
 // setting and hook is kept; an older guard registration is updated where it is.
 
 import { readFileSync } from 'node:fs';
@@ -80,24 +80,43 @@ function withGuard(group, hook) {
   return hooks.some(isGuardHook) ? { ...group, hooks: hooks.map((h) => (isGuardHook(h) ? hook : h)) } : group;
 }
 
+/** The tools whose commands the guard reads before they run. */
+const GUARDED_TOOLS = ['Bash', 'PowerShell'];
+
+/** Whether a hook group holds the guard. @param {unknown} group */
+const holdsGuard = (group) => isObject(group) && listOf(group.hooks).some(isGuardHook);
+
+/**
+ * Whether a hook group's matcher covers a tool: no matcher, an empty one or *, or the tool among
+ * its |-separated names.
+ * @param {unknown} group @param {string} tool
+ */
+function covers(group, tool) {
+  const matcher = isObject(group) ? group.matcher : undefined;
+  return matcher === undefined || matcher === '' || matcher === '*' || (typeof matcher === 'string' && matcher.split('|').includes(tool));
+}
+
 /**
  * An event's hook groups with the guard in them: every registration updated where it is, whatever
- * its matcher, else one in a group of its own at the end.
- * @param {Record<string, unknown>} hooks @param {string} event @param {string | undefined} matcher @param {object} hook
+ * its matcher. For an event with tools, the tools no registration covers get one group at the end;
+ * for one without, the guard gets a group of its own at the end when it has none.
+ * @param {Record<string, unknown>} hooks @param {string} event @param {string[]} tools @param {object} hook
  */
-function wiredEvent(hooks, event, matcher, hook) {
+function wiredEvent(hooks, event, tools, hook) {
   const value = hooks[event] ?? [];
   if (!Array.isArray(value)) throw new Error(`${SETTINGS_PATH}: hooks.${event} is not a list`);
-  const groups = /** @type {unknown[]} */ (value);
-  const updated = groups.map((group) => withGuard(group, hook));
-  return updated.some((group, at) => group !== groups[at]) ? updated : [...groups, { ...(matcher ? { matcher } : {}), hooks: [hook] }];
+  const updated = /** @type {unknown[]} */ (value).map((group) => withGuard(group, hook));
+  const guarded = updated.filter(holdsGuard);
+  if (tools.length === 0) return guarded.length > 0 ? updated : [...updated, { hooks: [hook] }];
+  const missing = tools.filter((tool) => !guarded.some((group) => covers(group, tool)));
+  return missing.length === 0 ? updated : [...updated, { matcher: missing.join('|'), hooks: [hook] }];
 }
 
 /** @param {unknown} value the settings' hooks @param {object} hook */
 function wiredHooks(value, hook) {
   if (value !== undefined && !isObject(value)) throw new Error(`${SETTINGS_PATH}: hooks is not an object`);
   const hooks = value ?? {};
-  return { ...hooks, SessionStart: wiredEvent(hooks, 'SessionStart', undefined, hook), PreToolUse: wiredEvent(hooks, 'PreToolUse', 'Bash', hook) };
+  return { ...hooks, SessionStart: wiredEvent(hooks, 'SessionStart', [], hook), PreToolUse: wiredEvent(hooks, 'PreToolUse', GUARDED_TOOLS, hook) };
 }
 
 /**
@@ -129,7 +148,7 @@ function wiredSettings(repoRoot, plugin, asked) {
     hooks: wiredHooks(settings.hooks, guardHook(plugin, ref)),
   };
   if (JSON.stringify(wired) === JSON.stringify(settings)) return undefined;
-  const why = `pin the ${MARKETPLACE} marketplace to ${ref}, enable quality-gates, run the guard at SessionStart and before Bash`;
+  const why = `pin the ${MARKETPLACE} marketplace to ${ref}, enable quality-gates, run the guard at SessionStart and before Bash and PowerShell`;
   return { path: SETTINGS_PATH, before, after: jsonLike(before, wired), why };
 }
 

@@ -78,7 +78,7 @@ export const FRESH_SETTINGS = `{
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
@@ -128,6 +128,6 @@ export const shaSettings = (version) =>
     enabledPlugins: { 'quality-gates@claude-quality-gates': true },
     hooks: {
       SessionStart: [{ hooks: [guardHook('--expect-version', version, '--expect-ref', SHA)] }],
-      PreToolUse: [{ matcher: 'Bash', hooks: [guardHook('--expect-version', version, '--expect-ref', SHA)] }],
+      PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [guardHook('--expect-version', version, '--expect-ref', SHA)] }],
     },
   });
