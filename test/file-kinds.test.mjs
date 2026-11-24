@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'vitest';
 import { fileKind } from '../runner/file-kinds.mjs';
 
+/** @typedef {[import('../runner/file-kinds.mjs').Stack, string, import('../runner/file-kinds.mjs').FileKind]} KindCase stack, file, kind */
+
 // Paths that match a stack's notSource rules: build output, generated code and installed packages.
 // Any other file there is not source, even under a test folder. A dependency or config file there
 // keeps its kind, unless it is under a test folder: then it is a test file.
 
-/** @type {[import('../runner/file-kinds.mjs').Stack, string, import('../runner/file-kinds.mjs').FileKind][]} */
+/** @type {KindCase[]} */
 const CASES = [
   ['dotnet', 'src/App/Program.cs', 'source'],
   ['dotnet', 'src/App/bin/Debug/App.cs', 'other'],
@@ -34,10 +36,11 @@ const CASES = [
 ];
 
 // One or more paths per rule, at the root and in a folder, and near misses for each rule's anchors:
-// a name with a prefix, a name with a suffix, the optional letters left out.
+// a name with a prefix, a name with a suffix, the optional letters left out. Rules that the
+// notSource table above already pins (.g.cs, .d.mts, dist/ and others) get only their near misses.
 
-/** @type {[import('../runner/file-kinds.mjs').Stack, string, import('../runner/file-kinds.mjs').FileKind][]} */
-const DOTNET_RULES = [
+/** @type {KindCase[]} */
+const DOTNET_RULE_CASES = [
   ['dotnet', 'README.md', 'other'],
   ['dotnet', 'docs/notes.txt', 'other'],
   ['dotnet', 'src/App.Tests/x.cs', 'test'],
@@ -74,6 +77,7 @@ const DOTNET_RULES = [
   ['dotnet', 'src/.editorconfig', 'config'],
   ['dotnet', 'x.editorconfig', 'other'],
   ['dotnet', '.editorconfig.bak', 'other'],
+  ['dotnet', '.EditorConfig', 'other'],
   ['dotnet', 'stryker-config.json', 'config'],
   ['dotnet', 'src/stryker-config.release.json', 'config'],
   ['dotnet', 'xstryker-config.json', 'other'],
@@ -90,14 +94,15 @@ const DOTNET_RULES = [
   ['dotnet', 'bin/x.cs', 'other'],
   ['dotnet', 'src/mybin/x.cs', 'source'],
   ['dotnet', 'src/obj.cs', 'source'],
+  ['dotnet', 'src/myobj/x.cs', 'source'],
   ['dotnet', 'src/Form.g.cs.cs', 'source'],
   ['dotnet', 'src/Form.g.i.cs.cs', 'source'],
   ['dotnet', 'src/Form.Designer.cs.cs', 'source'],
   ['dotnet', 'src/Client.generated.cs.cs', 'source'],
 ];
 
-/** @type {[import('../runner/file-kinds.mjs').Stack, string, import('../runner/file-kinds.mjs').FileKind][]} */
-const TYPESCRIPT_RULES = [
+/** @type {KindCase[]} */
+const TYPESCRIPT_RULE_CASES = [
   ['typescript', 'README.md', 'other'],
   ['typescript', 'src/a.test.ts', 'test'],
   ['typescript', 'src/a.spec.js', 'test'],
@@ -110,9 +115,12 @@ const TYPESCRIPT_RULES = [
   ['typescript', 'src/__tests__/a.ts', 'test'],
   ['typescript', 'src/__mocks__/a.ts', 'test'],
   ['typescript', 'src/mytest/a.ts', 'source'],
+  ['typescript', 'src/my__tests__/a.ts', 'source'],
+  ['typescript', 'src/my__mocks__/a.ts', 'source'],
   ['typescript', 'src/test.ts', 'source'],
   ['typescript', 'setupTests.ts', 'test'],
   ['typescript', 'src/setupTests.mjs', 'test'],
+  ['typescript', 'setupTests.tsx', 'test'],
   ['typescript', 'src/mysetupTests.ts', 'source'],
   ['typescript', 'setupTests.ts.bak', 'other'],
   ['typescript', 'package.json', 'dependency'],
@@ -141,16 +149,17 @@ const TYPESCRIPT_RULES = [
   ['typescript', 'src/a.mjs', 'source'],
   ['typescript', 'src/a.jsx', 'source'],
   ['typescript', 'src/a.ts.bak', 'other'],
-  ['typescript', 'web/x.d.ts', 'other'],
   ['typescript', 'web/x.d.tsx', 'source'],
   ['typescript', 'src/node_modules/a.js', 'other'],
+  ['typescript', 'src/coverage/a.js', 'other'],
+  ['typescript', 'src/mycoverage/a.js', 'source'],
   ['typescript', 'src/mydist/a.js', 'source'],
   ['typescript', 'src/dist.js', 'source'],
 ];
 
 describe.each([
   ['paths that match notSource', CASES],
-  ['each rule, with near misses', [...DOTNET_RULES, ...TYPESCRIPT_RULES]],
+  ['each rule, its near misses, and files no rule matches', [...DOTNET_RULE_CASES, ...TYPESCRIPT_RULE_CASES]],
 ])('fileKind on %s', (_, cases) => {
   test.each(cases)('%s: %s is %s', (stack, file, kind) => {
     expect(fileKind(stack, file)).toBe(kind);
