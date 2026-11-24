@@ -69,6 +69,16 @@ export function recogniseGitLine(command, rule) {
   }
 }
 
+/**
+ * Whether a line mentions git with commit or push, in any case, ignoring quotes, backslashes and
+ * backticks: how the hook and the guard read a PowerShell line, which they do not parse.
+ * @param {string} command
+ */
+export function mentionsGitWrite(command) {
+  const text = command.replace(/["'\\`]/g, '');
+  return mentions(text, { subcommand: 'commit' }) || mentions(text, { subcommand: 'push' });
+}
+
 /** Whether a text contains "git" and the rule's subcommand, in any case. @param {string} text @param {{ subcommand: string }} rule */
 const mentions = (text, { subcommand }) => /git/i.test(text) && text.toLowerCase().includes(subcommand);
 

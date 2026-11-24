@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The plugin's PreToolUse hook on Bash calls this (hooks/hooks.json):
+// The plugin's PreToolUse hook on Bash and PowerShell calls this (hooks/hooks.json):
 //
 //   node ${CLAUDE_PLUGIN_ROOT}/runner/hook.mjs      with Claude Code's hook JSON on stdin
 //
@@ -18,6 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { main } from './cli.mjs';
 import { recogniseCommit } from './commit-command.mjs';
 import { errorMessage } from './exec.mjs';
+import { mentionsGitWrite } from './git-line.mjs';
 import { git, revParse } from './git.mjs';
 import { isObject, parseJson } from './json.mjs';
 import { recognisePush } from './push-command.mjs';
@@ -39,6 +40,7 @@ const block = (reason) => ({ code: 2, stdout: '', stderr: `${reason}\n` });
 export async function runHook(stdin) {
   const input = readInput(stdin);
   if ('problem' in input) return block(`quality-gates cannot read the hook input, so it blocks: ${input.problem}.`);
+  if (input.tool === 'PowerShell') return powershell(input.command);
   const commit = recogniseCommit(input.command);
   const push = recognisePush(input.command);
   if (commit.kind === 'refuse') return block(`quality-gates refused this commit: ${commit.reason}`);
@@ -49,6 +51,20 @@ export async function runHook(stdin) {
   return gate(
     jobs.map((job) => ({ ...job, dir: toPath(input.cwd, job.dir) })),
     notice,
+  );
+}
+
+/**
+ * A PowerShell command: the gate does not parse PowerShell, so a line that mentions git with commit
+ * or push is refused, and any other passes straight through.
+ * @param {string} command
+ * @returns {HookResult}
+ */
+function powershell(command) {
+  if (!mentionsGitWrite(command)) return { code: 0, stdout: '', stderr: '' };
+  return block(
+    'quality-gates refused this command: it runs git commit or git push through PowerShell, which the gate cannot read. '
+      + 'Run git commit and git push through the Bash tool, where the gates check them.',
   );
 }
 
@@ -69,9 +85,10 @@ const unsureNotice = (request) =>
   request.kind === 'unsure' ? [`quality-gates cannot read this command reliably (${request.reason}), so it gates the working directory.`] : [];
 
 /**
- * The command and working directory in a PreToolUse hook input for Bash, or why there are none.
+ * The tool, command and working directory in a PreToolUse hook input for Bash or PowerShell, or why
+ * there are none.
  * @param {string} stdin
- * @returns {{ command: string, cwd: string } | { problem: string }}
+ * @returns {{ tool: 'Bash' | 'PowerShell', command: string, cwd: string } | { problem: string }}
  */
 function readInput(stdin) {
   let raw;
@@ -82,11 +99,12 @@ function readInput(stdin) {
   }
   if (!isObject(raw)) return { problem: 'it is not an object' };
   if (raw.hook_event_name !== 'PreToolUse') return { problem: 'hook_event_name is not PreToolUse' };
-  if (raw.tool_name !== 'Bash') return { problem: 'tool_name is not Bash' };
+  const tool = raw.tool_name;
+  if (tool !== 'Bash' && tool !== 'PowerShell') return { problem: 'tool_name is neither Bash nor PowerShell' };
   const command = isObject(raw.tool_input) ? raw.tool_input.command : undefined;
   if (typeof command !== 'string') return { problem: 'tool_input.command is not a string' };
   if (typeof raw.cwd !== 'string') return { problem: 'cwd is not a string' };
-  return { command, cwd: raw.cwd };
+  return { tool, command, cwd: raw.cwd };
 }
 
 /**

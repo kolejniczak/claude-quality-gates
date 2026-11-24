@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
-import { bashInput, elsewhere, gitBashPath, hook } from './support/hook-entry.mjs';
+import { bashInput, elsewhere, gitBashPath, hook, powershellInput } from './support/hook-entry.mjs';
 
 /** Gitleaks is the one commit check left on, so a run is fast and its outcome is the fake's. */
 const ONLY_GITLEAKS = { checks: { 'dotnet-tests': { runOn: ['push'] }, codescene: { runOn: ['push'] } } };
@@ -123,13 +123,49 @@ describe('a commit', () => {
   });
 });
 
+describe('a PowerShell command', () => {
+  const REFUSED = {
+    status: 2,
+    stdout: '',
+    stderr:
+      'quality-gates refused this command: it runs git commit or git push through PowerShell, which the gate cannot read. '
+      + 'Run git commit and git push through the Bash tool, where the gates check them.\n',
+  };
+
+  test.each([
+    'git commit -m x',
+    'git push',
+    "cd C:\\src\\app; git commit -m 'y'",
+    '& git push origin main',
+    '& "git" push',
+    'git.exe commit -m x',
+    'GIT COMMIT -m x',
+    'g`it push',
+    'g\\it commit -m x',
+    'git log --grep push',
+  ])('that mentions git and commit or push is refused, running nothing: %s', (command) => {
+    const { repo } = stagedRepo(GITLEAKS.leak);
+    expect(hook(powershellInput(command, repo.root))).toEqual(REFUSED);
+    expect(repo.calls('gitleaks')).toEqual([]);
+  });
+
+  test.each(['Get-ChildItem', 'git status; dotnet build', 'Write-Output commit', 'npm test'])(
+    'that does not passes straight through: %s',
+    (command) => {
+      const { repo } = stagedRepo(GITLEAKS.leak);
+      expect(hook(powershellInput(command, repo.root))).toEqual({ status: 0, stdout: '', stderr: '' });
+      expect(repo.calls('gitleaks')).toEqual([]);
+    },
+  );
+});
+
 describe('fails closed', () => {
   test.each([
     { name: 'input that is not JSON', stdin: 'not json', why: 'it is not JSON' },
     { name: 'empty input', stdin: '', why: 'it is not JSON' },
     { name: 'a JSON array', stdin: '[]', why: 'it is not an object' },
     { name: 'another event', stdin: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: '.', tool_input: { command: 'x' } }), why: 'hook_event_name is not PreToolUse' },
-    { name: 'another tool', stdin: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Edit', cwd: '.', tool_input: { command: 'x' } }), why: 'tool_name is not Bash' },
+    { name: 'another tool', stdin: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Edit', cwd: '.', tool_input: { command: 'x' } }), why: 'tool_name is neither Bash nor PowerShell' },
     { name: 'no command', stdin: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: '.', tool_input: {} }), why: 'tool_input.command is not a string' },
     { name: 'no cwd', stdin: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'x' } }), why: 'cwd is not a string' },
   ])('$name blocks, naming the cause', ({ stdin, why }) => {
