@@ -52,7 +52,7 @@ describe('init wires a repo without settings to the plugin', () => {
     expect(out.slice(start, out.indexOf('notes'))).toEqual([
       'changes',
       `  create  ${GUARD}: the install guard, a copy of the plugin's`,
-      '  create  .claude/settings.json: pin the claude-quality-gates marketplace to v1.2.3, enable quality-gates, run the guard at SessionStart and before Bash',
+      '  create  .claude/settings.json: pin the claude-quality-gates marketplace to v1.2.3, enable quality-gates, run the guard at SessionStart and before Bash and PowerShell',
       '  create  CLAUDE.md: the required-gates line',
       '',
       '--- /dev/null',
@@ -115,7 +115,7 @@ describe('init keeps every existing setting and hook', () => {
           extraKnownMarketplaces: { market: { source: { source: 'github', repo: 'me/market' } }, 'claude-quality-gates': marketplace('v1.2.3') },
           hooks: {
             SessionStart: [{ hooks: [OTHER_HOOK] }, { hooks: [guardHook('--expect-version', '1.2.3')] }],
-            PreToolUse: [{ matcher: 'Bash', hooks: [OTHER_HOOK] }, { matcher: 'Bash', hooks: [guardHook('--expect-version', '1.2.3')] }],
+            PreToolUse: [{ matcher: 'Bash', hooks: [OTHER_HOOK] }, { matcher: 'Bash|PowerShell', hooks: [guardHook('--expect-version', '1.2.3')] }],
             Stop: [{ hooks: [OTHER_HOOK] }],
           },
         },
@@ -124,7 +124,7 @@ describe('init keeps every existing setting and hook', () => {
       ).replaceAll('\n', '\r\n'),
     },
     {
-      name: 'an older registration and tag pin are updated where they are; the rest of their group is kept',
+      name: 'an older registration and tag pin are updated where they are; the rest of their group is kept; PowerShell gets a group of its own',
       before: json({
         extraKnownMarketplaces: { 'claude-quality-gates': { autoUpdate: false, ...marketplace('v1.0.0') } },
         enabledPlugins: { 'quality-gates@claude-quality-gates': false },
@@ -138,12 +138,15 @@ describe('init keeps every existing setting and hook', () => {
         enabledPlugins: { 'quality-gates@claude-quality-gates': true },
         hooks: {
           SessionStart: [{ hooks: [guardHook('--expect-version', '1.2.3')] }],
-          PreToolUse: [{ matcher: 'Bash', hooks: [OTHER_HOOK, guardHook('--expect-version', '1.2.3')] }],
+          PreToolUse: [
+            { matcher: 'Bash', hooks: [OTHER_HOOK, guardHook('--expect-version', '1.2.3')] },
+            { matcher: 'PowerShell', hooks: [guardHook('--expect-version', '1.2.3')] },
+          ],
         },
       }),
     },
     {
-      name: 'every registration is updated where it is, whatever its matcher, and none is added',
+      name: 'every registration is updated where it is, whatever its matcher; only the tool none covers gets a group',
       before: json({
         hooks: {
           SessionStart: [{ matcher: 'startup', hooks: [guardHook('--expect-version', '1.0.0')] }],
@@ -153,7 +156,28 @@ describe('init keeps every existing setting and hook', () => {
       after: json({
         hooks: {
           SessionStart: [{ matcher: 'startup', hooks: [guardHook('--expect-version', '1.2.3')] }],
-          PreToolUse: [{ matcher: 'Bash', hooks: [guardHook('--expect-version', '1.2.3')] }, { matcher: 'Bash|Edit', hooks: [OTHER_HOOK, guardHook('--expect-version', '1.2.3')] }],
+          PreToolUse: [
+            { matcher: 'Bash', hooks: [guardHook('--expect-version', '1.2.3')] },
+            { matcher: 'Bash|Edit', hooks: [OTHER_HOOK, guardHook('--expect-version', '1.2.3')] },
+            { matcher: 'PowerShell', hooks: [guardHook('--expect-version', '1.2.3')] },
+          ],
+        },
+        extraKnownMarketplaces: { 'claude-quality-gates': marketplace('v1.2.3') },
+        enabledPlugins: { 'quality-gates@claude-quality-gates': true },
+      }),
+    },
+    {
+      name: 'a registration whose matcher covers every tool (none, or *) gets no other group',
+      before: json({
+        hooks: {
+          SessionStart: [{ hooks: [guardHook('--expect-version', '1.0.0')] }],
+          PreToolUse: [{ hooks: [guardHook('--expect-version', '1.0.0')] }, { matcher: '*', hooks: [guardHook('--expect-version', '1.0.0')] }],
+        },
+      }),
+      after: json({
+        hooks: {
+          SessionStart: [{ hooks: [guardHook('--expect-version', '1.2.3')] }],
+          PreToolUse: [{ hooks: [guardHook('--expect-version', '1.2.3')] }, { matcher: '*', hooks: [guardHook('--expect-version', '1.2.3')] }],
         },
         extraKnownMarketplaces: { 'claude-quality-gates': marketplace('v1.2.3') },
         enabledPlugins: { 'quality-gates@claude-quality-gates': true },

@@ -150,7 +150,7 @@ const GUARD_CREATED = ['--- /dev/null', '+++ b/.claude/hooks/quality-gates-guard
 /** The change lines of the wiring to the fake plugin, CLAUDE.md as `claude`. @param {'create' | 'modify'} claude */
 const wiringChanges = (claude) => [
   "  create  .claude/hooks/quality-gates-guard.mjs: the install guard, a copy of the plugin's",
-  '  create  .claude/settings.json: pin the claude-quality-gates marketplace to v1.2.3, enable quality-gates, run the guard at SessionStart and before Bash',
+  '  create  .claude/settings.json: pin the claude-quality-gates marketplace to v1.2.3, enable quality-gates, run the guard at SessionStart and before Bash and PowerShell',
   `  ${claude}  CLAUDE.md: the required-gates line`,
 ];
 

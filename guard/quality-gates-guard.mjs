@@ -387,6 +387,16 @@ export function recogniseGitLine(command, rule) {
   }
 }
 
+/**
+ * Whether a line mentions git with commit or push, in any case, ignoring quotes, backslashes and
+ * backticks: how the hook and the guard read a PowerShell line, which they do not parse.
+ * @param {string} command
+ */
+export function mentionsGitWrite(command) {
+  const text = command.replace(/["'\\`]/g, '');
+  return mentions(text, { subcommand: 'commit' }) || mentions(text, { subcommand: 'push' });
+}
+
 /** Whether a text contains "git" and the rule's subcommand, in any case. @param {string} text @param {{ subcommand: string }} rule */
 const mentions = (text, { subcommand }) => /git/i.test(text) && text.toLowerCase().includes(subcommand);
 
@@ -966,7 +976,7 @@ const pushesMore = (what) =>
 // recognition it imports by tools/build-guard.mjs), and registers it in the repo's .claude/settings.json as
 //
 //   SessionStart          node <guard> --expect-version <version> [--expect-ref <ref>] [--claude-timeout <s>]
-//   PreToolUse on Bash    the same
+//   PreToolUse on Bash and PowerShell    the same
 //
 // The plugin is active when `claude plugin list --json` lists quality-gates@claude-quality-gates
 // enabled, without load errors, with its install folder and at the expected version, and the
@@ -998,18 +1008,20 @@ const DEFAULT_CLAUDE_TIMEOUT_S = 30;
 /** Why the plugin is NOT active. @typedef {{ problem: string }} Problem */
 /**
  * The hook input, as far as the guard needs it.
- * @typedef {{ event: 'SessionStart', cwd: string | undefined } | { event: 'PreToolUse', cwd: string | undefined, command: string } | { event: 'unreadable', cwd: string | undefined, problem: string }} GuardInput
+ * @typedef {{ event: 'SessionStart', cwd: string | undefined } | { event: 'PreToolUse', cwd: string | undefined, tool: 'Bash' | 'PowerShell', command: string } | { event: 'unreadable', cwd: string | undefined, problem: string }} GuardInput
  */
 
 /** @type {GuardResult} */
 const QUIET = { code: 0, stdout: '', stderr: '' };
 
 /**
- * Whether the guard stops this Bash command while the plugin is NOT active: any line the commit or
- * push hook would not let straight through (a commit or push it gates, refuses or cannot read).
- * @param {string} command
+ * Whether the guard stops this command while the plugin is NOT active: any line the commit or push
+ * hook would not let straight through (a Bash commit or push it gates, refuses or cannot read; a
+ * PowerShell line that mentions git with commit or push, which it refuses).
+ * @param {'Bash' | 'PowerShell'} tool @param {string} command
  */
-export const guardsCommand = (command) => recogniseCommit(command).kind !== 'none' || recognisePush(command).kind !== 'none';
+export const guardsCommand = (tool, command) =>
+  tool === 'PowerShell' ? mentionsGitWrite(command) : recogniseCommit(command).kind !== 'none' || recognisePush(command).kind !== 'none';
 
 /**
  * The guard's answer to one hook input; a crash is NOT active too, said the same way.
@@ -1043,7 +1055,7 @@ function safely(compute) {
  */
 async function runGuard(argv, stdin, env) {
   const input = readInput(stdin);
-  if (input.event === 'PreToolUse' && !guardsCommand(input.command)) return QUIET;
+  if (input.event === 'PreToolUse' && !guardsCommand(input.tool, input.command)) return QUIET;
   const problems = await notActiveBecause(argv, env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), env);
   return problems.length === 0 ? QUIET : answerNotActive(input, notActiveMessage(problems));
 }
@@ -1078,15 +1090,16 @@ function readInput(stdin) {
 
 /**
  * @param {unknown} raw the parsed hook JSON
- * @returns {{ event: 'SessionStart' } | { event: 'PreToolUse', command: string } | { event: 'unreadable', problem: string }}
+ * @returns {{ event: 'SessionStart' } | { event: 'PreToolUse', tool: 'Bash' | 'PowerShell', command: string } | { event: 'unreadable', problem: string }}
  */
 function readEvent(raw) {
   const event = at(raw, ['hook_event_name']);
   if (event === 'SessionStart') return { event: 'SessionStart' };
   if (event !== 'PreToolUse') return { event: 'unreadable', problem: 'hook_event_name is neither SessionStart nor PreToolUse' };
-  const command = at(raw, ['tool_name']) === 'Bash' ? at(raw, ['tool_input', 'command']) : undefined;
-  if (typeof command !== 'string') return { event: 'unreadable', problem: 'it is not a Bash command' };
-  return { event: 'PreToolUse', command };
+  const tool = at(raw, ['tool_name']);
+  const command = tool === 'Bash' || tool === 'PowerShell' ? at(raw, ['tool_input', 'command']) : undefined;
+  if (typeof command !== 'string') return { event: 'unreadable', problem: 'it is not a Bash or PowerShell command' };
+  return { event: 'PreToolUse', tool: /** @type {'Bash' | 'PowerShell'} */ (tool), command };
 }
 
 /**

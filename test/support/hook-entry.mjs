@@ -12,6 +12,10 @@ const ENTRY = resolve('runner/hook.mjs');
 export const bashInput = (command, cwd) =>
   JSON.stringify({ session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command, description: 'd' }, tool_use_id: 't' });
 
+/** The hook input for a PowerShell command. @param {string} command @param {string} cwd */
+export const powershellInput = (command, cwd) =>
+  JSON.stringify({ session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name: 'PowerShell', tool_input: { command, description: 'd' }, tool_use_id: 't' });
+
 /** A fresh directory outside any repo. */
 export const elsewhere = () => mkdtempSync(join(tmpdir(), 'qg-elsewhere-'));
 

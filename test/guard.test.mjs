@@ -51,6 +51,10 @@ const sessionStart = (cwd) => JSON.stringify({ session_id: 's1', hook_event_name
 /** @param {string} command @returns {(cwd: string) => string} */
 const bash = (command) => (cwd) => JSON.stringify({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
 
+/** @param {string} command @returns {(cwd: string) => string} */
+const powershell = (command) => (cwd) =>
+  JSON.stringify({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'PowerShell', tool_input: { command }, cwd });
+
 /**
  * @typedef {object} GuardRun
  * @property {string | null} [claude] the fake claude's body (null: no claude on PATH)
@@ -85,6 +89,7 @@ describe('while the plugin is active the guard is quiet', () => {
     ['on a commit', bash('git commit -m x')],
     ['on a push', bash('git push origin main')],
     ['on any other command', bash('npm test')],
+    ['on a PowerShell commit', powershell('git commit -m x')],
   ])('%s', (_, input) => {
     expect(runGuard({ input })).toEqual(QUIET);
   });
@@ -217,14 +222,22 @@ describe('while the plugin is NOT active the guard blocks commits and pushes', (
   test.each([['npm test'], ['git status'], ['echo git commit'], ['git log --grep commit']])('%j goes through without a check', (command) => {
     expect(runGuard({ claude: null, input: bash(command) })).toEqual(QUIET);
   });
+
+  test.each([['git commit -m x'], ["cd C:\\src\\app; git push"], ['& "git" push origin main'], ['git log --grep push']])('PowerShell %j', (command) => {
+    expect(runGuard({ ...NOT_INSTALLED, input: powershell(command) })).toEqual(blocked('quality-gates guard blocked this command.', NOT_INSTALLED_MESSAGE));
+  });
+
+  test.each([['Get-ChildItem'], ['git status'], ['Write-Output commit']])('PowerShell %j goes through without a check', (command) => {
+    expect(runGuard({ claude: null, input: powershell(command) })).toEqual(QUIET);
+  });
 });
 
 describe('hook input the guard cannot read', () => {
   test.each([
     ['not JSON', 'git commit', 'it is not JSON'],
     ['another event', JSON.stringify({ hook_event_name: 'Stop' }), 'hook_event_name is neither SessionStart nor PreToolUse'],
-    ['another tool', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: 'a' } }), 'it is not a Bash command'],
-    ['no command', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {} }), 'it is not a Bash command'],
+    ['another tool', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: 'a' } }), 'it is not a Bash or PowerShell command'],
+    ['no command', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {} }), 'it is not a Bash or PowerShell command'],
   ])('%s blocks while NOT active', (_, stdin, problem) => {
     expect(runGuard({ ...NOT_INSTALLED, input: () => stdin })).toEqual(
       blocked(`quality-gates guard cannot read the hook input (${problem}), so it blocks.`, NOT_INSTALLED_MESSAGE),

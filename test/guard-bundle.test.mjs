@@ -101,6 +101,14 @@ const stops = (table, stoppedByTheOther) => table.map(([command, expected]) => [
 
 describe('the guard stops what the commit or push hook would not let through, in both copies', () => {
   test.each([...stops(COMMIT_TABLE, NOT_COMMITS_THAT_PUSH), ...stops(PUSH_TABLE, NOT_PUSHES_THAT_COMMIT)])('%j -> %j', (command, stopped) => {
-    expect([source.guardsCommand(command), bundled.guardsCommand(command)]).toEqual([stopped, stopped]);
+    expect([source.guardsCommand('Bash', command), bundled.guardsCommand('Bash', command)]).toEqual([stopped, stopped]);
+  });
+
+  test.each([
+    ['git commit -m x', true],
+    ['& "git" push', true],
+    ['git status', false],
+  ])('PowerShell %j -> %j', (command, stopped) => {
+    expect([source.guardsCommand('PowerShell', command), bundled.guardsCommand('PowerShell', command)]).toEqual([stopped, stopped]);
   });
 });
