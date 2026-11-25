@@ -22,7 +22,7 @@ const RULES = {
     dependency: [/(^|\/)package\.json$/, /(^|\/)package-lock\.json$/, /(^|\/)\.npmrc$/],
     config: [/(^|\/)tsconfig[^/]*\.json$/, /(^|\/)[^/]*\.config\.[cm]?[jt]s$/, /(^|\/)\.babelrc$/],
     source: [/\.[cm]?[jt]sx?$/],
-    notSource: [/\.d\.[cm]?ts$/, /(^|\/)(node_modules|dist|coverage)\//],
+    notSource: [/\.d\.[cm]?ts$/, /(^|\/)(node_modules|dist|coverage)\//, /^\.claude\/hooks\/quality-gates-guard\.mjs$/],
   },
 };
 
@@ -45,7 +45,8 @@ export function fileKind(stack, file) {
   const r = RULES[stack];
   const any = (/** @type {RegExp[]} */ res) => res.some((re) => re.test(file));
   const isDependencyOrConfig = () => any(r.dependency) || any(r.config);
-  // Build output, generated code or installed packages; a dependency or config file there keeps its kind.
+  // Build output, generated code, installed packages or the guard init installs (a build of the
+  // plugin's guard); a dependency or config file there keeps its kind.
   const isGenerated = () => any(r.notSource) && !isDependencyOrConfig();
   if (isGenerated()) return 'other';
   if (any(r.test)) return 'test';
