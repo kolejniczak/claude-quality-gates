@@ -69,7 +69,10 @@ untracked or uncommitted state; put each change back before the next.
    tickets 09 and 10 has the same name as the GitHub one and wins over it, so remove it:
    `claude plugin uninstall quality-gates@claude-quality-gates --scope local` in
    `C:\src\claude-quality-gates-p3-10` (if that worktree still exists), then
-   `claude plugin marketplace remove claude-quality-gates`. Add the GitHub marketplace and
+   `claude plugin marketplace remove claude-quality-gates` **from a folder outside any gated
+   repo**: run inside one, it also deletes that repo's committed `extraKnownMarketplaces` and
+   `enabledPlugins` entries from `.claude/settings.json` (seen in ticket 10; check
+   `git status` after). Add the GitHub marketplace and
    install with `--scope local` in `C:\src\tempo-p3-09` and in this repo's main checkout, as in
    "Install the plugin".
 3. **tempo pins `v0.1.0`.** In `C:\src\tempo-p3-09` (branch `quality-gates/switch-on`), run
