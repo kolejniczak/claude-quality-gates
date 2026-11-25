@@ -1,10 +1,12 @@
 # Running the quality gates on tempo
 
-How to run the phase-2 engine against `C:\src\tempo` by hand. This guide stands on its own, so a
-new session can follow it without other context.
+How the quality gates run on `C:\src\tempo`: by hand with the runner (sections 1 to 10), and as
+the plugin, whose hooks gate Claude's commits and pushes (section 11). This guide stands on its
+own, so a new session can follow it without other context.
 
-- **What phase 2 is.** The engine runs report-only. There are no hooks and no plugin commands
-  yet; those come in phase 3. ub-mode stays in use until then.
+- **Where things stand.** Phase 3 switched the gates on in a tempo worktree,
+  `C:\src\tempo-p3-09` on branch `quality-gates/switch-on`, which is not pushed. tempo's main
+  checkout and `main` are unchanged. ub-mode stays in use until the rollout.
 - **The design.** See `C:\src\tempo\.scratch\shared-quality-gates\spec.md`.
 - **Engine reference.** See [README.md](../README.md). The same guide for cebularz2 is
   [running-on-cebularz2.md](running-on-cebularz2.md).
@@ -372,8 +374,9 @@ Keep Gitleaks 8.30.1. The spec moves to Betterleaks only once v2 is stable.
 |---|---|---|
 | 2026-11-17 | `v2.0.0-rc.8` (2026-11-13), a prerelease | `v1.10.1` |
 | 2026-11-23 (`gh release list -R betterleaks/betterleaks`) | `v2.0.0-rc.9` (2026-11-17), a prerelease | `v1.10.1` |
+| 2026-11-25 (before the `0.1.0` release) | `v2.0.0-rc.14` (2026-11-24), a prerelease | `v1.10.1` |
 
-Look again before the release.
+The release checklist (README) looks again after the tag.
 
 ## 10. Prove nothing tracked changed
 
@@ -397,6 +400,73 @@ git status --porcelain | Compare-Object (Get-Content $env:TEMP\qg-before.txt)   
 | stryker-net | FAIL (the six mutants in section 6) |
 | TypeScript checks and semgrep | not run: tempo has no TypeScript stack |
 
+## 11. The plugin on tempo: init, the hooks and the guard
+
+Done in phase-3 ticket 09 (2026-11-24), in the worktree `C:\src\tempo-p3-09` on
+`quality-gates/switch-on`, from tempo `main` `eb36dc6`. Each tempo commit's diff was approved
+before it was written. The full record, with transcripts, is in the ticket's notes
+(`C:\src\claude-quality-gates\.scratch\phase-3\issues\09-switch-on-tempo.md`).
+
+### init
+
+`/quality-gates:init` (or `node <plugin>/runner/commands.mjs init` from tempo's root) prints a
+preview and writes nothing; `--apply <id>` writes that exact preview. On tempo it:
+
+- un-ignores the committed `.claude` files. tempo ignored all of `.claude/`; the preview turns
+  that into `.claude/*` with `!` lines for `settings.json`, `quality-gates.json` and
+  `hooks/quality-gates-guard.mjs`, so `settings.local.json` and ub-mode stay local;
+- commits `.claude/quality-gates.json` (the config in "Setup" above, now tracked);
+- adds the shared `.editorconfig`;
+- copies the guard to `.claude/hooks/quality-gates-guard.mjs`;
+- writes `.claude/settings.json`: the `claude-quality-gates` marketplace pinned with `ref` (a
+  commit until `v0.1.0` exists), the plugin enabled, and the guard at `SessionStart` and before
+  `Bash|PowerShell`, with `--expect-version`;
+- adds the required-gates line to `CLAUDE.md`.
+
+A second run says `changes: none`. `init` does not propose `codescene.unscored`: tempo's 18
+files that cs cannot score (section 7) were added by hand.
+
+### The hooks
+
+Every Bash command Claude runs goes to the plugin's `runner/hook.mjs`. A `git commit` runs the
+commit checks on the index, and refuses while a gated path has unstaged or untracked changes. A
+`git push` runs the push checks on the pushed range. On tempo:
+
+| Case | Scope printed | Result |
+|---|---|---|
+| Commit that passes | `commit: staged changes (index), 1 file` | dotnet-tests, gitleaks, codescene PASS |
+| Commit that blocks | `commit: staged changes (index), 1 file` | dotnet-tests FAIL → BLOCK |
+| Unstaged change in a gated path | — | `ERROR scope: Gated paths differ from the index…` → BLOCK |
+| Push that passes | `push: merge-base with origin/HEAD, eb36dc6035f9..a36972c05849, 6 commits, 12 files` | 7 PASS |
+| Push that blocks | `push: merge-base with origin/HEAD, eb36dc6035f9..c180e914b44e, 7 commits, 13 files` | crap FAIL (`For: CRAP 20.00`), stryker-net FAIL → BLOCK |
+
+- **Duration.** A push whose change widens mutation to all of Core and Http (any config or
+  dependency change does) took 386 to 590 s, most of it Stryker.NET. The hook's limit is 3600 s.
+- **`criticalPaths` is Core and Http.** Stryker.NET mutates only projects that a test project
+  references, and nothing tests `TempoConnector.Stdio`. A Stdio test project would let it back in.
+- **PowerShell.** A PowerShell command that mentions git with commit or push is refused, with a
+  message saying to use Bash: the runner does not read PowerShell.
+
+### The guard
+
+`.claude/hooks/quality-gates-guard.mjs` is standalone. It runs `claude plugin list --json` and
+checks three things: `quality-gates@claude-quality-gates` is installed at the expected version,
+it is enabled for the repo, and `.claude/settings.json` pins the expected ref. While all three
+hold, it is silent. Otherwise every session starts with "quality gates NOT active in this repo:"
+and the reasons, and Claude's `git commit` and `git push` are blocked (`quality-gates guard
+blocked this command.`). Seen on tempo with the plugin disabled.
+
+### How the plugin is enabled there today
+
+`--plugin-dir` does not satisfy the guard (the plugin lists as `quality-gates@inline`), so ticket
+09 used a local folder marketplace with a `--scope local` install. Ticket 10 moved that
+marketplace to the folder `C:\src\claude-quality-gates-p3-10` (version `0.1.0`). tempo's worktree
+still expects `0.0.0`, so it is NOT active until the release checklist (README) re-runs `init`
+there at `v0.1.0` and installs the plugin from GitHub.
+
 ## Not covered yet
 
-- **Hooks and `/quality-gates:*` commands.** These come in phase 3. ub-mode stays until then.
+- **The `v0.1.0` pin.** tempo pins a commit until the tag is pushed; the README's release
+  checklist moves it.
+- **`TempoConnector.Stdio` tests**, so that Stdio can go back into `criticalPaths` and CRAP.
+- **`init` proposing `codescene.unscored`** entries for files cs cannot score.
