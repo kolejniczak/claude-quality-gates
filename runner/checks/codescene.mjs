@@ -6,8 +6,10 @@
 // - An invalid or expired licence or token: exit non-zero, stderr `License check failed: [401|403] …`.
 //   The same prefix without a status code (`could not reach`, SSL errors) is a network problem,
 //   so it stays ERROR.
-// - `cs auth status --output-format json`: `status` is `signed_in` or `signed_out`.
-//   CS_ACCESS_TOKEN also counts as a login.
+// - `cs auth status --output-format json`: signed out (no OAuth login, no token), cs 1.0.58 exits 1
+//   and prints nothing; signed in, it prints `{ …, "status": "signed_in" }`. Any other status is
+//   no login too. CS_ACCESS_TOKEN also counts as a login. Seen on 2026-11-23: an invalid token is
+//   still `signed_in` there, and fails at delta or review with `License check failed: [401] …`.
 // - `cs delta --output-format json --include-metadata [<base> | --staged]` lists files with
 //   findings or a score change: `{ metadata, results: [{ name, old-score?, new-score?, findings }] }`.
 //   Other changed files, and a listed file without a `new-score` key, are scored with
@@ -109,9 +111,20 @@ function csCli(step) {
  */
 async function checkAuth(cs) {
   if (process.env.CS_ACCESS_TOKEN) return;
-  const auth = await mustRun(cs, ['auth', 'status', '--output-format', 'json'], 'cs auth status');
-  if (authStatus(cs.step, auth) !== 'signed_in') cs.step.skip(`cs is not logged in (cs auth login, or CS_ACCESS_TOKEN); ${NOT_CHECKED}`);
+  const auth = await cs.exec(['auth', 'status', '--output-format', 'json']);
+  if (signedOutSilently(auth)) notLoggedIn(cs.step);
+  const status = authStatus(cs.step, mustSucceed(cs, auth, 'cs auth status'));
+  if (status !== 'signed_in') notLoggedIn(cs.step);
 }
+
+/** @param {import('../tool-step.mjs').ToolStep} step */
+const notLoggedIn = (step) => step.skip(`cs is not logged in (cs auth login, or CS_ACCESS_TOKEN); ${NOT_CHECKED}`);
+
+/**
+ * How cs 1.0.58 answers `cs auth status --output-format json` when signed out: exit 1, nothing printed.
+ * @param {import('../exec.mjs').ToolRun} run
+ */
+const signedOutSilently = (run) => run.exitCode === 1 && !run.stdout.trim() && !run.stderr.trim();
 
 /**
  * The `status` in `cs auth status` output; output that is not a JSON object ends the check.
@@ -316,12 +329,19 @@ function runErrors(tally, waived) {
 }
 
 /**
- * A cs run that must succeed: one whose stderr reports no licence ends the check with SKIP, one
- * that exits non-zero with ERROR.
+ * Runs cs, then mustSucceed.
  * @param {Cs} cs @param {string[]} args @param {string} label
  */
 async function mustRun(cs, args, label) {
-  const run = await cs.exec(args);
+  return mustSucceed(cs, await cs.exec(args), label);
+}
+
+/**
+ * A finished cs run that must have succeeded: one whose stderr reports no licence ends the check
+ * with SKIP, one that exited non-zero with ERROR.
+ * @param {Cs} cs @param {import('../exec.mjs').ToolRun} run @param {string} label
+ */
+function mustSucceed(cs, run, label) {
   skipWithoutLicence(cs.step, run);
   const exited = exitError(cs.step, run, label);
   return exited ? cs.step.fail(exited) : run;

@@ -17,6 +17,7 @@
   ],
   "checks": {
     "tsc": { "projects": ["jsconfig.json"] },
+    "stryker-js": { "runOn": ["manual"] },
     "codescene": {
       "unscored": [
         {

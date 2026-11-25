@@ -4,9 +4,7 @@
 // throws ScopeError, which blocks.
 
 import { createHash } from 'node:crypto';
-import { lstatSync, readlinkSync } from 'node:fs';
-import { join } from 'node:path';
-import { EMPTY_TREE, GitError, git, revParse } from './git.mjs';
+import { EMPTY_TREE, GitError, git, revParse, untrackedBlobIds } from './git.mjs';
 
 export class ScopeError extends Error {}
 
@@ -34,7 +32,9 @@ export class ScopeError extends Error {}
  *   gatedPaths: string[],
  *   baseBranch?: string,
  *   base?: string,
+ *   whole?: boolean,
  * }} input
+ *   whole: a manual run of every file, from the root, whatever the upstream or base branch.
  * @returns {Scope}
  */
 export function resolveScope(input) {
@@ -80,7 +80,7 @@ function commitScope({ repoRoot, gatedPaths }) {
  */
 
 /**
- * @param {{ repoRoot: string, mode: import('./config.mjs').Mode, gatedPaths: string[], baseBranch?: string, base?: string }} input
+ * @param {{ repoRoot: string, mode: import('./config.mjs').Mode, gatedPaths: string[], baseBranch?: string, base?: string, whole?: boolean }} input
  * @returns {Scope}
  */
 function pushScope(input) {
@@ -103,13 +103,15 @@ function pushScope(input) {
 }
 
 /**
- * The commit the run starts from: --base, else the upstream, else the base branch, else the root.
+ * The commit the run starts from: the root for --whole, else --base, else the upstream, else the
+ * base branch, else the root.
  * @param {string} repoRoot
  * @param {string} head
- * @param {{ baseBranch?: string, base?: string }} input
+ * @param {{ baseBranch?: string, base?: string, whole?: boolean }} input
  * @returns {From}
  */
-function chooseFrom(repoRoot, head, { baseBranch, base }) {
+function chooseFrom(repoRoot, head, { baseBranch, base, whole }) {
+  if (whole) return { base: null, via: 'root', label: 'whole repo' };
   if (base !== undefined) return baseOverride(repoRoot, head, base);
   return upstreamBase(repoRoot, head) ?? branchBase(repoRoot, head, baseBranch) ?? {
     base: null,
@@ -369,30 +371,6 @@ function dirtyHash(repoRoot, untracked) {
     hash.update(untrackedBlobIds(repoRoot, untracked).map((id) => `${id}\n`).join(''));
   }
   return hash.digest('hex').slice(0, 12);
-}
-
-/**
- * A blob id for each untracked path, in order. A symbolic link is hashed by its link text, as git
- * stores a committed link, and never followed: git hash-object follows a link, so a link to a
- * directory cannot be hashed, and a link to a file would be hashed as its target's content. The
- * text is what the file system reports (on Windows, possibly with backslashes), which identifies
- * the state but need not equal the id git would commit. A path gone since git status listed it
- * goes to git hash-object, whose failure blocks as before.
- * @param {string} repoRoot
- * @param {string[]} untracked
- */
-function untrackedBlobIds(repoRoot, untracked) {
-  const isLink = (/** @type {string} */ file) => lstatSync(join(repoRoot, file), { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
-  const regular = untracked.filter((f) => !isLink(f));
-  const regularIds = regular.length ? git(repoRoot, ['hash-object', '--', ...regular]).stdout.split('\n') : [];
-  const ids = new Map(regular.map((f, i) => [f, regularIds[i]]));
-  return untracked.map((f) => ids.get(f) ?? linkBlobId(repoRoot, f));
-}
-
-/** @param {string} repoRoot @param {string} link */
-function linkBlobId(repoRoot, link) {
-  const text = readlinkSync(join(repoRoot, link), { encoding: 'buffer' });
-  return git(repoRoot, ['hash-object', '--stdin'], { input: text }).stdout.trim();
 }
 
 /** @param {number} n @param {string} noun */

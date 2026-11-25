@@ -23,7 +23,7 @@ import { strykerNet } from './checks/stryker-net.mjs';
 import { strykerJs } from './checks/stryker-js.mjs';
 import { codescene } from './checks/codescene.mjs';
 import { semgrep } from './checks/semgrep.mjs';
-import { isStackSource } from './file-kinds.mjs';
+import { STACKS, isStackSource } from './file-kinds.mjs';
 import { globMatch } from './glob.mjs';
 
 /**
@@ -74,6 +74,7 @@ export const MUTATION_CHECKS = ['stryker-net', 'stryker-js'];
  *   repoRoot: string,
  *   mode: import('./config.mjs').Mode,
  *   base?: string,
+ *   whole?: boolean,
  *   only?: string[],
  *   required?: string[],
  *   reportOnly?: boolean,
@@ -154,7 +155,7 @@ function preflight(input, out) {
   out.report.configHash = hash;
   const mutateTarget = input.mutateTarget ?? { kind: 'scope' };
   if (!placesUsable(input.repoRoot, config, mutateTarget, out)) return undefined;
-  const scopeInput = { repoRoot: input.repoRoot, mode: input.mode, gatedPaths: gatedPaths(config.stacks), baseBranch: config.baseBranch, base: input.base };
+  const scopeInput = { repoRoot: input.repoRoot, mode: input.mode, gatedPaths: gatedPaths(config.stacks), baseBranch: config.baseBranch, base: input.base, whole: input.whole };
   const scope = attempt(() => resolveScope(scopeInput), ScopeError, 'scope', out);
   return scope && { config, hash, mutateTarget, scope };
 }
@@ -429,7 +430,7 @@ function checkedVersion(name, run) {
  * @param {string} repoRoot @param {import('./config.mjs').Config} config @param {string} path
  */
 function holdsSource(repoRoot, config, path) {
-  return trackedFiles(repoRoot).some((f) => globMatch(path, f) && isStackSource(config, ['dotnet', 'typescript'], f));
+  return trackedFiles(repoRoot).some((f) => globMatch(path, f) && isStackSource(config, [...STACKS], f));
 }
 
 /** @param {CheckResult} r */

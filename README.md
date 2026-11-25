@@ -4,16 +4,104 @@ The engine of the `quality-gates` Claude Code plugin: a Node runner (ESM, Node 2
 dependencies) that runs a repo's quality gates and reports each one as `PASS`, `FAIL`, `ERROR` or
 `SKIP`. The design is in tempo's `.scratch/shared-quality-gates/spec.md`.
 
-**Status: phase 2, recipes proven on tempo and cebularz2, report-only.** There are no hooks,
-plugin manifest or commands yet; they come in phase 3. How to run it on each repo:
-[docs/running-on-tempo.md](docs/running-on-tempo.md),
+**Status: phase 3, ready to release as `0.1.0`.** This repo is both the plugin
+(`.claude-plugin/plugin.json`) and its marketplace (`.claude-plugin/marketplace.json`). The plugin
+gates Claude's `git commit` and `git push` through the runner, ships the `/quality-gates:*`
+commands and the principles skill, and `init` installs a guard that blocks Claude's commits
+while the plugin is missing. The gates are switched on in tempo (branch `quality-gates/switch-on`)
+and in this repo. How to run it on each repo: [docs/running-on-tempo.md](docs/running-on-tempo.md),
 [docs/running-on-cebularz2.md](docs/running-on-cebularz2.md).
+
+## Install the plugin (first time, from a terminal)
+
+`/quality-gates:init` exists only once the plugin is installed, so the first install is from a
+terminal. The repo is private: git on the machine must be able to clone
+`https://github.com/kolejniczak/claude-quality-gates.git` (Git Credential Manager, or
+`gh auth setup-git`).
+
+```sh
+claude plugin marketplace add kolejniczak/claude-quality-gates
+cd <the repo to gate>
+claude plugin install quality-gates@claude-quality-gates --scope local
+```
+
+Install with `--scope local`, inside the repo to gate. A plugin enabled at user scope gates every
+repo, and a repo with no `.claude/quality-gates.json` then blocks every commit Claude makes
+(`ERROR config: No config at .claude/quality-gates.json`), since the hook fails closed.
+
+Then start `claude` in that repo and run `/quality-gates:init`. It writes nothing: it prints a
+preview with every change as a diff (the config, the `.gitignore` un-ignore lines, the shared
+`.editorconfig`, pinned tools, the guard, `.claude/settings.json` and the line in `CLAUDE.md`)
+and ends with the line to apply it, `/quality-gates:init --apply <id>`. Read the diffs, apply,
+and commit the result. A second `init` says `changes: none`.
+
+`.claude/settings.json` pins the marketplace to the plugin's tag (`ref: v0.1.0`, or a commit
+with `--ref <sha>`) and enables the plugin for the project, so a teammate who opens the repo is
+asked to install it from there. Its guard runs at `SessionStart` and before every Bash and
+PowerShell command: while the plugin is missing, disabled, or at another version or ref, the
+session shows "quality gates NOT active" and Claude's `git commit` and `git push` are blocked.
+
+## The plugin
+
+- **Hooks** (`hooks/hooks.json`). Every Bash command goes to `runner/hook.mjs`. When it makes a
+  git commit (also chained, after `cd … &&`, or with `git -C`), the commit checks run on the
+  index; for a git push, the push checks run on what is pushed. A line it cannot read but that
+  mentions `git` with `commit` or `push` is gated anyway. A PowerShell command that mentions git
+  with commit or push is refused: run those through Bash. A crash or a timeout (3600 s) blocks.
+- **Commands.** `/quality-gates:check` (the push checks on the manual scope, report-only),
+  `/quality-gates:mutate [path | --all]`, `/quality-gates:init`, `/quality-gates:audit`
+  (read-only audit of the whole repo). Each is user-invoked only.
+- **Skill.** `principles`: Make it Work, Make it Right, Follow Practice.
+- **Guard.** `guard/quality-gates-guard.mjs`, built from the runner's parser modules by
+  `node tools/build-guard.mjs`. `init` copies it to `.claude/hooks/quality-gates-guard.mjs`; it
+  has no dependency on the plugin, so it works when the plugin is gone.
+
+## Release checklist (after `v0.1.0` is tagged and pushed)
+
+Push the tag with the merge into `main`. This repo's committed settings already pin
+`ref: v0.1.0`, so until the tag exists a new worktree has no install the guard accepts, and
+Claude's commits there are blocked.
+
+Run in a fresh session; record each result here with the date. Steps 3 and 4 change only
+untracked or uncommitted state; put each change back before the next.
+
+1. **Clean install.** In PowerShell, `$env:CLAUDE_CONFIG_DIR = "$env:TEMP\qg-clean-profile"` (a
+   new, empty folder), log in, then follow "Install the plugin" above in a throwaway clone of
+   tempo's `quality-gates/switch-on` branch. `claude plugin list --json` there shows
+   `quality-gates@claude-quality-gates` at `0.1.0`, enabled, and no `readFromFolder`.
+2. **Retire the local test install** (back on the real profile). The folder marketplace from
+   tickets 09 and 10 has the same name as the GitHub one and wins over it, so remove it:
+   `claude plugin uninstall quality-gates@claude-quality-gates --scope local` in
+   `C:\src\claude-quality-gates-p3-10` (if that worktree still exists), then
+   `claude plugin marketplace remove claude-quality-gates` **from a folder outside any gated
+   repo**: run inside one, it also deletes that repo's committed `extraKnownMarketplaces` and
+   `enabledPlugins` entries from `.claude/settings.json` (seen in ticket 10; check
+   `git status` after). Add the GitHub marketplace and
+   install with `--scope local` in `C:\src\tempo-p3-09` and in this repo's main checkout, as in
+   "Install the plugin".
+3. **tempo pins `v0.1.0`.** In `C:\src\tempo-p3-09` (branch `quality-gates/switch-on`), run
+   `/quality-gates:init` with no `--ref`. The preview moves the pin from `c99705de…` to
+   `ref: v0.1.0` and the guard to `--expect-version 0.1.0`; apply and commit it with the owner's
+   OK. A new session there is quiet (the guard prints nothing), and a commit is gated (it prints
+   its scope and checks).
+4. **NOT active, four ways**, in that tempo worktree. Each gives "quality gates NOT active in
+   this repo" at session start, and Claude's `git commit` and `git push` are blocked
+   (`quality-gates guard blocked this command.`):
+   - a wrong `ref`: `.claude/settings.json`'s marketplace `ref` set to `v0.0.9`;
+   - a wrong version: both guard entries' `--expect-version` set to `0.0.9`;
+   - disabled: `claude plugin disable quality-gates@claude-quality-gates --scope local`;
+   - uninstalled: `claude plugin uninstall quality-gates@claude-quality-gates --scope local`.
+5. **This repo.** `main` after the merge pins `v0.1.0` the same way. A session in the main
+   checkout is quiet, and a commit there is gated.
+6. **Betterleaks.** `gh release list -R betterleaks/betterleaks`: no stable v2 means Gitleaks
+   stays (last checked 2026-11-25: newest `v2.0.0-rc.14`, a prerelease; stable `v1.10.1`).
 
 ## Run
 
 ```sh
 node runner/cli.mjs --mode manual --report-only            # from inside the repo to check
 node runner/cli.mjs --mode manual --base origin/main --repo C:/src/tempo --report-only
+node runner/cli.mjs --mode manual --whole --report-only    # every file in the repo
 node runner/cli.mjs --mode commit --only gitleaks
 node runner/cli.mjs mutate                                 # critical-path files changed in scope
 node runner/cli.mjs mutate connector/src/App.Core/Calc.cs  # one path (file or folder)
@@ -31,6 +119,9 @@ node runner/cli.mjs mutate --all                           # every critical path
 - A push checks exactly the commits. It refuses to run when a gated path has uncommitted changes.
 - `--mode manual` resolves the same base as push, and `--base <ref>` overrides it. It checks the
   working tree, including uncommitted changes anywhere, and its state id gets `+dirty:<hash>`.
+- `--mode manual --whole` checks every file in the repo, from the root, instead of a range from a
+  base. It can't be combined with `--base` or `mutate`. `/quality-gates:audit` uses it, with every
+  check except mutation.
 - `--only` takes known check names. An unknown name is a usage error (exit 2), so a typo never
   becomes a run of nothing that passes.
 - `--require <check,...>` names checks that must actually run, e.g. `--require codescene`
@@ -131,7 +222,7 @@ version, is `ERROR`, and the message names the install command.
 
 | Tool | Version | Notes |
 |---|---|---|
-| gitleaks | 8.30.1 | Run with `--exit-code 2`, because gitleaks also exits 1 on its own errors. Stays until Betterleaks v2 ships stable (on 2026-11-17 the newest v2 was still rc.8). |
+| gitleaks | 8.30.1 | Run with `--exit-code 2`, because gitleaks also exits 1 on its own errors. Stays until Betterleaks v2 ships stable (on 2026-11-23 the newest v2 was still rc.9). |
 | osv-scanner | 2.7.1 | `scan source -r … --config … --format json --output-file …` |
 | jscpd | 5.4.2 | Through `npx --yes jscpd@5.4.2`: `--baseline-from-ref <merge-base> --fail-on-new-clones --fail-on-empty` |
 | semgrep | 1.185.0 | `pipx install semgrep==1.185.0`; the runner sets `PYTHONUTF8=1`. |
@@ -254,6 +345,11 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
     fixture is matched to its recorded coverage by line. The sandbox is still instrumented and
     mutated. With the directives left in place, a test or build step that checks types (Vitest's
     `typecheck` mode, a `tsc` step) can now report a mutant's type error and fail on it.
+  - `vitest.pool: 'forks'`, as `vitest run` uses. StrykerJS's own default is worker threads,
+    which give each test a case-sensitive copy of the env: on Windows `COMSPEC` stays but
+    `comspec` is gone. A test that spawns a `.cmd` through a shell, with a PATH that leaves out
+    the system folder, then fails with `spawn cmd.exe ENOENT` and so fails the dry run. The
+    pool is set even when the repo's Vitest config names its own; StrykerJS always overrode it.
   - StrykerJS exits 1 both when the break threshold fails and on its own errors. So exit 1
     without a survivor is `ERROR`.
   - With zero mutants, StrykerJS still starts its dry run and stops without a report. Its
@@ -327,13 +423,15 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   timeout; those files are named as not scored. Files scored by delta are still read.
 - It is SKIP with a one-line notice when:
   - `cs` is missing;
-  - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset;
+  - `cs auth status --output-format json` is not `signed_in`, and `CS_ACCESS_TOKEN` is unset
+    (signed out, cs 1.0.58 exits 1 there and prints nothing);
   - or any cs command prints `License check failed: [<status>] …`. That is how cs reports an
     invalid or expired licence or token.
 - The same prefix without a status (`could not reach CodeScene servers`, SSL errors) is a network
   problem, and `ERROR`, like any other cs error.
 - None of this cs behaviour is in CodeScene's docs. It comes from CodeScene's own MCP server,
-  which wraps cs, and it is proven here with fake tools only, since `cs` is not installed.
+  which wraps cs, and was checked against real cs 1.0.58 on tempo on 2026-11-23
+  ([running-on-tempo.md](docs/running-on-tempo.md), section 7).
 
 ## Semgrep (`semgrep`)
 
@@ -372,10 +470,14 @@ node runner/cli.mjs --mode manual --base main --report-only   # the gates, on th
 - **Pre-push hook.** `.githooks/pre-push` runs `npm run check` before every push. Turn it on
   once per clone with `git config core.hooksPath .githooks`. Bypass it deliberately with
   `git push --no-verify`.
-- **Config.** The engine has its own `.claude/quality-gates.json`, the only file under `.claude/`
-  that git tracks.
-- **Mutation scope.** Its `criticalPaths` are the pure modules, where a mutation run is quick.
-  The checks start external tools, so the CLI tests with fake tools cover them instead.
+- **Config.** The engine has its own `.claude/quality-gates.json`. Since `init` ran here, git
+  also tracks `.claude/settings.json` and the guard copy `.claude/hooks/quality-gates-guard.mjs`
+  (re-run `init` after rebuilding the guard). The gates are on here too: Claude's commits and
+  pushes in this repo go through them.
+- **Mutation scope.** Its `criticalPaths` are the pure modules. The push gate here runs no
+  mutation (`stryker-js` has `runOn: ["manual"]`): every critical file scores below 100%,
+  StrykerJS is not a dev dependency, and the stack path `.` widens any test change to all of
+  them, hours past the hook's timeout. `/quality-gates:mutate` still uses the list.
 - **External data.** Tool reports, configs and syntax trees enter as `unknown`
   (`runner/json.mjs`). Each one is checked once where it is read, and is typed after that. A
   report that fails the check is the check's `ERROR`.

@@ -3,9 +3,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { main, USAGE } from '../runner/cli.mjs';
+import { runLines } from './support/command-entry.mjs';
+import { GITLEAKS } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
+import { matching } from './support/match.mjs';
 
 const CHECKS = 'dotnet-tests, crap, tsc, eslint, prettier, vitest, ts-crap, jscpd, gitleaks, codescene, semgrep, osv-scanner, stryker-net, stryker-js';
+const WHOLE = '--whole applies to --mode manual only, without --base or mutate';
 const UNKNOWN_FLAG =
   "Unknown option '--bogus'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--bogus\"";
 
@@ -47,6 +51,10 @@ describe('usage errors', () => {
     { name: '--base in commit mode', argv: ['--mode', 'commit', '--base', 'main'], message: '--base applies to --mode manual only' },
     { name: '--base in push mode', argv: ['--mode', 'push', '--base', 'main'], message: '--base applies to --mode manual only' },
     { name: 'an --only of no names', argv: ['--mode', 'manual', '--only', ','], message: `unknown check: (none given); checks are ${CHECKS}` },
+    { name: '--whole in commit mode', argv: ['--mode', 'commit', '--whole'], message: WHOLE },
+    { name: '--whole in push mode', argv: ['--mode', 'push', '--whole'], message: WHOLE },
+    { name: '--whole with --base', argv: ['--mode', 'manual', '--whole', '--base', 'main'], message: WHOLE },
+    { name: '--whole with mutate', argv: ['mutate', '--whole'], message: WHOLE },
   ])('$name exits 2 with the message and the usage', async ({ argv, message }) => {
     expect(await cli(argv)).toMatchObject({ code: 2, output: `${message}\n${USAGE}` });
   });
@@ -151,6 +159,29 @@ describe('which usage error wins when several apply', () => {
   ])('$argv fails with the $winner rule', async ({ argv, winner }) => {
     const message = messageOf[/** @type {keyof typeof messageOf} */ (winner)];
     expect(await cli(['--repo', dir, ...argv])).toMatchObject({ code: 2, output: `${message}\n${USAGE}` });
+  });
+});
+
+describe('--whole', () => {
+  test('checks every file in the repo, from the root, whatever the branch base', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    const head = repo.git('rev-parse', 'HEAD');
+    const run = await repo.gate(['--mode', 'manual', '--whole', '--only', 'gitleaks']);
+    expect({ code: run.code, lines: runLines(run.output) }).toEqual({
+      code: 0,
+      lines: [
+        `quality-gates manual in ${topLevel(repo)}`,
+        `scope   manual: whole repo, root..${head.slice(0, 12)}, 1 commit, 5 files`,
+        `state   commit:${head}`,
+        matching(/^config {2}[0-9a-f]{12}$/),
+        'PASS  gitleaks [Ns, gitleaks 8.30.1]',
+        '      report: .metrics/quality-gates/RUN/gitleaks/gitleaks.json',
+        'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP',
+        'report  .metrics/quality-gates/RUN/result.json',
+      ],
+    });
+    // The whole history up to HEAD, not a range from a base.
+    expect(repo.lastCall('gitleaks').slice(0, 3)).toEqual(['git', '--log-opts', head]);
   });
 });
 

@@ -1,10 +1,12 @@
 # Running the quality gates on tempo
 
-How to run the phase-2 engine against `C:\src\tempo` by hand. This guide stands on its own, so a
-new session can follow it without other context.
+How the quality gates run on `C:\src\tempo`: by hand with the runner (sections 1 to 10), and as
+the plugin, whose hooks gate Claude's commits and pushes (section 11). This guide stands on its
+own, so a new session can follow it without other context.
 
-- **What phase 2 is.** The engine runs report-only. There are no hooks and no plugin commands
-  yet; those come in phase 3. ub-mode stays in use until then.
+- **Where things stand.** Phase 3 switched the gates on in a tempo worktree,
+  `C:\src\tempo-p3-09` on branch `quality-gates/switch-on`, which is not pushed. tempo's main
+  checkout and `main` are unchanged. ub-mode stays in use until the rollout.
 - **The design.** See `C:\src\tempo\.scratch\shared-quality-gates\spec.md`.
 - **Engine reference.** See [README.md](../README.md). The same guide for cebularz2 is
   [running-on-cebularz2.md](running-on-cebularz2.md).
@@ -163,7 +165,7 @@ The runner checks the version of each tool and prints its install command when i
 | gitleaks | 8.30.1 | `go install github.com/zricethezav/gitleaks/v8@v8.30.1`, or the release binary | `C:\Users\kolej\bin` |
 | osv-scanner | 2.7.1 | `go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1`, or the release binary | `C:\Users\kolej\bin` |
 | semgrep | 1.185.0 | `pipx install semgrep==1.185.0`, plus the user env var `PYTHONUTF8=1` | pipx venv; shim in `C:\Users\kolej\.local\bin` |
-| cs (CodeScene) | 1.0.58 | `install-cs-tool.ps1 1.0.58` | not installed: the codescene check is SKIP |
+| cs (CodeScene) | 1.0.58 | `install-cs-tool.ps1 1.0.58` | `C:\Users\kolej\AppData\Local\Programs\CodeScene`; logs in through `CS_ACCESS_TOKEN` |
 
 **gitleaks and osv-scanner, installed on 2026-11-17.**
 
@@ -288,17 +290,58 @@ Two things showed up along the way:
 
 ## 7. CodeScene
 
-`cs` is not installed, so the codescene check is SKIP: "cs (CodeScene CLI) is not installed; Code
-Health not checked". With `cs` installed and logged in:
+cs 1.0.58 is installed and logs in through the user environment variable `CS_ACCESS_TOKEN`
+(also used by the CodeScene MCP). The check:
 
-- It runs `cs delta` against the merge-base and wants 10.0 for every changed source file.
-- No login, or `License check failed: [401|403]` (cs's message for an invalid or expired licence),
-  is SKIP.
-- Any other cs error is ERROR.
+- runs `cs delta` against the merge-base (`--staged` at commit), then `cs review` for every
+  changed source file delta gave no score, and wants 10.0 for each;
+- is SKIP when cs has no login, or prints `License check failed: [401|403] …` (an invalid or
+  expired licence or token);
+- is ERROR for any other cs error, and for a changed file cs gives no score, unless
+  `codescene.unscored` lists that file at its current blob.
 
-`CS_ACCESS_TOKEN` is set on this machine for the CodeScene MCP, and it counts as a login. Until
-cs is installed, keep following the "Code Health (CodeScene MCP)" section of tempo's
-`CLAUDE.md`.
+**Checked against real cs on 2026-11-23**, in a throwaway tempo worktree (`git worktree add
+..\tempo-qg08 -b qg08-try origin/main`, the config copied in, one commit appending a comment line
+to `Core/Tools/TimesheetTools.cs` and `Core/Tools/WorklogTools.cs`), with
+`node $qg --mode manual --base origin/main --only codescene --require codescene --report-only`:
+
+| Login | What cs printed | Check |
+|---|---|---|
+| Valid `CS_ACCESS_TOKEN` | delta: `{"metadata":{"status":"no-issues-found",…},"results":[]}`; review: `{"score":10.0,"review":[],"path":"./…"}` and `{"score":9.68,"review":[…]}` | FAIL: `WorklogTools.cs  Code Health 9.68 < 10`; `TimesheetTools.cs` scored 10 |
+| `CS_ACCESS_TOKEN=not-a-real-token`, in that one shell | exit 1, stderr `License check failed: [401] The user must reauthorize.` and a hint to run `cs auth login` | SKIP: `cs has no valid licence (License check failed: [401] The user must reauthorize.); Code Health not checked` |
+| No token, no `cs auth login` | `cs auth status --output-format json`: exit 1, nothing printed | SKIP: `cs is not logged in (cs auth login, or CS_ACCESS_TOKEN); Code Health not checked` |
+
+`--mode commit` with one staged file ran `cs delta --staged` and PASSed (`ToolEffects.cs`, 10).
+
+What real cs showed that the fake tools had wrong:
+
+- **Signed out.** The fakes had `cs auth status` print `{"status":"signed_out"}`. cs 1.0.58
+  exits 1 and prints nothing, which the check made ERROR. Fixed: that answer now counts as not
+  logged in, and is SKIP.
+- **An invalid token still shows as `signed_in`** in `cs auth status`
+  (`{"source":"env-token","env-var":"CS_ACCESS_TOKEN",…,"status":"signed_in"}`). The check
+  never asks when the token is set, and the licence failure comes at `cs delta`.
+- **`cs version` needs no login**, so a bad licence never shows there.
+- **`cs review` also prints `"path"`.** The check ignores it; the fake prints it now.
+- **`cs delta` lists only files whose score or findings changed.** A comment-only change gave
+  `results: []`, so `cs review` scored every file.
+
+**Files cs gives no score.** `cs review` prints `{"score":null,"review":[]}` (as text: `No
+scorable code in file`) for 18 of tempo's 60 gated source files (42 score), and the check is
+ERROR when a change touches one. Some hold only constants or records (`TempoServer.cs`,
+`LogTimeResult.cs`), but some have logic: `Tools/DateRange.cs` (a `readonly record struct` whose
+constructor validates) and the `Program.cs` files (top-level statements). Each one a change
+touches needs a `codescene.unscored` entry (path, blob, reason) in tempo's config; that is for
+ticket 09. The 18, all under `connector/src/TempoConnector.`:
+
+`Core/TempoServer.cs`, `Core/Tools/DateRange.cs`, `Core/Tools/LogTimeResult.cs`,
+`Core/Tools/PlannedChange.cs`, `Core/Tools/TimesheetStatus.cs`,
+`Core/Tools/ToolRefusedException.cs`, `Core/Tools/ToolUnanswerableException.cs`,
+`Core/Tools/WorklogRequest.cs`, `Http/Authorization/AuthorizationServerOptions.cs`,
+`Http/Authorization/SignInPaths.cs`, `Http/Identity/AccountClaimTypes.cs`,
+`Http/Identity/HttpCallerAccessor.cs`, `Http/Program.cs`,
+`Http/ProtectedResourceMetadata/ProtectedResourceMetadataDocument.cs`, `Http/RateLimitOptions.cs`,
+`Stdio/CallerOptions.cs`, `Stdio/ConfiguredCallerAccessor.cs`, `Stdio/Program.cs`.
 
 ## 8. Semgrep C# trial (`p/csharp`)
 
@@ -325,9 +368,15 @@ node C:\src\claude-quality-gates\tools\semgrep-trial.mjs $env:TEMP\semgrep-cs.js
 
 ## 9. Gitleaks or Betterleaks
 
-Gitleaks 8.30.1 stays. The spec moves to Betterleaks only once v2 is stable. On 2026-11-17 the
-newest v2 was `v2.0.0-rc.8` (2026-11-13), a prerelease like every v2 tag before it. The latest
-stable release is `v1.10.1`. Look again before phase 3.
+Keep Gitleaks 8.30.1. The spec moves to Betterleaks only once v2 is stable.
+
+| Checked | Newest v2 | Latest stable |
+|---|---|---|
+| 2026-11-17 | `v2.0.0-rc.8` (2026-11-13), a prerelease | `v1.10.1` |
+| 2026-11-23 (`gh release list -R betterleaks/betterleaks`) | `v2.0.0-rc.9` (2026-11-17), a prerelease | `v1.10.1` |
+| 2026-11-25 (before the `0.1.0` release) | `v2.0.0-rc.14` (2026-11-24), a prerelease | `v1.10.1` |
+
+The release checklist (README) looks again after the tag.
 
 ## 10. Prove nothing tracked changed
 
@@ -346,11 +395,78 @@ git status --porcelain | Compare-Object (Get-Content $env:TEMP\qg-before.txt)   
 | crap | PASS (7 changed methods; worst `Program.Main` 6) |
 | jscpd | PASS |
 | gitleaks | PASS |
-| codescene | SKIP (`cs` not installed) |
+| codescene | SKIP (`cs` was not installed yet; real cs: section 7) |
 | osv-scanner | PASS |
 | stryker-net | FAIL (the six mutants in section 6) |
 | TypeScript checks and semgrep | not run: tempo has no TypeScript stack |
 
+## 11. The plugin on tempo: init, the hooks and the guard
+
+Done in phase-3 ticket 09 (2026-11-24), in the worktree `C:\src\tempo-p3-09` on
+`quality-gates/switch-on`, from tempo `main` `eb36dc6`. Each tempo commit's diff was approved
+before it was written. The full record, with transcripts, is in the ticket's notes
+(`C:\src\claude-quality-gates\.scratch\phase-3\issues\09-switch-on-tempo.md`).
+
+### init
+
+`/quality-gates:init` (or `node <plugin>/runner/commands.mjs init` from tempo's root) prints a
+preview and writes nothing; `--apply <id>` writes that exact preview. On tempo it:
+
+- un-ignores the committed `.claude` files. tempo ignored all of `.claude/`; the preview turns
+  that into `.claude/*` with `!` lines for `settings.json`, `quality-gates.json` and
+  `hooks/quality-gates-guard.mjs`, so `settings.local.json` and ub-mode stay local;
+- commits `.claude/quality-gates.json` (the config in "Setup" above, now tracked);
+- adds the shared `.editorconfig`;
+- copies the guard to `.claude/hooks/quality-gates-guard.mjs`;
+- writes `.claude/settings.json`: the `claude-quality-gates` marketplace pinned with `ref` (a
+  commit until `v0.1.0` exists), the plugin enabled, and the guard at `SessionStart` and before
+  `Bash|PowerShell`, with `--expect-version`;
+- adds the required-gates line to `CLAUDE.md`.
+
+A second run says `changes: none`. `init` does not propose `codescene.unscored`: tempo's 18
+files that cs cannot score (section 7) were added by hand.
+
+### The hooks
+
+Every Bash command Claude runs goes to the plugin's `runner/hook.mjs`. A `git commit` runs the
+commit checks on the index, and refuses while a gated path has unstaged or untracked changes. A
+`git push` runs the push checks on the pushed range. On tempo:
+
+| Case | Scope printed | Result |
+|---|---|---|
+| Commit that passes | `commit: staged changes (index), 1 file` | dotnet-tests, gitleaks, codescene PASS |
+| Commit that blocks | `commit: staged changes (index), 1 file` | dotnet-tests FAIL → BLOCK |
+| Unstaged change in a gated path | — | `ERROR scope: Gated paths differ from the index…` → BLOCK |
+| Push that passes | `push: merge-base with origin/HEAD, eb36dc6035f9..a36972c05849, 6 commits, 12 files` | 7 PASS |
+| Push that blocks | `push: merge-base with origin/HEAD, eb36dc6035f9..c180e914b44e, 7 commits, 13 files` | crap FAIL (`For: CRAP 20.00`), stryker-net FAIL → BLOCK |
+
+- **Duration.** A push whose change widens mutation to all of Core and Http (any config or
+  dependency change does) took 386 to 590 s, most of it Stryker.NET. The hook's limit is 3600 s.
+- **`criticalPaths` is Core and Http.** Stryker.NET mutates only projects that a test project
+  references, and nothing tests `TempoConnector.Stdio`. A Stdio test project would let it back in.
+- **PowerShell.** A PowerShell command that mentions git with commit or push is refused, with a
+  message saying to use Bash: the runner does not read PowerShell.
+
+### The guard
+
+`.claude/hooks/quality-gates-guard.mjs` is standalone. It runs `claude plugin list --json` and
+checks three things: `quality-gates@claude-quality-gates` is installed at the expected version,
+it is enabled for the repo, and `.claude/settings.json` pins the expected ref. While all three
+hold, it is silent. Otherwise every session starts with "quality gates NOT active in this repo:"
+and the reasons, and Claude's `git commit` and `git push` are blocked (`quality-gates guard
+blocked this command.`). Seen on tempo with the plugin disabled.
+
+### How the plugin is enabled there today
+
+`--plugin-dir` does not satisfy the guard (the plugin lists as `quality-gates@inline`), so ticket
+09 used a local folder marketplace with a `--scope local` install. Ticket 10 moved that
+marketplace to the folder `C:\src\claude-quality-gates-p3-10` (version `0.1.0`). tempo's worktree
+still expects `0.0.0`, so it is NOT active until the release checklist (README) re-runs `init`
+there at `v0.1.0` and installs the plugin from GitHub.
+
 ## Not covered yet
 
-- **Hooks and `/quality-gates:*` commands.** These come in phase 3. ub-mode stays until then.
+- **The `v0.1.0` pin.** tempo pins a commit until the tag is pushed; the README's release
+  checklist moves it.
+- **`TempoConnector.Stdio` tests**, so that Stdio can go back into `criticalPaths` and CRAP.
+- **`init` proposing `codescene.unscored`** entries for files cs cannot score.

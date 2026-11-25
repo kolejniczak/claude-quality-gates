@@ -3,6 +3,10 @@ node_modules/
 coverage/
 # Claude Code: local settings stay local; the quality-gates config and project skills are shared
 .claude/*
+!.claude/settings.json
+!.claude/hooks/
+.claude/hooks/*
+!.claude/hooks/quality-gates-guard.mjs
 !.claude/quality-gates.json
 !.claude/skills/
 .scratch/
