@@ -3,7 +3,8 @@ import { fileKind } from '../runner/file-kinds.mjs';
 
 /** @typedef {[import('../runner/file-kinds.mjs').Stack, string, import('../runner/file-kinds.mjs').FileKind]} KindCase stack, file, kind */
 
-// Paths that match a stack's notSource rules: build output, generated code and installed packages.
+// Paths that match a stack's notSource rules: build output, generated code, installed packages and
+// the installed guard.
 // Any other file there is not source, even under a test folder. A dependency or config file there
 // keeps its kind, unless it is under a test folder: then it is a test file.
 
@@ -33,6 +34,12 @@ const CASES = [
   ['typescript', 'dist/tsconfig.json', 'config'],
   ['typescript', 'coverage/vite.config.ts', 'config'],
   ['typescript', 'tests/dist/tsconfig.json', 'test'],
+  // The guard init copies into a repo: a build of the plugin's guard, gated where it is written.
+  ['typescript', '.claude/hooks/quality-gates-guard.mjs', 'other'],
+  ['typescript', 'web/.claude/hooks/quality-gates-guard.mjs', 'source'],
+  ['typescript', '.claude/hooks/other-guard.mjs', 'source'],
+  ['typescript', '.claude/hooks/quality-gates-guard.mjs.bak', 'other'],
+  ['typescript', 'guard/quality-gates-guard.mjs', 'source'],
 ];
 
 // One or more paths per rule, at the root and in a folder, and near misses for each rule's anchors:

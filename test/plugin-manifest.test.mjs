@@ -19,19 +19,19 @@ describe('the plugin and marketplace manifests', () => {
   test('the plugin manifest names the plugin quality-gates', () => {
     expect(json('.claude-plugin/plugin.json')).toEqual({
       name: 'quality-gates',
-      version: '0.0.0',
+      version: '0.1.0',
       description: DESCRIPTION,
       author: { name: 'Krzysztof Olejniczak' },
       repository: 'https://github.com/kolejniczak/claude-quality-gates',
     });
   });
 
-  test('the marketplace lists the plugin from this same repo', () => {
+  test('the marketplace lists the plugin from this same repo, at the plugin manifest version', () => {
     expect(json('.claude-plugin/marketplace.json')).toEqual({
       name: 'claude-quality-gates',
       description: 'The quality-gates plugin, from the repo that builds it.',
       owner: { name: 'Krzysztof Olejniczak' },
-      plugins: [{ name: 'quality-gates', source: './', description: DESCRIPTION }],
+      plugins: [{ name: 'quality-gates', source: './', version: '0.1.0', description: DESCRIPTION }],
     });
   });
 });
@@ -118,5 +118,21 @@ describe('the skills', () => {
   ])('$name: its front matter, and the runner called through the plugin root', ({ name, shell, frontmatter: lines }) => {
     // audit, check, init and mutate are user-invoked only; principles may be loaded by the model and runs nothing.
     expect({ frontmatter: frontmatter(name), shell: shellLines(name) }).toEqual({ frontmatter: lines, shell });
+  });
+});
+
+describe("this repo's own wiring", () => {
+  test('its settings pin the marketplace to the manifest version tag, and both guard entries expect that version', () => {
+    const { version } = /** @type {{ version: string }} */ (json('.claude-plugin/plugin.json'));
+    /** @typedef {{ hooks: { args: string[] }[] }} HookGroup */
+    const settings = /** @type {{ extraKnownMarketplaces: Record<string, { source: { ref: string } }>, hooks: { SessionStart: HookGroup[], PreToolUse: HookGroup[] } }} */ (
+      json('.claude/settings.json')
+    );
+    const guardArgs = ['${CLAUDE_PROJECT_DIR}/.claude/hooks/quality-gates-guard.mjs', '--expect-version', version];
+    expect({
+      ref: settings.extraKnownMarketplaces['claude-quality-gates'].source.ref,
+      sessionStart: settings.hooks.SessionStart[0].hooks[0].args,
+      preToolUse: settings.hooks.PreToolUse[0].hooks[0].args,
+    }).toEqual({ ref: `v${version}`, sessionStart: guardArgs, preToolUse: guardArgs });
   });
 });

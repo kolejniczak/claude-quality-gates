@@ -1,0 +1,18 @@
+# The shared .editorconfig from /quality-gates:init. Where a rule conflicts with this repo's
+# standards, change it here with a comment that says why.
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{json,yml,yaml}]
+indent_size = 2
+
+[*.{ts,tsx,js,jsx,mjs,cjs}]
+indent_size = 2
