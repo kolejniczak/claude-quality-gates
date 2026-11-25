@@ -19,19 +19,19 @@ describe('the plugin and marketplace manifests', () => {
   test('the plugin manifest names the plugin quality-gates', () => {
     expect(json('.claude-plugin/plugin.json')).toEqual({
       name: 'quality-gates',
-      version: '0.0.0',
+      version: '0.1.0',
       description: DESCRIPTION,
       author: { name: 'Krzysztof Olejniczak' },
       repository: 'https://github.com/kolejniczak/claude-quality-gates',
     });
   });
 
-  test('the marketplace lists the plugin from this same repo', () => {
+  test('the marketplace lists the plugin from this same repo, at the plugin manifest version', () => {
     expect(json('.claude-plugin/marketplace.json')).toEqual({
       name: 'claude-quality-gates',
       description: 'The quality-gates plugin, from the repo that builds it.',
       owner: { name: 'Krzysztof Olejniczak' },
-      plugins: [{ name: 'quality-gates', source: './', description: DESCRIPTION }],
+      plugins: [{ name: 'quality-gates', source: './', version: '0.1.0', description: DESCRIPTION }],
     });
   });
 });
