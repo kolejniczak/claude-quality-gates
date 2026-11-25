@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { GITLEAKS, MANIFEST, mutant, strykerNet } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
-import { bashInput, elsewhere, hook } from './support/hook-entry.mjs';
+import { bashInput, elsewhere, entry, hook } from './support/hook-entry.mjs';
 
 /** The push checks a dotnet repo runs besides gitleaks. */
 const OTHER_PUSH_CHECKS = ['dotnet-tests', 'crap', 'jscpd', 'codescene', 'semgrep', 'osv-scanner', 'stryker-net'];
@@ -68,6 +68,11 @@ describe('a push', () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
     expect(await hook(bashInput('git push', run.repo.root))).toEqual(allowed([...runLines(run, '@{u}..HEAD'), ...GITLEAKS_PASS, 'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP', REPORT]));
     expect(run.repo.lastCall('gitleaks').slice(0, 3)).toEqual(['git', '--log-opts', `${run.base}..${run.head}`]);
+  });
+
+  test('that passes gives the same answer from the entry script, run from a fresh directory', () => {
+    const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
+    expect(entry(bashInput('git push', run.repo.root))).toEqual(allowed([...runLines(run, '@{u}..HEAD'), ...GITLEAKS_PASS, 'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP', REPORT]));
   });
 
   test('that fails a check is blocked, with the scope and the failing check in the reason', async () => {

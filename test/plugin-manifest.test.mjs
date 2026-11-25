@@ -120,3 +120,19 @@ describe('the skills', () => {
     expect({ frontmatter: frontmatter(name), shell: shellLines(name) }).toEqual({ frontmatter: lines, shell });
   });
 });
+
+describe("this repo's own wiring", () => {
+  test('its settings pin the marketplace to the manifest version tag, and both guard entries expect that version', () => {
+    const { version } = /** @type {{ version: string }} */ (json('.claude-plugin/plugin.json'));
+    /** @typedef {{ hooks: { args: string[] }[] }} HookGroup */
+    const settings = /** @type {{ extraKnownMarketplaces: Record<string, { source: { ref: string } }>, hooks: { SessionStart: HookGroup[], PreToolUse: HookGroup[] } }} */ (
+      json('.claude/settings.json')
+    );
+    const guardArgs = ['${CLAUDE_PROJECT_DIR}/.claude/hooks/quality-gates-guard.mjs', '--expect-version', version];
+    expect({
+      ref: settings.extraKnownMarketplaces['claude-quality-gates'].source.ref,
+      sessionStart: settings.hooks.SessionStart[0].hooks[0].args,
+      preToolUse: settings.hooks.PreToolUse[0].hooks[0].args,
+    }).toEqual({ ref: `v${version}`, sessionStart: guardArgs, preToolUse: guardArgs });
+  });
+});

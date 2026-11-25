@@ -213,6 +213,17 @@ describe('the entry script, run as Claude Code runs it', () => {
     expect(entry(bashInput(command, run.repo.root))).toEqual(expected(run));
   });
 
+  test('a PowerShell commit exits 2 with the refusal on stderr', () => {
+    const { repo } = stagedRepo(GITLEAKS.clean);
+    expect(entry(powershellInput('git commit -m x', repo.root))).toEqual({
+      status: 2,
+      stdout: '',
+      stderr:
+        'quality-gates refused this command: it runs git commit or git push through PowerShell, which the gate cannot read. '
+        + 'Run git commit and git push through the Bash tool, where the gates check them.\n',
+    });
+  });
+
   test('input it cannot read exits 2 with the cause on stderr', () => {
     expect(entry('not json')).toEqual({ status: 2, stdout: '', stderr: 'quality-gates cannot read the hook input, so it blocks: it is not JSON.\n' });
   });

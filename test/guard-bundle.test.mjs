@@ -112,3 +112,7 @@ describe('the guard stops what the commit or push hook would not let through, in
     expect([source.guardsCommand('PowerShell', command), bundled.guardsCommand('PowerShell', command)]).toEqual([stopped, stopped]);
   });
 });
+
+test('the guard init installed in this repo is the committed guard (re-run init after a rebuild)', () => {
+  expect(readFileSync(`${ROOT}/.claude/hooks/quality-gates-guard.mjs`, 'utf8')).toBe(readFileSync(`${ROOT}/${GUARD_FILE}`, 'utf8'));
+});
