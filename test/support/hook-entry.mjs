@@ -1,10 +1,13 @@
-// Runs the hook entry as Claude Code does, for the hook tests: Bash hook JSON on stdin, from a
-// fresh directory, with the parts of the output that change from run to run blanked.
+// Runs the hook for the hook tests, with the parts of the output that change from run to run
+// blanked: `hook` calls runHook in this process, so coverage sees it (the push gate's ts-crap
+// needs coverage for runner/hook.mjs); `entry` runs the script as Claude Code does, hook JSON on
+// stdin from a fresh directory, for the tests of the entry itself.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { runHook } from '../../runner/hook.mjs';
 
 const ENTRY = resolve('runner/hook.mjs');
 
@@ -35,9 +38,18 @@ const blank = (text) =>
  * Run the hook entry: hook JSON on stdin, from a fresh directory.
  * @param {string} stdin
  */
-export function hook(stdin) {
+export function entry(stdin) {
   const r = spawnSync(process.execPath, [ENTRY], { cwd: elsewhere(), input: stdin, encoding: 'utf8' });
   return { status: r.status, stdout: blank(r.stdout), stderr: blank(r.stderr) };
+}
+
+/**
+ * The hook's answer to hook JSON, from runHook in this process, in the shape `entry` gives.
+ * @param {string} stdin
+ */
+export async function hook(stdin) {
+  const r = await runHook(stdin);
+  return { status: r.code, stdout: blank(r.stdout), stderr: blank(r.stderr) };
 }
 
 /** A Windows path as Git Bash writes it (C:\a\b -> /c/a/b); other paths as they are. @param {string} dir */

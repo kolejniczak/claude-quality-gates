@@ -64,20 +64,20 @@ const blocked = (lines) => ({ status: 2, stdout: '', stderr: ['quality-gates blo
 const refused = (reason) => ({ status: 2, stdout: '', stderr: `quality-gates refused this push: ${reason}\n` });
 
 describe('a push', () => {
-  test('that passes the push checks goes ahead, and the scope (@{u}..HEAD) is shown', () => {
+  test('that passes the push checks goes ahead, and the scope (@{u}..HEAD) is shown', async () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    expect(hook(bashInput('git push', run.repo.root))).toEqual(allowed([...runLines(run, '@{u}..HEAD'), ...GITLEAKS_PASS, 'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP', REPORT]));
+    expect(await hook(bashInput('git push', run.repo.root))).toEqual(allowed([...runLines(run, '@{u}..HEAD'), ...GITLEAKS_PASS, 'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP', REPORT]));
     expect(run.repo.lastCall('gitleaks').slice(0, 3)).toEqual(['git', '--log-opts', `${run.base}..${run.head}`]);
   });
 
-  test('that fails a check is blocked, with the scope and the failing check in the reason', () => {
+  test('that fails a check is blocked, with the scope and the failing check in the reason', async () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.leak } });
-    expect(hook(bashInput('git push origin feature', run.repo.root))).toEqual(blocked([...runLines(run, '@{u}..HEAD'), ...GITLEAKS_LEAK]));
+    expect(await hook(bashInput('git push origin feature', run.repo.root))).toEqual(blocked([...runLines(run, '@{u}..HEAD'), ...GITLEAKS_LEAK]));
   });
 
-  test('with no upstream checks from the merge-base with baseBranch', () => {
+  test('with no upstream checks from the merge-base with baseBranch', async () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean }, upstream: false });
-    expect(hook(bashInput('git push -u origin HEAD', run.repo.root))).toEqual(
+    expect(await hook(bashInput('git push -u origin HEAD', run.repo.root))).toEqual(
       allowed([...runLines(run, 'merge-base with main'), ...GITLEAKS_PASS, 'PASS  1 PASS, 0 FAIL, 0 ERROR, 0 SKIP', REPORT]),
     );
   });
@@ -103,24 +103,24 @@ describe('a push', () => {
         return 'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first. unstaged changes: app/src/Demo.Core/Calc.cs';
       },
     },
-  ])('$name is blocked, naming the cause, and nothing is checked', ({ repo, spoil }) => {
+  ])('$name is blocked, naming the cause, and nothing is checked', async ({ repo, spoil }) => {
     const run = repo();
     const why = spoil(run);
-    expect(hook(bashInput('git push', run.repo.root))).toEqual(blocked([`quality-gates push in ${run.top}`, `ERROR scope: ${why}`, `BLOCK ${why}`]));
+    expect(await hook(bashInput('git push', run.repo.root))).toEqual(blocked([`quality-gates push in ${run.top}`, `ERROR scope: ${why}`, `BLOCK ${why}`]));
     expect(run.repo.calls('gitleaks')).toEqual([]);
   });
 
-  test('of a ref that is not HEAD is refused, since the gate checks the commits HEAD adds', () => {
+  test('of a ref that is not HEAD is refused, since the gate checks the commits HEAD adds', async () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    expect(hook(bashInput('git push origin main', run.repo.root))).toEqual(
+    expect(await hook(bashInput('git push origin main', run.repo.root))).toEqual(
       refused(`\`git push\` sends main, which is not HEAD in ${run.top}, so the gate cannot check what is pushed: it checks the commits HEAD adds. Check out main and push from there.`),
     );
     expect(run.repo.calls('gitleaks')).toEqual([]);
   });
 
-  test('of a ref that names no commit is refused', () => {
+  test('of a ref that names no commit is refused', async () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    expect(hook(bashInput('git push origin nosuch', run.repo.root))).toEqual(
+    expect(await hook(bashInput('git push origin nosuch', run.repo.root))).toEqual(
       refused(`\`git push\` sends nosuch, which is not HEAD in ${run.top}, so the gate cannot check what is pushed: it checks the commits HEAD adds. Check out nosuch and push from there.`),
     );
   });
@@ -129,10 +129,10 @@ describe('a push', () => {
     ['push.default', 'matching'],
     ['remote.origin.push', 'refs/heads/*:refs/heads/*'],
     ['remote.origin.mirror', 'true'],
-  ])('from a repo whose git config sets %s %s is refused, and nothing is checked', (key, value) => {
+  ])('from a repo whose git config sets %s %s is refused, and nothing is checked', async (key, value) => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
     run.repo.git('config', key, value);
-    expect(hook(bashInput('git push', run.repo.root))).toEqual(
+    expect(await hook(bashInput('git push', run.repo.root))).toEqual(
       refused(
         `the git config of ${run.top} sets ${key} ${value}, so \`git push\` sends more than HEAD and the gate cannot check what is pushed: it checks the commits HEAD adds. Unset it (\`git config --unset ${key}\`) to push through the gate.`,
       ),
@@ -140,9 +140,9 @@ describe('a push', () => {
     expect(run.repo.calls('gitleaks')).toEqual([]);
   });
 
-  test('after a commit in the same line is refused, and nothing is checked', () => {
+  test('after a commit in the same line is refused, and nothing is checked', async () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
-    expect(hook(bashInput('git commit -m x && git push', run.repo.root))).toEqual(
+    expect(await hook(bashInput('git commit -m x && git push', run.repo.root))).toEqual(
       refused(
         '`git commit` runs before `git push` in this command, so the gate would check commits that are not the ones pushed. Run `git commit` on its own first, then `git push`.',
       ),
@@ -150,21 +150,21 @@ describe('a push', () => {
     expect(run.repo.calls('gitleaks')).toEqual([]);
   });
 
-  test('in a line that cannot be read reliably is gated in the working directory anyway', () => {
+  test('in a line that cannot be read reliably is gated in the working directory anyway', async () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.leak } });
-    expect(hook(bashInput('bash -c "git push"', run.repo.root))).toEqual(
+    expect(await hook(bashInput('bash -c "git push"', run.repo.root))).toEqual(
       blocked(['quality-gates cannot read this command reliably (git run through bash), so it gates the working directory.', ...runLines(run, '@{u}..HEAD'), ...GITLEAKS_LEAK]),
     );
   });
 
-  test('and a commit in a line that cannot be read reliably are both gated, and the push refuses the staged change', () => {
+  test('and a commit in a line that cannot be read reliably are both gated, and the push refuses the staged change', async () => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.clean } });
     run.repo.write('app/src/Demo.Core/New.cs', 'class New {}\n');
     run.repo.git('add', 'app/src/Demo.Core/New.cs');
     const tree = run.repo.git('write-tree');
     const why =
       'Gated paths have uncommitted changes, so the checks would not see what is pushed. Commit or stash them first. unstaged changes: app/src/Demo.Core/New.cs';
-    expect(hook(bashInput('bash -c "git commit -m x && git push"', run.repo.root))).toEqual({
+    expect(await hook(bashInput('bash -c "git commit -m x && git push"', run.repo.root))).toEqual({
       status: 2,
       stdout: '',
       stderr: [
@@ -185,15 +185,15 @@ describe('a push', () => {
     });
   });
 
-  test.each([['git push --dry-run'], ['git stash push'], ['git push origin --delete old']])('%j sends no commits: it passes through and runs nothing', (command) => {
+  test.each([['git push --dry-run'], ['git stash push'], ['git push origin --delete old']])('%j sends no commits: it passes through and runs nothing', async (command) => {
     const run = pushRepo({ tools: { gitleaks: GITLEAKS.leak } });
-    expect(hook(bashInput(command, run.repo.root))).toEqual({ status: 0, stdout: '', stderr: '' });
+    expect(await hook(bashInput(command, run.repo.root))).toEqual({ status: 0, stdout: '', stderr: '' });
     expect(run.repo.calls('gitleaks')).toEqual([]);
   });
 
-  test('outside any git repo blocks, naming the directory', () => {
+  test('outside any git repo blocks, naming the directory', async () => {
     const dir = elsewhere();
-    expect(hook(bashInput('git push', dir))).toEqual({
+    expect(await hook(bashInput('git push', dir))).toEqual({
       status: 2,
       stdout: '',
       stderr: `quality-gates blocked this push: ${dir} is not in a git work tree, so the gate cannot tell which repo it pushes from.\n`,
@@ -205,9 +205,9 @@ describe('mutation in a push', () => {
   const tools = { gitleaks: GITLEAKS.clean, 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')] }) };
   const config = pushConfig(['stryker-net']);
 
-  test('runs on the critical-path files the push changes', () => {
+  test('runs on the critical-path files the push changes', async () => {
     const run = pushRepo({ tools, config });
-    expect(hook(bashInput('git push', run.repo.root))).toEqual(
+    expect(await hook(bashInput('git push', run.repo.root))).toEqual(
       allowed([
         ...runLines(run, '@{u}..HEAD'),
         ...GITLEAKS_PASS,
@@ -220,9 +220,9 @@ describe('mutation in a push', () => {
     expect(run.repo.lastCall('dotnet-stryker').filter((_, i, a) => a[i - 1] === '-m')).toEqual(['**/app/src/Demo.Core/Calc.cs']);
   });
 
-  test('is skipped, with the reason, when the push changes no critical path', () => {
+  test('is skipped, with the reason, when the push changes no critical path', async () => {
     const run = pushRepo({ tools, config, file: 'docs/readme.md' });
-    expect(hook(bashInput('git push', run.repo.root))).toEqual(
+    expect(await hook(bashInput('git push', run.repo.root))).toEqual(
       allowed([
         ...runLines(run, '@{u}..HEAD'),
         ...GITLEAKS_PASS,
@@ -241,7 +241,7 @@ describe('a check that cannot give a verdict is ERROR and blocks the push (DoD 7
     { name: 'a timeout', gitleaks: { tool: GITLEAKS.slow, timeoutSeconds: 1 }, error: 'gitleaks timed out after 1s: COMMAND', took: '[Ns]' },
     { name: 'a missing tool', gitleaks: { command: ['/no/such/dir/gitleaks'] }, error: 'gitleaks is not installed (not found on PATH). Install: INSTALL', took: '[Ns]' },
     { name: 'an unreadable report', gitleaks: { tool: GITLEAKS.garbage }, error: 'commits scan: gitleaks report cannot be read: REASON', took: '[Ns, gitleaks 8.30.1]' },
-  ])('$name', ({ gitleaks, error, took }) => {
+  ])('$name', async ({ gitleaks, error, took }) => {
     /** @type {Record<string, string>} */
     const tools = gitleaks.tool ? { gitleaks: gitleaks.tool } : {};
     const config = pushConfig([], {
@@ -249,7 +249,7 @@ describe('a check that cannot give a verdict is ERROR and blocks the push (DoD 7
       ...(gitleaks.command ? { tools: { gitleaks: { command: gitleaks.command } } } : {}),
     });
     const run = pushRepo({ tools, config });
-    const result = hook(bashInput('git push', run.repo.root));
+    const result = await hook(bashInput('git push', run.repo.root));
     expect({ ...result, stderr: blankError(result.stderr) }).toEqual(
       blocked([...runLines(run, '@{u}..HEAD'), `ERROR gitleaks ${took}`, `      error: ${error}`, 'BLOCK 0 PASS, 0 FAIL, 1 ERROR, 0 SKIP', REPORT]),
     );
