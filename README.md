@@ -58,6 +58,10 @@ session shows "quality gates NOT active" and Claude's `git commit` and `git push
 
 ## Release checklist (after `v0.1.0` is tagged and pushed)
 
+Push the tag with the merge into `main`. This repo's committed settings already pin
+`ref: v0.1.0`, so until the tag exists a new worktree has no install the guard accepts, and
+Claude's commits there are blocked.
+
 Run in a fresh session; record each result here with the date. Steps 3 and 4 change only
 untracked or uncommitted state; put each change back before the next.
 
