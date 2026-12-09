@@ -492,19 +492,21 @@ node runner/cli.mjs --mode manual --base main --report-only   # the gates, on th
   mutation (`stryker-js` has `runOn: ["manual"]`): every critical file scores below 100%, and
   the stack path `.` widens any test change to all of them, hours past the hook's timeout.
   `/quality-gates:mutate` still uses the list. StrykerJS core and its Vitest runner are dev
-  dependencies, both pinned at the same exact version, as the check requires.
+  dependencies, both pinned at the same exact version, as the check requires. StrykerJS brings
+  `typed-rest-client`, which pins `qs` 6.15.1 (OSV advisories); the `overrides` entry in
+  `package.json` lifts it to 6.17.1. Remove it once a StrykerJS release no longer needs it.
 - **External data.** Tool reports, configs and syntax trees enter as `unknown`
   (`runner/json.mjs`). Each one is checked once where it is read, and is typed after that. A
   report that fails the check is the check's `ERROR`.
 
 **The engine on its own gates (2026-11-17):**
 
-- **Pass:** tsc, eslint, vitest, gitleaks, semgrep and osv-scanner. osv-scanner has one 30-day
-  exception: picomatch, which has no fix.
+- **Pass:** tsc, eslint, vitest, gitleaks, semgrep and osv-scanner. osv-scanner has 30-day
+  exceptions for advisories with no fix: picomatch, and since 2026-12-09 minimatch 10.2.6,
+  which StrykerJS requires.
 - **Still open, planned for phase 3:**
   - TS CRAP: 49 functions at or over 10. The worst are `main` in `cli.mjs` at 55, and the
     schema validator's `check` at 41.
   - TS CRAP also stops with ERROR on `tools/*.mjs`. The tests run those scripts as
     subprocesses, so Vitest never measures them.
-  - StrykerJS was not installed yet (added as dev dependencies on 2026-12-09).
   - jscpd flags the two Stryker checks' import lists as a 6-line clone.

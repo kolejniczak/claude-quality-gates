@@ -385,6 +385,9 @@ describe('stryker-js', () => {
     return packagesRepo(tools, { locked, packages: [pkg] });
   }
 
+  /** The StrykerJS config the last stryker run was given. @param {ReturnType<typeof gateRepo>} repo */
+  const writtenConfig = (repo) => parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'));
+
   /**
    * A repo with a TypeScript package per entry of `packages`, on a feature branch that changes
    * `changes` (default: each package's src/app.ts).
@@ -436,7 +439,7 @@ describe('stryker-js', () => {
     });
     const { result } = await repo.gate(only('stryker-js'));
     expect(result('stryker-js')).toMatchObject({ status: 'PASS' });
-    return /** @type {{ ignorePatterns: string[] }} */ (parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8')));
+    return /** @type {{ ignorePatterns: string[] }} */ (writtenConfig(repo));
   }
 
   test('writes a Vitest-runner config at 100/100/100 for the changed files and passes when all are killed', async () => {
@@ -470,8 +473,7 @@ describe('stryker-js', () => {
       config.checks = { 'stryker-js': { timeoutSeconds } };
     });
     await repo.gate(only('stryker-js'));
-    const config = parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'));
-    expect(config).toHaveProperty('dryRunTimeoutMinutes', minutes);
+    expect(writtenConfig(repo)).toHaveProperty('dryRunTimeoutMinutes', minutes);
   });
 
   test('sandbox "repo" runs from the repo root, so tests may import files outside the package', async () => {
@@ -485,7 +487,7 @@ describe('stryker-js', () => {
     });
     const { result } = await repo.gate(only('stryker-js'));
     expect(result('stryker-js')).toMatchObject({ status: 'PASS', details: { files: ['web/src/app.ts'] } });
-    const written = parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'));
+    const written = writtenConfig(repo);
     expect(written).toMatchObject({
       mutate: ['web/src/app.ts'],
       plugins: [join(repo.root, 'web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js').replaceAll('\\', '/')],
@@ -493,6 +495,7 @@ describe('stryker-js', () => {
       ignorePatterns: ['/app', '/tools', '/.metrics/quality-gates', '**/bin', '**/obj'],
     });
     expect(written).toHaveProperty('vitest', { pool: 'forks', configFile: 'web/vitest.mutation.config.ts' });
+    expect(written).toHaveProperty('dryRunTimeoutMinutes', 120);
   });
 
   test('sandbox "repo" keeps a stack at the root, or one holding the package, in the copy', async () => {
@@ -691,7 +694,7 @@ describe('stryker-js', () => {
   ])('sandbox "repo" loads the Vitest runner from %s', async (_, fields, entry) => {
     const { repo, result, runner } = await sandboxRun(fields, { [entry]: 'export const strykerPlugins = [];\n' });
     expect(result).toMatchObject({ status: 'PASS' });
-    expect(parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'))).toMatchObject({ plugins: [join(runner, entry).replaceAll('\\', '/')] });
+    expect(writtenConfig(repo)).toMatchObject({ plugins: [join(runner, entry).replaceAll('\\', '/')] });
   });
 
   test.each([
