@@ -491,7 +491,8 @@ node runner/cli.mjs --mode manual --base main --report-only   # the gates, on th
 - **Mutation scope.** Its `criticalPaths` are the pure modules. The push gate here runs no
   mutation (`stryker-js` has `runOn: ["manual"]`): every critical file scores below 100%, and
   the stack path `.` widens any test change to all of them, hours past the hook's timeout.
-  `/quality-gates:mutate` still uses the list. StrykerJS core and its Vitest runner are dev
+  `/quality-gates:mutate` still uses the list. Its `timeoutSeconds` is 21600 (6 h): the
+  widened run over all of them (2,700 mutants) outlasts the default 2 h. StrykerJS core and its Vitest runner are dev
   dependencies, both pinned at the same exact version, as the check requires. StrykerJS brings
   `typed-rest-client`, which pins `qs` 6.15.1 (OSV advisories); the `overrides` entry in
   `package.json` lifts it to 6.17.1. Remove it once a StrykerJS release no longer needs it.
