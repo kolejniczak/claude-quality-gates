@@ -196,25 +196,15 @@ function atLeast(version, range) {
 }
 
 /**
- * A pinned global tool.
- * @param {import('./pins.mjs').PinnedName} name @returns {Need}
+ * A pinned global tool, resolved as the runner resolves it: with `fallback`, the command used when
+ * it is neither configured nor on PATH (it is run too, so it is checked, not assumed).
+ * @param {import('./pins.mjs').PinnedName} name @param {string[]} [fallback] @returns {Need}
  */
-const pinned = (name) => ({
+const pinned = (name, fallback) => ({
   key: name,
   needs: `${name} ${PINNED[name].version}: ${PINNED[name].install}`,
-  rows: async ({ repoRoot, config, env }) => [await pinnedRow(name, { tools: config.tools, cwd: repoRoot, env })],
+  rows: async ({ repoRoot, config, env }) => [await pinnedRow(name, { tools: config.tools, cwd: repoRoot, env, fallback })],
 });
-
-/** jscpd: configured or on PATH at its pin, else started by npx. @type {Need} */
-const JSCPD = {
-  ...pinned('jscpd'),
-  async rows(repo) {
-    const { config, env } = repo;
-    const byNpx = !config.tools.jscpd && !findOnPath('jscpd', env) && findOnPath(JSCPD_NPX[0], env);
-    if (!byNpx) return pinned('jscpd').rows(repo);
-    return [{ status: 'OK', tool: 'jscpd', pinned: PINNED.jscpd.version, found: `npx, which starts ${JSCPD_NPX.at(-1)}` }];
-  },
-};
 
 /** The .NET SDK: global.json pins it, not the plugin. @type {Need} */
 const DOTNET = {
@@ -297,7 +287,7 @@ const NEEDS = {
   prettier: [npm('prettier', usesPrettier)],
   vitest: [npm('vitest'), npm('@vitest/coverage-istanbul')],
   'ts-crap': [npm('@typescript-eslint/typescript-estree')],
-  jscpd: [JSCPD],
+  jscpd: [pinned('jscpd', JSCPD_NPX)],
   gitleaks: [pinned('gitleaks')],
   codescene: [pinned('cs')],
   semgrep: [pinned('semgrep')],

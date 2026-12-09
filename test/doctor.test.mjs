@@ -8,13 +8,10 @@ import { doctor } from '../runner/doctor.mjs';
 import { findOnPath, parseVersion } from '../runner/exec.mjs';
 import { DOTNET_SDK_INSTALL, DOTNET_STRYKER_INSTALL, GIT_INSTALL, PINNED, nodeInstall, npmAdd } from '../runner/pins.mjs';
 import { entry } from './support/command-entry.mjs';
-import { MANIFEST } from './support/fake-tools.mjs';
+import { MANIFEST, prints } from './support/fake-tools.mjs';
 import { tsPackage } from './support/gate-repo.mjs';
 import { makeRepo } from './support/git-repo.mjs';
 import { pathEnv, pathTools } from './support/path-tools.mjs';
-
-/** A fake tool that prints `text` whatever it is asked. @param {string} text */
-const prints = (text) => `console.log(${JSON.stringify(text)});`;
 
 /** Every tool a TypeScript repo's checks need, on PATH at the pinned version. */
 const ALL_TOOLS = {
@@ -159,16 +156,22 @@ describe('doctor on a TypeScript repo', () => {
     expect(await runWith(repo, bin)).toEqual({ code: 1, out: [...head(repo.root), ...rows, '', 'doctor: 1 of 14 tools missing or wrong: gitleaks'] });
   });
 
-  test('jscpd not on PATH, with npx there, is started by npx', async () => {
+  test('jscpd not on PATH is the one npx starts, run and checked like the runner does', async () => {
     const repo = tsRepo();
-    const { code, out } = await run(repo, toolsWith({ jscpd: null, npx: '' }));
-    expect({ code, jscpd: out.filter((line) => line.includes(' jscpd:')) }).toEqual({ code: 0, jscpd: ['OK      jscpd: pinned 5.4.2, found npx, which starts jscpd@5.4.2 (for jscpd)'] });
+    expect(await run(repo, toolsWith({ jscpd: null, npx: prints('5.4.2') }))).toEqual({ code: 0, out: [...head(repo.root), ...ALL_ROWS, '', 'doctor: all 14 tools the checks on need are there at their pinned versions'] });
+  });
+
+  test('jscpd not on PATH, with an npx that cannot start the pinned one, is not OK', async () => {
+    const repo = tsRepo();
+    const rows = rowsWith({ jscpd: ['WRONG   jscpd: pinned 5.4.2, found 5.3.0 (for jscpd)', `        install: ${PINNED.jscpd.install}`] });
+    expect(await run(repo, toolsWith({ jscpd: null, npx: prints('5.3.0') }))).toEqual({ code: 1, out: [...head(repo.root), ...rows, '', 'doctor: 1 of 14 tools missing or wrong: jscpd'] });
   });
 
   test('a package that uses Prettier needs it in its lock file', async () => {
     const repo = tsRepo({ locked: { ...LOCKED, prettier: '3.6.2' } });
-    const { out } = await run(repo, ALL_TOOLS);
-    expect(out.filter((line) => line.includes('prettier'))).toEqual([`config  ${CONFIG}: on ${TS_CHECKS}`, 'OK      prettier in .: pinned 3.6.2 (package-lock.json), found 3.6.2 (for prettier)']);
+    const eslint = /** @type {string} */ (ALL_ROWS.find((row) => row.startsWith('OK      eslint in .:')));
+    const rows = rowsWith({ 'eslint in .': [eslint, 'OK      prettier in .: pinned 3.6.2 (package-lock.json), found 3.6.2 (for prettier)'] });
+    expect(await run(repo, ALL_TOOLS)).toEqual({ code: 0, out: [...head(repo.root), ...rows, '', 'doctor: all 15 tools the checks on need are there at their pinned versions'] });
   });
 });
 
@@ -202,9 +205,14 @@ describe('doctor on per-repo tools', () => {
     const repo = makeRepo('qg-doctor-');
     repo.write('web/package.json', '{}');
     repo.write(CONFIG, JSON.stringify({ stacks: { typescript: { paths: ['web'] } } }));
-    const { code, out } = await run(repo, ALL_TOOLS);
     const message = `        No package-lock.json for ${repo.root}${process.platform === 'win32' ? '\\' : '/'}web; tool versions come from the lock file, so commit one (npm install).`;
-    expect({ code, typescript: out.slice(5, 7) }).toEqual({ code: 1, typescript: ['ERROR   typescript in web: pinned none, found not found (for tsc)', message] });
+    const npmRow = (/** @type {string} */ row) => /^OK {6}(.+) in \.: .* \((for .+)\)$/.exec(row);
+    const rows = ALL_ROWS.flatMap((row) => {
+      const npm = npmRow(row);
+      return npm ? [`ERROR   ${npm[1]} in web: pinned none, found not found (${npm[2]})`, message] : [row];
+    });
+    const failed = ALL_ROWS.flatMap((row) => npmRow(row)?.slice(1, 2).map((name) => `${name} in web`) ?? []);
+    expect(await run(repo, ALL_TOOLS)).toEqual({ code: 1, out: [...head(repo.root), ...rows, '', `doctor: ${failed.length} of 14 tools missing or wrong: ${failed.join(', ')}`] });
   });
 
   /** A .NET repo: a solution under app, with `manifest` as its tool manifest (null: none). @param {string | null} manifest */
@@ -229,7 +237,7 @@ describe('doctor on per-repo tools', () => {
     'OK      cs: pinned 1.0.58, found 1.0.58 (for codescene)',
     'OK      osv-scanner: pinned 2.7.1, found 2.7.1 (for osv-scanner)',
   ];
-  const DOTNET_TOOLS = toolsWith({ semgrep: null, dotnet: prints('8.0.404') });
+  const DOTNET_PATH_TOOLS = toolsWith({ semgrep: null, dotnet: prints('8.0.404') });
 
   test.each([
     { name: 'pinned in the tool manifest', manifest: MANIFEST, stryker: ['OK      dotnet-stryker: pinned 5.0.0, found 5.0.0 in app/.config/dotnet-tools.json (for stryker-net)'], code: 0, verdict: 'doctor: all 8 tools the checks on need are there at their pinned versions' },
@@ -249,7 +257,7 @@ describe('doctor on per-repo tools', () => {
     },
   ])('.NET: Stryker.NET $name', async ({ manifest, stryker, code, verdict }) => {
     const repo = dotnetRepo(manifest);
-    expect(await run(repo, DOTNET_TOOLS)).toEqual({
+    expect(await run(repo, DOTNET_PATH_TOOLS)).toEqual({
       code,
       out: [...DOTNET_HEAD(repo.root), 'OK      dotnet: pinned any version (global.json pins the SDK), found 8.0.404 (for dotnet-tests, stryker-net)', ...DOTNET_GLOBAL, ...stryker, '', verdict],
     });
@@ -257,8 +265,9 @@ describe('doctor on per-repo tools', () => {
 
   test('.NET: no dotnet on PATH', async () => {
     const repo = dotnetRepo(MANIFEST);
-    const { code, out } = await run(repo, toolsWith({ semgrep: null }));
-    expect({ code, dotnet: out.slice(5, 7) }).toEqual({ code: 1, dotnet: ['MISSING dotnet: pinned any version (global.json pins the SDK), found not found (for dotnet-tests, stryker-net)', `        install: ${DOTNET_SDK_INSTALL}`] });
+    const dotnet = ['MISSING dotnet: pinned any version (global.json pins the SDK), found not found (for dotnet-tests, stryker-net)', `        install: ${DOTNET_SDK_INSTALL}`];
+    const stryker = 'OK      dotnet-stryker: pinned 5.0.0, found 5.0.0 in app/.config/dotnet-tools.json (for stryker-net)';
+    expect(await run(repo, toolsWith({ semgrep: null }))).toEqual({ code: 1, out: [...DOTNET_HEAD(repo.root), ...dotnet, ...DOTNET_GLOBAL, stryker, '', 'doctor: 1 of 8 tools missing or wrong: dotnet'] });
   });
 });
 
@@ -310,7 +319,7 @@ describe('doctor from the command line', () => {
     /** @type {string[]} */
     const out = [];
     const code = await main(['doctor', '--repo', repo.root], { log: (line) => out.push(line), env: pathEnv(pathTools(toolsWith({ gitleaks: null }))) });
-    expect({ code, first: out[0], last: out.at(-1) }).toEqual({ code: 1, first: `quality-gates doctor in ${repo.root} (report-only: installs nothing)`, last: 'doctor: 1 of 14 tools missing or wrong: gitleaks' });
+    expect({ code, out }).toEqual({ code: 1, out: [...head(repo.root), ...rowsWith({ gitleaks: ['MISSING gitleaks: pinned 8.30.1, found not found (for gitleaks)', `        install: ${PINNED.gitleaks.install}`] }), '', 'doctor: 1 of 14 tools missing or wrong: gitleaks'] });
   });
 
   test.each([

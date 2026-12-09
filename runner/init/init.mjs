@@ -177,15 +177,16 @@ export async function init(input) {
     today: input.now(),
   });
   const print = (/** @type {string[]} */ out) => out.forEach((line) => input.log(line));
-  const tools = await toolLines(plan, input);
-  if (input.apply === undefined) {
-    print(preview(plan, adoption, tools, input));
+  if (input.apply !== undefined && input.apply === planId(plan.changes)) {
+    print([`quality-gates init in ${input.repoRoot}`, ...write(plan, adoption, input.repoRoot)]);
     return 0;
   }
-  if (input.apply !== planId(plan.changes)) {
-    print([`--apply ${input.apply} does not match the changes init plans now: nothing is written. Check this preview and apply its id.`, '', ...preview(plan, adoption, tools, input)]);
-    return 1;
+  // Only a preview shows the global tools, so only a preview runs them.
+  const shown = preview(plan, adoption, await toolLines(plan, input), input);
+  if (input.apply === undefined) {
+    print(shown);
+    return 0;
   }
-  print([`quality-gates init in ${input.repoRoot}`, ...write(plan, adoption, input.repoRoot)]);
-  return 0;
+  print([`--apply ${input.apply} does not match the changes init plans now: nothing is written. Check this preview and apply its id.`, '', ...shown]);
+  return 1;
 }

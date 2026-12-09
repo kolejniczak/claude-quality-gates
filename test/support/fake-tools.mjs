@@ -3,8 +3,11 @@
 
 import { PINNED } from '../../runner/pins.mjs';
 
+/** A fake tool that prints `text`, whatever it is asked. @param {string} text */
+export const prints = (text) => `console.log(${JSON.stringify(text)});`;
+
 /** gitleaks, semgrep and cs that print their pinned version, whatever they are asked. */
-export const AT_PIN = Object.fromEntries(/** @type {const} */ (['gitleaks', 'semgrep', 'cs']).map((name) => [name, `console.log('${PINNED[name].version}');`]));
+export const AT_PIN = Object.fromEntries(/** @type {const} */ (['gitleaks', 'semgrep', 'cs']).map((name) => [name, prints(PINNED[name].version)]));
 
 /** Fake gitleaks 8.30.1 runs, by what they do; `old` is a gitleaks at another version. */
 export const GITLEAKS = {
