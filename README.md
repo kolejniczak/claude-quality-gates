@@ -361,6 +361,9 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
     `comspec` is gone. A test that spawns a `.cmd` through a shell, with a PATH that leaves out
     the system folder, then fails with `spawn cmd.exe ENOENT` and so fails the dry run. The
     pool is set even when the repo's Vitest config names its own; StrykerJS always overrode it.
+  - `dryRunTimeoutMinutes`: the check's `timeoutSeconds` in minutes, rounded up (120 by
+    default). StrykerJS's own 5 minutes is too short for a large suite under per-test coverage,
+    and the check's timeout already bounds the whole run.
   - StrykerJS exits 1 both when the break threshold fails and on its own errors. So exit 1
     without a survivor is `ERROR`.
   - With zero mutants, StrykerJS still starts its dry run and stops without a report. Its
@@ -486,9 +489,10 @@ node runner/cli.mjs --mode manual --base main --report-only   # the gates, on th
   (re-run `init` after rebuilding the guard). The gates are on here too: Claude's commits and
   pushes in this repo go through them.
 - **Mutation scope.** Its `criticalPaths` are the pure modules. The push gate here runs no
-  mutation (`stryker-js` has `runOn: ["manual"]`): every critical file scores below 100%,
-  StrykerJS is not a dev dependency, and the stack path `.` widens any test change to all of
-  them, hours past the hook's timeout. `/quality-gates:mutate` still uses the list.
+  mutation (`stryker-js` has `runOn: ["manual"]`): every critical file scores below 100%, and
+  the stack path `.` widens any test change to all of them, hours past the hook's timeout.
+  `/quality-gates:mutate` still uses the list. StrykerJS core and its Vitest runner are dev
+  dependencies, both pinned at the same exact version, as the check requires.
 - **External data.** Tool reports, configs and syntax trees enter as `unknown`
   (`runner/json.mjs`). Each one is checked once where it is read, and is typed after that. A
   report that fails the check is the check's `ERROR`.
@@ -502,5 +506,5 @@ node runner/cli.mjs --mode manual --base main --report-only   # the gates, on th
     schema validator's `check` at 41.
   - TS CRAP also stops with ERROR on `tools/*.mjs`. The tests run those scripts as
     subprocesses, so Vitest never measures them.
-  - StrykerJS is not installed yet.
+  - StrykerJS was not installed yet (added as dev dependencies on 2026-12-09).
   - jscpd flags the two Stryker checks' import lists as a 6-line clone.

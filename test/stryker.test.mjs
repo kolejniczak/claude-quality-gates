@@ -457,6 +457,21 @@ describe('stryker-js', () => {
     expect(config).toHaveProperty('vitest', { pool: 'forks' });
     // The package sandbox copies only the package: nothing to leave out.
     expect(config).not.toHaveProperty('ignorePatterns');
+    // The dry run may take the check's whole budget (7200 s by default), not StrykerJS's 5 minutes.
+    expect(config).toHaveProperty('dryRunTimeoutMinutes', 120);
+  });
+
+  test.each([
+    [600, 10],
+    [90, 2],
+  ])("with timeoutSeconds %i the dry run's timeout is %i minutes", async (timeoutSeconds, minutes) => {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
+    repo.configure((config) => {
+      config.checks = { 'stryker-js': { timeoutSeconds } };
+    });
+    await repo.gate(only('stryker-js'));
+    const config = parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'));
+    expect(config).toHaveProperty('dryRunTimeoutMinutes', minutes);
   });
 
   test('sandbox "repo" runs from the repo root, so tests may import files outside the package', async () => {
