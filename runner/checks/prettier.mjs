@@ -59,7 +59,7 @@ const unformatted = (run) =>
  * file. A transitive prettier in the lock file does not count.
  * @param {string} pkgDir
  */
-function usesPrettier(pkgDir) {
+export function usesPrettier(pkgDir) {
   if (readdirSync(pkgDir).some((f) => CONFIG.test(f))) return true;
   const file = join(pkgDir, 'package.json');
   if (!existsSync(file)) return false;

@@ -1,14 +1,16 @@
 // /quality-gates:init: set a repo up for the gates. It previews every file change as a diff and
 // writes nothing; `--apply <id>` writes the changes the preview with that id showed, and refuses
 // when the plan has changed since. A second run on a set-up repo proposes no change. init never
-// installs a tool: it prints the install command of each missing one.
+// installs a tool: its global-tools section is doctor's rows for them, each missing or wrong one
+// with its install command.
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigError, loadConfig } from '../config.mjs';
-import { errorMessage, findOnPath, PINNED } from '../exec.mjs';
+import { formatRow, pinnedRow } from '../doctor.mjs';
+import { errorMessage } from '../exec.mjs';
 import { trackedFiles } from '../git.mjs';
 import { detectStacks } from './detect.mjs';
 import { unifiedDiff } from './diff.mjs';
@@ -109,19 +111,21 @@ function changeLines(changes) {
   return changes.map((c) => `  ${c.before === null ? 'create' : 'modify'}  ${c.path}: ${c.why}`);
 }
 
-/** Each global tool: on PATH (or configured), or its install command. @param {Plan} plan @param {NodeJS.ProcessEnv} env */
-function toolLines(plan, env) {
-  return GLOBAL_TOOLS.map((name) => {
-    const found = findOnPath(plan.tools[name]?.command[0] ?? name, env);
-    return `  ${name.padEnd(11)}  ${found ? 'on PATH' : `missing: install ${PINNED[name].install}`}`;
-  });
+/**
+ * Each global tool's doctor row: found (configured or on PATH) at its pin, or its install command.
+ * @param {Plan} plan @param {InitInput} input
+ */
+async function toolLines(plan, { repoRoot, env }) {
+  const lines = [];
+  for (const name of GLOBAL_TOOLS) lines.push(...formatRow(await pinnedRow(name, { tools: plan.tools, cwd: repoRoot, env })));
+  return lines.map((line) => `  ${line}`);
 }
 
 /**
  * The preview: stacks, changes with their diffs, notes, global tools and the OSV adoption report.
- * @param {Plan} plan @param {string[]} adoption @param {InitInput} input
+ * @param {Plan} plan @param {string[]} adoption @param {string[]} tools the global-tools section @param {InitInput} input
  */
-function preview(plan, adoption, input) {
+function preview(plan, adoption, tools, input) {
   const [title, ...report] = adoption;
   return [
     `quality-gates init in ${input.repoRoot} (preview: nothing is written)`,
@@ -135,7 +139,7 @@ function preview(plan, adoption, input) {
     ...(plan.notes.length ? ['', 'notes', ...plan.notes.map((n) => `  ${n}`)] : []),
     '',
     'global tools',
-    ...toolLines(plan, input.env),
+    ...tools,
     '',
     title,
     ...report.map((line) => `  ${line}`),
@@ -173,14 +177,16 @@ export async function init(input) {
     today: input.now(),
   });
   const print = (/** @type {string[]} */ out) => out.forEach((line) => input.log(line));
-  if (input.apply === undefined) {
-    print(preview(plan, adoption, input));
+  if (input.apply !== undefined && input.apply === planId(plan.changes)) {
+    print([`quality-gates init in ${input.repoRoot}`, ...write(plan, adoption, input.repoRoot)]);
     return 0;
   }
-  if (input.apply !== planId(plan.changes)) {
-    print([`--apply ${input.apply} does not match the changes init plans now: nothing is written. Check this preview and apply its id.`, '', ...preview(plan, adoption, input)]);
-    return 1;
+  // Only a preview shows the global tools, so only a preview runs them.
+  const shown = preview(plan, adoption, await toolLines(plan, input), input);
+  if (input.apply === undefined) {
+    print(shown);
+    return 0;
   }
-  print([`quality-gates init in ${input.repoRoot}`, ...write(plan, adoption, input.repoRoot)]);
-  return 0;
+  print([`--apply ${input.apply} does not match the changes init plans now: nothing is written. Check this preview and apply its id.`, '', ...shown]);
+  return 1;
 }

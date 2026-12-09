@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TREE } from '../git.mjs';
-import { PINNED } from '../exec.mjs';
+import { JSCPD_NPX } from '../pins.mjs';
 import { boolean, listOf, number, optional, shape, string } from '../decode.mjs';
 import { toolStep } from '../tool-step.mjs';
 
@@ -50,7 +50,7 @@ const jscpdArgs = (policy, outDir, baseRef) => [
  * @returns {Promise<import('../tool-step.mjs').ResolvedTool>}
  */
 async function resolveJscpd(ctx) {
-  const tool = await ctx.tool('jscpd', ['npx', '--yes', `jscpd@${PINNED.jscpd.version}`]);
+  const tool = await ctx.tool('jscpd', JSCPD_NPX);
   return { label: 'jscpd', command: tool.command, toolVersion: `jscpd ${tool.version}` };
 }
 

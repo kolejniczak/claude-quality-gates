@@ -56,7 +56,7 @@ class Stop extends Error {
  * it, and only if the file is there when the check ends) `reportPath` on it. A failed step's ERROR is the outcome; anything else thrown, a missing
  * tool included, is thrown on.
  * @param {ToolContext} ctx
- * @param {keyof typeof import('./exec.mjs').PINNED | ResolvedTool | (() => ResolvedTool | Promise<ResolvedTool>)} which
+ * @param {import('./pins.mjs').PinnedName | ResolvedTool | (() => ResolvedTool | Promise<ResolvedTool>)} which
  *   a pinned tool's name, a tool the check resolved itself, or how the check resolves its own tool
  * @param {(step: ToolStep) => Outcome | Promise<Outcome>} body
  * @returns {Promise<Outcome>}

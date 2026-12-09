@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { planId } from '../runner/init/init.mjs';
-import { PINNED } from '../runner/exec.mjs';
+import { PINNED } from '../runner/pins.mjs';
 import { validate } from '../runner/json-schema.mjs';
 import { parseJson } from '../runner/json.mjs';
-import { osvTool } from './support/fake-tools.mjs';
+import { AT_PIN, osvTool } from './support/fake-tools.mjs';
 import { makeRepo } from './support/git-repo.mjs';
 import { CLAUDE_LINE, FRESH_SETTINGS, previewId, runInit, WIRED_FILES } from './support/init-run.mjs';
 import { pathTools } from './support/path-tools.mjs';
@@ -134,7 +134,7 @@ const osvFindings = (root) => ({
 });
 
 /** A fake osv-scanner that logs its arguments next to itself, then behaves as `body`. @param {string} body */
-const loggingOsv = (body) => `fs.appendFileSync(path.join(path.dirname(process.argv[1]), 'osv.calls'), JSON.stringify(args) + '\\n');\n${body}`;
+const loggingOsv = (body) => `if (args[0] !== '--version') fs.appendFileSync(path.join(path.dirname(process.argv[1]), 'osv.calls'), JSON.stringify(args) + '\\n');\n${body}`;
 
 /**
  * The preview's last line for exactly these files' new contents: the id is the hash init gives
@@ -163,10 +163,22 @@ const created = (path, content) => {
 /** The global-tools section when only osv-scanner is on PATH. */
 const ONLY_OSV = [
   'global tools',
-  `  gitleaks     missing: install ${PINNED.gitleaks.install}`,
-  '  osv-scanner  on PATH',
-  `  semgrep      missing: install ${PINNED.semgrep.install}`,
-  `  cs           missing: install ${PINNED.cs.install}`,
+  '  MISSING gitleaks: pinned 8.30.1, found not found',
+  `          install: ${PINNED.gitleaks.install}`,
+  '  OK      osv-scanner: pinned 2.7.1, found 2.7.1',
+  '  MISSING semgrep: pinned 1.185.0, found not found',
+  `          install: ${PINNED.semgrep.install}`,
+  '  MISSING cs: pinned 1.0.58, found not found',
+  `          install: ${PINNED.cs.install}`,
+];
+
+/** The global-tools section when every global tool is on PATH at its pin. */
+const ALL_GLOBAL = [
+  'global tools',
+  '  OK      gitleaks: pinned 8.30.1, found 8.30.1',
+  '  OK      osv-scanner: pinned 2.7.1, found 2.7.1',
+  '  OK      semgrep: pinned 1.185.0, found 1.185.0',
+  '  OK      cs: pinned 1.0.58, found 1.0.58',
 ];
 
 /** @param {string} root @param {string} path */
@@ -377,7 +389,7 @@ const MIXED_FILES = [
 ];
 
 /** Every global tool on PATH, osv-scanner finding nothing. */
-const allTools = () => pathTools({ 'osv-scanner': osvTool(), gitleaks: '', semgrep: '', cs: '' });
+const allTools = () => pathTools({ 'osv-scanner': osvTool(), ...AT_PIN });
 
 describe('init on a repo with TypeScript packages and an old tool manifest', () => {
   test('the preview pins the tools where they are, and notes the package without a lock file', async () => {
@@ -470,11 +482,7 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
       'notes',
       '  tools has a package.json but no package-lock.json: not a TypeScript stack',
       '',
-      'global tools',
-      '  gitleaks     on PATH',
-      '  osv-scanner  on PATH',
-      '  semgrep      on PATH',
-      '  cs           on PATH',
+      ...ALL_GLOBAL,
       '',
       'OSV adoption (proposed): nothing is added to osv-scanner.toml',
       '  scanned . with no exceptions on 2026-11-23',
@@ -510,11 +518,7 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
       'notes',
       '  tools has a package.json but no package-lock.json: not a TypeScript stack',
       '',
-      'global tools',
-      '  gitleaks     on PATH',
-      '  osv-scanner  on PATH',
-      '  semgrep      on PATH',
-      '  cs           on PATH',
+      ...ALL_GLOBAL,
       '',
       'OSV adoption (proposed): nothing is added to osv-scanner.toml',
       '  scanned . with no exceptions on 2026-11-23',

@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { ToolMissingError, findOnPath, parseVersion } from '../exec.mjs';
+import { DOTNET_SDK_INSTALL } from '../pins.mjs';
 import { underPath } from '../glob.mjs';
 import { toolStep } from '../tool-step.mjs';
 
@@ -48,7 +49,7 @@ export const dotnetTests = {
  */
 async function resolveDotnet(ctx) {
   const command = ctx.config.tools.dotnet?.command ?? (findOnPath('dotnet') ? ['dotnet'] : null);
-  if (!command) throw new ToolMissingError('dotnet', 'the .NET SDK pinned by global.json: https://dotnet.microsoft.com/download');
+  if (!command) throw new ToolMissingError('dotnet', DOTNET_SDK_INSTALL);
   const version = parseVersion((await ctx.exec(command, ['--version'])).stdout) ?? 'unknown';
   return { label: 'dotnet', command, toolVersion: `dotnet ${version}` };
 }

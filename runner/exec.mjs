@@ -3,36 +3,17 @@ import { existsSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { killProcessTree } from './process-tree.mjs';
 
-/**
- * Global tools the plugin pins, with how to install the pinned version. The runner never
- * installs anything.
- */
-export const PINNED = /** @type {const} */ ({
-  gitleaks: {
-    version: '8.30.1',
-    versionArgs: ['version'],
-    install: 'go install github.com/zricethezav/gitleaks/v8@v8.30.1  (or the v8.30.1 release binary: https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)',
-  },
-  'osv-scanner': {
-    version: '2.7.1',
-    versionArgs: ['--version'],
-    install: 'go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1  (or the v2.7.1 release binary: https://github.com/google/osv-scanner/releases/tag/v2.7.1)',
-  },
-  cs: {
-    version: '1.0.58',
-    versionArgs: ['version'],
-    install: 'the CodeScene CLI 1.0.58: PowerShell install-cs-tool.ps1 1.0.58 from https://downloads.codescene.io/enterprise/cli/install-cs-tool.ps1 (https://codescene.io/docs/cli/index.html)',
-  },
-  semgrep: {
-    version: '1.185.0',
-    versionArgs: ['--version'],
-    install: 'pipx install semgrep==1.185.0 (Windows: Python 3.10+, and set PYTHONUTF8=1); Docker image semgrep/semgrep:1.185.0 as a fallback',
-  },
-  jscpd: { version: '5.4.2', versionArgs: ['--version'], install: 'Node with npx and network access (the runner starts npx --yes jscpd@5.4.2)' },
-});
-
 /** A tool run that outlived its check's timeout; the runner's exec throws it. */
 export class TimeoutError extends Error {}
+
+/** A tool at a version other than the pinned one: `found` is the version it reports. */
+export class ToolVersionError extends Error {
+  /** @param {string} message @param {string} found */
+  constructor(message, found) {
+    super(message);
+    this.found = found;
+  }
+}
 
 export class ToolMissingError extends Error {
   /** @param {string} tool @param {string} install @param {string} [where] where it was looked for */

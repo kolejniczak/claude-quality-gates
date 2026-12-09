@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { parseJson } from '../runner/json.mjs';
-import { osvTool } from './support/fake-tools.mjs';
+import { AT_PIN, osvTool } from './support/fake-tools.mjs';
 import { makeRepo } from './support/git-repo.mjs';
 import { planId } from '../runner/init/init.mjs';
 import { CLAUDE_LINE, FAKE_GUARD, FRESH_SETTINGS, fakePlugin, guardHook, json, marketplace, previewId, runInit, SHA, shaSettings, WIRED_FILES } from './support/init-run.mjs';
@@ -22,7 +22,7 @@ function repoWith(files = {}) {
   return repo;
 }
 
-const noTools = () => pathTools({ 'osv-scanner': osvTool(), gitleaks: '', semgrep: '', cs: '' });
+const noTools = () => pathTools({ 'osv-scanner': osvTool(), ...AT_PIN });
 
 /** @param {{ root: string }} repo @param {string} path */
 const read = (repo, path) => readFileSync(join(repo.root, path), 'utf8');
