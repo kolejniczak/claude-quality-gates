@@ -476,6 +476,17 @@ describe('stryker-js', () => {
     expect(writtenConfig(repo)).toHaveProperty('dryRunTimeoutMinutes', minutes);
   });
 
+  test("concurrency is passed to StrykerJS when the policy sets it, and left to StrykerJS's default otherwise", async () => {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
+    await repo.gate(only('stryker-js'));
+    expect(writtenConfig(repo)).not.toHaveProperty('concurrency');
+    repo.configure((config) => {
+      config.checks = { 'stryker-js': { concurrency: 4 } };
+    });
+    await repo.gate(only('stryker-js'));
+    expect(writtenConfig(repo)).toHaveProperty('concurrency', 4);
+  });
+
   test('sandbox "repo" runs from the repo root, so tests may import files outside the package', async () => {
     const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
     repo.write('web/node_modules/@stryker-mutator/vitest-runner/package.json', JSON.stringify({ name: '@stryker-mutator/vitest-runner', version: '10.1.1', exports: { '.': './dist/src/index.js' } }));

@@ -17,7 +17,7 @@
   ],
   "checks": {
     "tsc": { "projects": ["jsconfig.json"] },
-    "stryker-js": { "runOn": ["manual"], "timeoutSeconds": 21600 },
+    "stryker-js": { "runOn": ["manual"], "timeoutSeconds": 21600, "concurrency": 4 },
     "codescene": {
       "unscored": [
         {

@@ -364,6 +364,10 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   - `dryRunTimeoutMinutes`: the check's `timeoutSeconds` in minutes, rounded up (120 by
     default). StrykerJS's own 5 minutes is too short for a large suite under per-test coverage,
     and the check's timeout already bounds the whole run.
+  - `concurrency`, only when the policy sets it: how many test runner processes StrykerJS
+    starts. Its default is one fewer than the logical CPUs. On a large suite that many runners
+    can run the machine out of memory, and a mutant whose tests are only slowed by the others
+    ends as a timeout, which counts as detected and so inflates the score.
   - StrykerJS exits 1 both when the break threshold fails and on its own errors. So exit 1
     without a survivor is `ERROR`.
   - With zero mutants, StrykerJS still starts its dry run and stops without a report. Its
@@ -492,8 +496,10 @@ node runner/cli.mjs --mode manual --base main --report-only   # the gates, on th
   mutation (`stryker-js` has `runOn: ["manual"]`): every critical file scores below 100%, and
   the stack path `.` widens any test change to all of them, hours past the hook's timeout.
   `/quality-gates:mutate` still uses the list. Its `timeoutSeconds` is 21600 (6 h): the
-  widened run over all of them (2,700 mutants) outlasts the default 2 h. StrykerJS core and its Vitest runner are dev
-  dependencies, both pinned at the same exact version, as the check requires. StrykerJS brings
+  widened run over all of them (2,700 mutants) outlasts the default 2 h. Its `concurrency` is
+  4: with StrykerJS's default 23 runners here, memory ran out and timeouts inflated the
+  scores. StrykerJS core and its Vitest runner are dev dependencies, both pinned at the same
+  exact version, as the check requires. StrykerJS brings
   `typed-rest-client`, which pins `qs` 6.15.1 (OSV advisories); the `overrides` entry in
   `package.json` lifts it to 6.17.1. Remove it once a StrykerJS release no longer needs it.
 - **External data.** Tool reports, configs and syntax trees enter as `unknown`
