@@ -4,15 +4,10 @@
 import { posix } from 'node:path';
 import { errorMessage } from '../exec.mjs';
 import { isObject } from '../json.mjs';
+import { DOTNET_TOOLS, PINNED } from '../pins.mjs';
 import { jsonLike, objectAt, readObject, readText } from './text-file.mjs';
 
-/** The .NET tools the gates run, at the versions the plugin pins, and their commands. */
-const DOTNET_TOOLS = [
-  { name: 'dotnet-stryker', version: '5.0.0', command: 'dotnet-stryker' },
-  { name: 'dotnet-reportgenerator-globaltool', version: '5.5.11', command: 'reportgenerator' },
-];
-
-const JSCPD_VERSION = '5.4.2';
+const JSCPD_VERSION = PINNED.jscpd.version;
 
 /**
  * @typedef {import('./text-file.mjs').FileChange} FileChange

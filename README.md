@@ -33,7 +33,9 @@ Then start `claude` in that repo and run `/quality-gates:init`. It writes nothin
 preview with every change as a diff (the config, the `.gitignore` un-ignore lines, the shared
 `.editorconfig`, pinned tools, the guard, `.claude/settings.json` and the line in `CLAUDE.md`)
 and ends with the line to apply it, `/quality-gates:init --apply <id>`. Read the diffs, apply,
-and commit the result. A second `init` says `changes: none`.
+and commit the result. A second `init` says `changes: none`. Then run `/quality-gates:doctor`: it
+lists every tool the checks that are on need, with the pinned and found versions and the install
+command of each one missing or wrong, all at once.
 
 `.claude/settings.json` pins the marketplace to the plugin's tag (`ref: v0.1.0`, or a commit
 with `--ref <sha>`) and enables the plugin for the project, so a teammate who opens the repo is
@@ -50,7 +52,8 @@ session shows "quality gates NOT active" and Claude's `git commit` and `git push
   with commit or push is refused: run those through Bash. A crash or a timeout (3600 s) blocks.
 - **Commands.** `/quality-gates:check` (the push checks on the manual scope, report-only),
   `/quality-gates:mutate [path | --all]`, `/quality-gates:init`, `/quality-gates:audit`
-  (read-only audit of the whole repo). Each is user-invoked only.
+  (read-only audit of the whole repo), `/quality-gates:doctor` (every tool the checks need,
+  report-only). Each is user-invoked only.
 - **Skill.** `principles`: Make it Work, Make it Right, Follow Practice.
 - **Guard.** `guard/quality-gates-guard.mjs`, built from the runner's parser modules by
   `node tools/build-guard.mjs`. `init` copies it to `.claude/hooks/quality-gates-guard.mjs`; it
@@ -106,7 +109,14 @@ node runner/cli.mjs --mode commit --only gitleaks
 node runner/cli.mjs mutate                                 # critical-path files changed in scope
 node runner/cli.mjs mutate connector/src/App.Core/Calc.cs  # one path (file or folder)
 node runner/cli.mjs mutate --all                           # every critical path
+node runner/cli.mjs doctor                                 # the tools the checks need
 ```
+
+- `doctor` reads the config and reports Node (against `engines`), git and every tool an enabled
+  check needs: pinned version, found version (or `not found`), and the install command of each
+  one missing or at another version. It never installs anything. It exits 0 when every tool is
+  there at its pin, 1 otherwise, and 1 without a usable config, when it lists what each check
+  would need. `/quality-gates:doctor` runs it and exits 0, like the other commands.
 
 - `mutate` runs only `stryker-net` and `stryker-js`, on the manual scope (`--base` works). A
   path that holds no source file of a gated stack is a usage error (exit 2).
@@ -218,7 +228,8 @@ then update `blob`. This repo waives its two top-level scripts this way. The ful
 ## Pinned tools
 
 The runner checks versions and never installs anything. A missing tool, or one at a different
-version, is `ERROR`, and the message names the install command.
+version, is `ERROR`, and the message names the install command. Every pin and install command
+is in `runner/pins.mjs`; the checks, `init` and `doctor` read them from there.
 
 | Tool | Version | Notes |
 |---|---|---|

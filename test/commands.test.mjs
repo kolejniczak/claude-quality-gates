@@ -42,12 +42,12 @@ describe('what each command hands the runner', () => {
     expect(runnerArgv(command, args)).toEqual(argv);
   });
 
-  test.each(['audit', 'audit-after', 'init'])('%s is not a runner command', (command) => {
+  test.each(['audit', 'audit-after', 'init', 'doctor'])('%s is not a runner command', (command) => {
     expect(() => runnerArgv(command, [])).toThrow(new Error(`${command} is not a runner command`));
   });
 
   test('an unknown command is refused', () => {
-    expect(() => runnerArgv('bogus', [])).toThrow(new Error('unknown command: bogus; commands are check, mutate, audit, audit-after, init'));
+    expect(() => runnerArgv('bogus', [])).toThrow(new Error('unknown command: bogus; commands are check, mutate, audit, audit-after, init, doctor'));
   });
 });
 
@@ -67,6 +67,7 @@ describe('the entry, run from the repo Claude works in', () => {
     { name: 'init with --apply twice', args: ['init', '--apply', 'a', '--apply', 'b'], stdout: `--apply is given twice\n${INIT_USAGE}\n` },
     { name: 'init with --ref and no ref', args: ['init', '--ref'], stdout: `--ref needs a full commit SHA\n${INIT_USAGE}\n` },
     { name: 'init with --ref and a tag', args: ['init', '--ref', 'v1.0.0'], stdout: `--ref takes a full 40-character commit SHA, not v1.0.0; the plugin's own tag is the default\n${INIT_USAGE}\n` },
+    { name: 'doctor with --repo', args: ['doctor', '--repo', '..'], stdout: 'doctor takes no arguments\nusage: /quality-gates:doctor\n' },
   ])('$name shows the usage error with the command usage, and exits 0', ({ args, stdout }) => {
     const repo = gateRepo();
     expect(entry(repo.root, args)).toEqual({ status: 0, stdout, stderr: '' });
@@ -74,7 +75,7 @@ describe('the entry, run from the repo Claude works in', () => {
 
   test('an unknown command exits 2 with the message', () => {
     const repo = gateRepo();
-    expect(entry(repo.root, ['bogus'])).toEqual({ status: 2, stdout: '', stderr: 'unknown command: bogus; commands are check, mutate, audit, audit-after, init\n' });
+    expect(entry(repo.root, ['bogus'])).toEqual({ status: 2, stdout: '', stderr: 'unknown command: bogus; commands are check, mutate, audit, audit-after, init, doctor\n' });
   });
 
   test('check runs the manual scope in the working directory, and a SKIP stays a SKIP with its reason', () => {

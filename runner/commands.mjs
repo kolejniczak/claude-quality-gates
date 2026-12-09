@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The plugin's slash commands call this, never cli.mjs directly:
 //
-//   node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" <check|mutate|audit|audit-after|init> [args...]
+//   node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" <check|mutate|audit|audit-after|init|doctor> [args...]
 //
 // It runs from the repo Claude is working in (the skill's shell starts there), maps the command to
 // the runner's arguments, and runs the runner. Both commands are report-only until the switch-on,
@@ -11,6 +11,7 @@
 // unknown command exits 2. audit and audit-after are the runner's part of the audit (audit.mjs).
 // init does not run the runner: it previews the repo's set-up, or with --apply <id> writes what
 // that preview showed; --ref <sha> pins the plugin's marketplace to a commit in place of its tag.
+// doctor is the runner's doctor on this repo; like the others it exits 0, its output the verdict.
 
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -46,6 +47,7 @@ const COMMANDS = {
 };
 
 const INIT_USAGE = 'usage: /quality-gates:init [--ref <commit sha>] [--apply <id>]';
+const DOCTOR_USAGE = 'usage: /quality-gates:doctor';
 /** init's flags, each with the value it needs. */
 const INIT_FLAGS = /** @type {Record<string, string>} */ ({ '--apply': 'the id the preview printed', '--ref': 'a full commit SHA' });
 
@@ -58,6 +60,11 @@ const OWN_COMMANDS = {
   audit: (args, log) => runAudit(args, { log, entry: fileURLToPath(import.meta.url) }),
   'audit-after': (args, log) => auditAfter(args, { log }),
   init: (args, log) => runInit(args, log),
+  doctor: async (args, log) => {
+    if (args.length) log(`doctor takes no arguments\n${DOCTOR_USAGE}`);
+    else await main(['doctor'], { log, usage: DOCTOR_USAGE });
+    return 0;
+  },
 };
 
 /** @param {string} command @returns {Command} */

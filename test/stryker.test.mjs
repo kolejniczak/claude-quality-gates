@@ -302,7 +302,7 @@ describe('stryker-net without a configured tool', () => {
 
   test('no dotnet on PATH is ERROR naming the .NET SDK, even with nothing to mutate', async () => {
     expect(outcome(await unconfiguredResult({ dotnet: false }))).toEqual(
-      wholeOutcome({ status: 'ERROR', error: 'dotnet is not installed (not found on PATH). Install: the .NET SDK: https://dotnet.microsoft.com/download' }),
+      wholeOutcome({ status: 'ERROR', error: 'dotnet is not installed (not found on PATH). Install: the .NET SDK pinned by global.json: https://dotnet.microsoft.com/download' }),
     );
   });
 });

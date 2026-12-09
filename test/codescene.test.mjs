@@ -1,7 +1,7 @@
 import { symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { PINNED } from '../runner/exec.mjs';
+import { PINNED } from '../runner/pins.mjs';
 import { gateRepo, TS_AT_ROOT } from './support/gate-repo.mjs';
 import { matching } from './support/match.mjs';
 import { outcome, wholeOutcome } from './support/outcome.mjs';

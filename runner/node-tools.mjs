@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { ToolMissingError, parseVersion, runTool, errorMessage } from './exec.mjs';
+import { NPM_RESTORE, npmAdd } from './pins.mjs';
 import { boolean, decode, formatFailure, oneOf, optional, recordOf, shape, string, unknown } from './decode.mjs';
 import { asString, isObject, parseJson } from './json.mjs';
 
@@ -201,6 +202,19 @@ export function installedPackage(lockDir, pkgDir, name) {
 }
 
 /**
+ * A package's version in the lock file and in node_modules, each null when it is not there. No
+ * lock file is a NodeToolError.
+ * @param {string} repoRoot
+ * @param {string} pkgDir absolute
+ * @param {string} name npm package
+ * @returns {{ locked: string | null, installed: string | null }}
+ */
+export function lockState(repoRoot, pkgDir, name) {
+  const lockFile = findLock(repoRoot, pkgDir);
+  return { locked: lockedVersion(lockFile, pkgDir, name), installed: installedPackage(lockFile.dir, pkgDir, name)?.manifest.version ?? null };
+}
+
+/**
  * Check that a package is locked and installed at the locked version.
  * @param {string} repoRoot
  * @param {string} pkgDir absolute
@@ -211,11 +225,11 @@ export function lockedPackage(repoRoot, pkgDir, name) {
   const lockFile = findLock(repoRoot, pkgDir);
   const locked = lockedVersion(lockFile, pkgDir, name);
   const where = relative(repoRoot, pkgDir).replaceAll('\\', '/') || '.';
-  if (!locked) throw new ToolMissingError(name, `add it to ${where} (npm install --save-dev ${name}) and commit the lock file`, 'not in the lock file');
+  if (!locked) throw new ToolMissingError(name, npmAdd(name, where), 'not in the lock file');
   const installed = installedPackage(lockFile.dir, pkgDir, name);
-  if (!installed) throw new NodeToolError(`${name} ${locked} is in the lock file but not installed in ${where}. Run: npm ci`);
+  if (!installed) throw new NodeToolError(`${name} ${locked} is in the lock file but not installed in ${where}. Run: ${NPM_RESTORE}`);
   if (installed.manifest.version !== locked) {
-    throw new NodeToolError(`${name} ${installed.manifest.version} is installed in ${where}, but the lock file pins ${locked}. Run: npm ci`);
+    throw new NodeToolError(`${name} ${installed.manifest.version} is installed in ${where}, but the lock file pins ${locked}. Run: ${NPM_RESTORE}`);
   }
   assertTreeMatchesLock(lockFile, pkgDir, where);
   return { version: locked, dir: installed.dir, manifest: installed.manifest };
@@ -276,7 +290,7 @@ function formatProblems(problems) {
  */
 function treeMismatchMessage(lockFile, pkgDir, where) {
   const problems = treeProblems(lockFile, pkgDir);
-  return problems.length ? `node_modules in ${where} does not match package-lock.json: ${formatProblems(problems)}. Run: npm ci` : null;
+  return problems.length ? `node_modules in ${where} does not match package-lock.json: ${formatProblems(problems)}. Run: ${NPM_RESTORE}` : null;
 }
 
 /**
