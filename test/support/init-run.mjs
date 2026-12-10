@@ -5,7 +5,8 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { init } from '../../runner/init/init.mjs';
-import { pathEnv } from './path-tools.mjs';
+import { PINNED } from '../../runner/pins.mjs';
+import { tokenlessEnv } from './path-tools.mjs';
 
 export const NOW = new Date('2026-11-23T10:00:00Z');
 
@@ -30,14 +31,17 @@ export function fakePlugin(version = '1.2.3') {
 }
 
 /**
- * Run init on a repo with a PATH of fake tools, collecting its output.
+ * Run init on a repo with a PATH of fake tools, collecting its output. CS_ACCESS_TOKEN is set only
+ * when `token` is given, whatever this process has.
  * @param {{ root: string }} repo @param {string} bin
- * @param {{ apply?: string, ref?: string, plugin?: string }} [options] `plugin`: a fake plugin by default
+ * @param {{ apply?: string, ref?: string, plugin?: string, token?: string }} [options] `plugin`: a fake plugin by default
  */
-export async function runInit(repo, bin, { apply, ref, plugin = fakePlugin() } = {}) {
+export async function runInit(repo, bin, { apply, ref, plugin = fakePlugin(), token } = {}) {
   /** @type {string[]} */
   const out = [];
-  const code = await init({ repoRoot: repo.root, apply, ref, plugin, env: pathEnv(bin), now: () => NOW, log: (line) => out.push(line) });
+  const env = tokenlessEnv(bin);
+  if (token !== undefined) env.CS_ACCESS_TOKEN = token;
+  const code = await init({ repoRoot: repo.root, apply, ref, plugin, env, now: () => NOW, log: (line) => out.push(line) });
   return { code, out };
 }
 
@@ -131,3 +135,23 @@ export const shaSettings = (version) =>
       PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [guardHook('--expect-version', version, '--expect-ref', SHA)] }],
     },
   });
+
+/** The lines of one section of init's output: its title line up to the next blank line. @param {string[]} out @param {string} title */
+export function section(out, title) {
+  const start = out.indexOf(title);
+  if (start < 0) throw new Error(`no ${title} section in:\n${out.join('\n')}`);
+  const end = out.indexOf('', start);
+  return out.slice(start, end < 0 ? undefined : end);
+}
+
+/** The title of the preview's checks section. */
+export const CHECKS_TITLE = 'checks (to turn one that is off on: fix what it says, then rerun init)';
+
+/** The checks-section lines of a check that is off, under it each problem and its fix. @param {string} name @param {...string[]} problems */
+export const off = (name, ...problems) => [`  off  ${name}`, ...problems.flat()];
+/** A problem's lines in the checks section. @param {string} what @param {string} [fix] */
+export const problem = (what, fix) => [`         ${what}`, ...(fix ? [`           ${fix}`] : [])];
+/** The problem of a pinned global tool that is not on PATH. @param {keyof typeof PINNED} name */
+export const missing = (name) => problem(`${name} not found (pinned ${PINNED[name].version})`, `install: ${PINNED[name].install}`);
+/** The problem of a CodeScene token that is not set. */
+export const NO_TOKEN = problem('no CodeScene token', 'set CS_ACCESS_TOKEN');

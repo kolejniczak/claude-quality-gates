@@ -300,12 +300,13 @@ export function verdict(results) {
 }
 
 /**
- * Whether the run runs a check: the repo's stacks configure it, the mode runs it, and --only, if given, names it.
+ * Whether the run runs a check: the repo's stacks configure it, the config does not turn it off, the mode runs it, and --only, if given, names it.
  * @param {Check} check @param {import('./config.mjs').Config} config
  * @param {import('./config.mjs').Mode} mode @param {string[] | undefined} only
  */
 function selects(check, config, mode, only) {
-  return check.applies(config) && config.checks[check.name].runOn.includes(mode) && (!only || only.includes(check.name));
+  const policy = config.checks[check.name];
+  return check.applies(config) && policy.enabled && policy.runOn.includes(mode) && (!only || only.includes(check.name));
 }
 
 /**
@@ -326,12 +327,13 @@ function requiredProblem(results, required, config, mode) {
 }
 
 /**
- * Why a check the run selected did not run: the repo's stacks do not configure it, or the mode does not run it.
+ * Why a check the run selected did not run: the repo's stacks do not configure it, the config turns it off, or the mode does not run it.
  * @param {string} name @param {import('./config.mjs').Config} config @param {import('./config.mjs').Mode} mode
  */
 function whyNotRun(name, config, mode) {
   const check = CHECKS.find((c) => c.name === name);
-  return check && !check.applies(config) ? "not configured for this repo's stacks" : `not run in ${mode} mode`;
+  if (check && !check.applies(config)) return "not configured for this repo's stacks";
+  return check && !config.checks[check.name].enabled ? 'turned off in .claude/quality-gates.json (enabled: false)' : `not run in ${mode} mode`;
 }
 
 /**

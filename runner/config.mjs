@@ -10,7 +10,7 @@ const SCHEMA = parseJson(readFileSync(new URL('../schema/quality-gates.schema.js
 
 /**
  * @typedef {'commit' | 'push' | 'manual'} Mode
- * @typedef {{ required: boolean, runOn: Mode[], timeoutSeconds: number }} Policy
+ * @typedef {{ enabled: boolean, required: boolean, runOn: Mode[], timeoutSeconds: number }} Policy
  * @typedef {{
  *   baseBranch?: string,
  *   outputDir: string,
@@ -44,7 +44,7 @@ const SCHEMA = parseJson(readFileSync(new URL('../schema/quality-gates.schema.js
 
 /**
  * The config as schema/quality-gates.schema.json admits it: what withDefaults completes.
- * @typedef {{ required?: boolean, runOn?: Mode[], timeoutSeconds?: number }} RawPolicy
+ * @typedef {{ enabled?: boolean, required?: boolean, runOn?: Mode[], timeoutSeconds?: number }} RawPolicy
  * @typedef {{
  *   $schema?: string,
  *   baseBranch?: string,
@@ -112,7 +112,7 @@ export function loadConfig(repoRoot) {
  * @param {RawConfig} raw schema-valid config
  * @returns {Config}
  */
-function withDefaults(raw) {
+export function withDefaults(raw) {
   /** @type {NonNullable<RawConfig['checks']>} */
   const checks = raw.checks ?? {};
   const dotnet = raw.stacks.dotnet && { excludeAssemblies: ['*.Tests'], ...raw.stacks.dotnet };
@@ -120,7 +120,7 @@ function withDefaults(raw) {
    * @template {RawPolicy} T
    * @param {Mode[]} runOn @param {number} timeoutSeconds @param {T} set
    */
-  const policy = (runOn, timeoutSeconds, set) => ({ required: true, runOn, timeoutSeconds, ...set });
+  const policy = (runOn, timeoutSeconds, set) => ({ enabled: true, required: true, runOn, timeoutSeconds, ...set });
   return {
     ...(raw.baseBranch ? { baseBranch: raw.baseBranch } : {}),
     outputDir: raw.outputDir ?? '.metrics/quality-gates',

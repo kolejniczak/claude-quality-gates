@@ -148,6 +148,22 @@ describe('doctor on a TypeScript repo', () => {
     expect(await run(repo, tools)).toEqual({ code: 1, out: [...head(repo.root), ...rowsWith(rows), '', verdict] });
   });
 
+  test('a check the config turns off is listed as off, and its tool is not needed', async () => {
+    const repo = tsRepo({ config: { stacks: { typescript: { paths: ['.'] } }, checks: { semgrep: { enabled: false }, gitleaks: { enabled: false } } } });
+    const on = 'tsc, eslint, prettier, vitest, ts-crap, jscpd, codescene, osv-scanner, stryker-js';
+    expect(await run(repo, toolsWith({ semgrep: null, gitleaks: null }))).toEqual({
+      code: 0,
+      out: [
+        `quality-gates doctor in ${repo.root} (report-only: installs nothing)`,
+        `config  ${CONFIG}: on ${on}; off gitleaks, semgrep`,
+        '',
+        ...ALL_ROWS.filter((row) => !/^OK {6}(gitleaks|semgrep):/.test(row)),
+        '',
+        'doctor: all 12 tools the checks on need are there at their pinned versions',
+      ],
+    });
+  });
+
   test('a tool whose version cannot be read is an ERROR row', async () => {
     const repo = tsRepo();
     const bin = pathTools(toolsWith({ gitleaks: prints('no version here') }));
