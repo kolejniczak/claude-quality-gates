@@ -151,7 +151,13 @@ const NOT_ACTIVE_CASES = [
     { claude: listing([OTHER], printing([{ source: 'github' }])) },
     [marketplaceUnknown(`${MARKETPLACE_UNREADABLE} it is not a list of marketplaces with names.`)],
   ],
-  ['disabled', { claude: listing([installed({ enabled: false })]) }, [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN}\`.`]],
+  ['disabled', { claude: listing([installed({ enabled: false })]) }, [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN} --scope project\`.`]],
+  [
+    'disabled at local scope, no scope listed for another install',
+    { claude: listing([installed({ enabled: false, scope: 'local' }), installed({ enabled: false, scope: undefined })]) },
+    [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN} --scope local\`.`],
+  ],
+  ['disabled, no scope listed', { claude: listing([installed({ enabled: false, scope: undefined })]) }, [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN}\`.`]],
   [
     'load errors',
     { claude: listing([installed({ errors: ['hooks/hooks.json: Unexpected token', 'skills/check: missing SKILL.md'] })]) },
@@ -240,6 +246,17 @@ setTimeout(() => {}, 60000);`);
   const started = Date.now();
   const outcome = runGuard({ claude: hangs, args: ['--expect-version', '0.1.0', '--claude-timeout', '1'] });
   expect({ outcome, quick: Date.now() - started < 20000 }).toEqual({ outcome: sessionNotice(notActive('`claude plugin list --json` did not finish within 1 s.')), quick: true });
+});
+
+// The hook gives the guard 60 s; two calls with 30 s each could outlast it and lose the message.
+test('both claude calls share one timeout', () => {
+  const slowThenHangs = claudeAnswering(`await new Promise((r) => setTimeout(r, 3000)); ${printing([OTHER])}`, 'setTimeout(() => {}, 60000);');
+  const started = Date.now();
+  const outcome = runGuard({ claude: slowThenHangs, args: ['--expect-version', '0.1.0', '--claude-timeout', '4'] });
+  expect({ outcome, inTime: Date.now() - started < 6500 }).toEqual({
+    outcome: sessionNotice(notActive(marketplaceUnknown('`claude plugin marketplace list --json` did not finish within 4 s.'))),
+    inTime: true,
+  });
 });
 
 const NOT_INSTALLED = { claude: listing([OTHER], printing([OTHER_MARKETPLACE])) };
