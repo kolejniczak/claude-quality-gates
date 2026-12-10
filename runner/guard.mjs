@@ -11,7 +11,9 @@
 // settings enable it and pin the claude-quality-gates marketplace to the expected ref (by default
 // v<version>). Otherwise it is NOT active, and so is it when the check itself fails: no `claude`,
 // `claude` failing or not finishing in time (30 s by default; it and its children are killed),
-// output it cannot read, unreadable settings or arguments, a crash.
+// output it cannot read, unreadable settings or arguments, a crash. Each problem with the install
+// says what to run, in order: when the plugin is not installed, `claude plugin marketplace list
+// --json` tells whether its marketplace must be added first.
 //
 // While active the guard says nothing and blocks nothing. While NOT active it says so at session
 // start (to the user and to Claude), and it blocks Claude's git commit and git push (exit 2, the
@@ -30,7 +32,10 @@ import { recognisePush } from './push-command.mjs';
 
 export const PLUGIN = 'quality-gates@claude-quality-gates';
 export const MARKETPLACE = 'claude-quality-gates';
-const PLUGIN_LIST = '`claude plugin list --json`';
+const PLUGIN_LIST = ['plugin', 'list', '--json'];
+const MARKETPLACE_LIST = ['plugin', 'marketplace', 'list', '--json'];
+const ADD = '`claude plugin marketplace add kolejniczak/claude-quality-gates`';
+const INSTALL = `\`claude plugin install ${PLUGIN} --scope local\``;
 const DEFAULT_CLAUDE_TIMEOUT_S = 30;
 
 /** What the guard does: exit code, stdout and stderr. @typedef {{ code: 0 | 2, stdout: string, stderr: string }} GuardResult */
@@ -185,10 +190,38 @@ function readExpected(argv) {
 async function pluginProblems(check) {
   const installs = await listInstalls(check);
   if ('problem' in installs) return [installs.problem];
-  if (installs.length === 0) return [`${PLUGIN} is not installed. Run \`claude plugin install ${PLUGIN}\`.`];
+  if (installs.length === 0) return [await notInstalledProblem(check)];
   const enabled = installs.filter((p) => p.enabled);
   if (enabled.length === 0) return [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN}\`.`];
   return enabled.flatMap((p) => installProblems(p, check.expected));
+}
+
+/**
+ * The plugin is not installed: what to run depends on whether its marketplace is added. When that
+ * cannot be told, both commands, the first one conditional.
+ * @param {Check} check
+ */
+async function notInstalledProblem(check) {
+  const added = await marketplaceAdded(check);
+  if (typeof added !== 'boolean') return `${PLUGIN} is not installed, and the guard cannot tell whether the marketplace ${MARKETPLACE} is added: ${asSentence(added.problem)} Run ${ADD} if it is not, then ${INSTALL}.`;
+  return added ? `${PLUGIN} is not installed. Run ${INSTALL}.` : `${PLUGIN} is not installed, and the marketplace ${MARKETPLACE} is not added. Run ${ADD}, then ${INSTALL}.`;
+}
+
+/** @param {string} text */
+const asSentence = (text) => (text.endsWith('.') ? text : `${text}.`);
+
+/**
+ * Whether `claude plugin marketplace list --json` lists the marketplace, or why it cannot be told.
+ * @param {Check} check
+ * @returns {Promise<boolean | Problem>}
+ */
+async function marketplaceAdded(check) {
+  const run = await askClaude(MARKETPLACE_LIST, check);
+  if ('problem' in run) return run;
+  const list = readJson(run.stdout)?.value;
+  if (list === undefined) return unreadable(MARKETPLACE_LIST, 'it is not JSON');
+  if (!Array.isArray(list) || !list.every((m) => typeof at(m, ['name']) === 'string')) return unreadable(MARKETPLACE_LIST, 'it is not a list of marketplaces with names');
+  return list.some((m) => at(m, ['name']) === MARKETPLACE);
 }
 
 /** @typedef {{ id: string, version: string, scope: unknown, enabled: boolean, installPath: string, errors: string[] }} PluginEntry */
@@ -199,11 +232,13 @@ async function pluginProblems(check) {
  */
 function installProblems(plugin, expected) {
   const where = `${PLUGIN} (${String(plugin.scope)} scope)`;
+  const atScope = typeof plugin.scope === 'string' ? ` --scope ${plugin.scope}` : '';
+  const update = `Run \`claude plugin marketplace update ${MARKETPLACE}\`, then \`claude plugin update ${PLUGIN}${atScope}\`.`;
   /** @type {[boolean, string][]} */
   const checks = [
     [plugin.errors.length > 0, `${where} failed to load: ${plugin.errors.join('; ')}`],
-    [!isDirectory(plugin.installPath), `${where} has no install folder at ${plugin.installPath}. Run \`claude plugin install ${PLUGIN}\`.`],
-    [plugin.version !== expected.version, `${where} is at version ${plugin.version}, but this repo expects ${expected.version}. Run \`claude plugin update ${PLUGIN}\`.`],
+    [!isDirectory(plugin.installPath), `${where} has no install folder at ${plugin.installPath}. Run \`claude plugin install ${PLUGIN}${atScope}\`.`],
+    [plugin.version !== expected.version, `${where} is at version ${plugin.version}, but this repo expects ${expected.version}. ${update}`],
   ];
   return checks.filter(([failed]) => failed).map(([, problem]) => problem);
 }
@@ -214,28 +249,48 @@ function installProblems(plugin, expected) {
  * @returns {Promise<PluginEntry[] | Problem>}
  */
 async function listInstalls(check) {
+  const run = await askClaude(PLUGIN_LIST, check);
+  return 'problem' in run ? run : readInstalls(run.stdout);
+}
+
+/** `claude` with these arguments, as a message quotes it. @param {string[]} args */
+const quoted = (args) => `\`claude ${args.join(' ')}\``;
+
+/**
+ * Output that `claude` printed and the guard cannot read.
+ * @param {string[]} args @param {string} why
+ * @returns {Problem}
+ */
+const unreadable = (args, why) => ({ problem: `${quoted(args)} printed output the guard cannot read: ${why}.` });
+
+/**
+ * What `claude` with these arguments prints when it succeeds, or why it did not.
+ * @param {string[]} args @param {Check} check
+ * @returns {Promise<{ stdout: string } | Problem>}
+ */
+async function askClaude(args, check) {
   const claude = findOnPath('claude', check.env);
   if (!claude) return { problem: '`claude` is not on PATH, so the guard cannot check the plugin.' };
-  const run = await runClaude(claude, check);
-  if ('timedOut' in run) return { problem: `${PLUGIN_LIST} did not finish within ${check.expected.timeoutS} s.` };
-  if ('error' in run) return { problem: `${PLUGIN_LIST} did not run (${run.error}).` };
-  if (run.status !== 0) return { problem: `${PLUGIN_LIST} failed (exit ${String(run.status)}): ${run.stderr.trim() || 'no error output'}` };
-  return readInstalls(run.stdout);
+  const run = await runClaude(claude, args, check);
+  if ('timedOut' in run) return { problem: `${quoted(args)} did not finish within ${check.expected.timeoutS} s.` };
+  if ('error' in run) return { problem: `${quoted(args)} did not run (${run.error}).` };
+  if (run.status !== 0) return { problem: `${quoted(args)} failed (exit ${String(run.status)}): ${run.stderr.trim() || 'no error output'}` };
+  return { stdout: run.stdout };
 }
 
 /** @typedef {{ status: number | null, stdout: string, stderr: string } | { error: string } | { timedOut: true }} ClaudeRun */
 
 /**
- * Run `claude plugin list --json` in the project dir. A .cmd or .bat launcher on Windows needs a
+ * Run `claude` with these arguments in the project dir. A .cmd or .bat launcher on Windows needs a
  * shell. On timeout it and everything it started are killed, and the guard stops waiting for them.
- * @param {string} claude @param {Check} check
+ * @param {string} claude @param {string[]} args fixed words, safe to join for a shell @param {Check} check
  * @returns {Promise<ClaudeRun>}
  */
-function runClaude(claude, check) {
+function runClaude(claude, args, check) {
   const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(claude);
   /** @type {import('node:child_process').SpawnOptionsWithStdioTuple<import('node:child_process').StdioNull, import('node:child_process').StdioPipe, import('node:child_process').StdioPipe>} */
   const options = { cwd: check.projectDir, env: check.env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] };
-  const child = shell ? spawn(`"${claude}" plugin list --json`, { ...options, shell: true }) : spawn(claude, ['plugin', 'list', '--json'], options);
+  const child = shell ? spawn(`"${claude}" ${args.join(' ')}`, { ...options, shell: true }) : spawn(claude, args, options);
   return new Promise((settle) => {
     const out = { stdout: '', stderr: '' };
     child.stdout.on('data', (/** @type {Buffer} */ chunk) => (out.stdout += chunk.toString('utf8')));
@@ -291,13 +346,12 @@ const isDirectory = (path) => safely(() => statSync(path).isDirectory()) === tru
  * @returns {PluginEntry[] | Problem}
  */
 function readInstalls(stdout) {
-  const unreadable = (/** @type {string} */ why) => ({ problem: `${PLUGIN_LIST} printed output the guard cannot read: ${why}.` });
   const list = readJson(stdout)?.value;
-  if (list === undefined) return unreadable('it is not JSON');
-  if (!Array.isArray(list) || !list.every((p) => typeof at(p, ['id']) === 'string')) return unreadable('it is not a list of plugins with ids');
+  if (list === undefined) return unreadable(PLUGIN_LIST, 'it is not JSON');
+  if (!Array.isArray(list) || !list.every((p) => typeof at(p, ['id']) === 'string')) return unreadable(PLUGIN_LIST, 'it is not a list of plugins with ids');
   const installs = list.filter((p) => at(p, ['id']) === PLUGIN).map(withErrors);
   const entries = installs.filter(isPluginEntry);
-  return entries.length === installs.length ? entries : unreadable(`its entry for ${PLUGIN} has no string version, boolean enabled, string installPath or list of errors`);
+  return entries.length === installs.length ? entries : unreadable(PLUGIN_LIST, `its entry for ${PLUGIN} has no string version, boolean enabled, string installPath or list of errors`);
 }
 
 /**

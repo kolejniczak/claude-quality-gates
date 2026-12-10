@@ -34,11 +34,23 @@ const installed = (changes = {}) => ({
 const OTHER = { id: 'codescene@codescene', version: '1.5.21', scope: 'user', enabled: true, installPath: 'C:\\cs', projectEnabled: false };
 const NO_FOLDER = join(freshDir('qg-plugin-gone-'), 'gone');
 
-/** A fake claude that answers `plugin list --json` with `body` and anything else with an error. @param {string} body */
-const claudeAnswering = (body) => `if (args.join(' ') !== 'plugin list --json') { console.error('unexpected: ' + args.join(' ')); process.exit(9); }
-${body}`;
-/** @param {unknown[]} plugins */
-const listing = (plugins) => claudeAnswering(`console.log(${JSON.stringify(JSON.stringify(plugins, null, 2))});`);
+/** A script body printing `value` as JSON. @param {unknown} value */
+const printing = (value) => `console.log(${JSON.stringify(JSON.stringify(value, null, 2))});`;
+/** The claude-quality-gates marketplace's entry in `claude plugin marketplace list --json`, as Claude Code 2.1.330 prints it. */
+const QG_MARKETPLACE = { name: 'claude-quality-gates', source: 'github', repo: 'kolejniczak/claude-quality-gates', installLocation: 'C:\\mp\\claude-quality-gates' };
+const OTHER_MARKETPLACE = { name: 'codescene', source: 'github', repo: 'codescene-oss/codehealth-mcp', installLocation: 'C:\\mp\\codescene' };
+
+/**
+ * A fake claude that answers `plugin list --json` with `body`, `plugin marketplace list --json`
+ * with `marketplaces` (by default a list holding claude-quality-gates), and anything else with an error.
+ * @param {string} body @param {string} [marketplaces]
+ */
+const claudeAnswering = (body, marketplaces = printing([OTHER_MARKETPLACE, QG_MARKETPLACE])) => `const asked = args.join(' ');
+if (asked === 'plugin marketplace list --json') { ${marketplaces} }
+else if (asked === 'plugin list --json') { ${body} }
+else { console.error('unexpected: ' + asked); process.exit(9); }`;
+/** @param {unknown[]} plugins @param {string} [marketplaces] */
+const listing = (plugins, marketplaces) => claudeAnswering(printing(plugins), marketplaces);
 
 /** A committed settings.json pinning the marketplace to `ref`. @param {string} ref @param {boolean} [enabled] */
 const pinned = (ref, enabled = true) => ({
@@ -105,18 +117,40 @@ const sessionNotice = (message) => ({
   stderr: '',
 });
 
-test('the session-start notice, word for word', () => {
-  expect(runGuard({ claude: listing([OTHER]) }).stdout).toBe(
-    '{"systemMessage":"quality gates NOT active in this repo:\\n- quality-gates@claude-quality-gates is not installed. Run `claude plugin install quality-gates@claude-quality-gates`.\\nUntil this is fixed, Claude\'s git commit and git push are blocked here.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"quality gates NOT active in this repo:\\n- quality-gates@claude-quality-gates is not installed. Run `claude plugin install quality-gates@claude-quality-gates`.\\nUntil this is fixed, Claude\'s git commit and git push are blocked here."}}\n',
+test('the session-start notice in a fresh checkout, word for word', () => {
+  expect(runGuard({ claude: listing([OTHER], printing([OTHER_MARKETPLACE])) }).stdout).toBe(
+    '{"systemMessage":"quality gates NOT active in this repo:\\n- quality-gates@claude-quality-gates is not installed, and the marketplace claude-quality-gates is not added. Run `claude plugin marketplace add kolejniczak/claude-quality-gates`, then `claude plugin install quality-gates@claude-quality-gates --scope local`.\\nUntil this is fixed, Claude\'s git commit and git push are blocked here.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"quality gates NOT active in this repo:\\n- quality-gates@claude-quality-gates is not installed, and the marketplace claude-quality-gates is not added. Run `claude plugin marketplace add kolejniczak/claude-quality-gates`, then `claude plugin install quality-gates@claude-quality-gates --scope local`.\\nUntil this is fixed, Claude\'s git commit and git push are blocked here."}}\n',
   );
 });
 
 const UNREADABLE = '`claude plugin list --json` printed output the guard cannot read:';
 const ARGS = "the guard's arguments in .claude/settings.json";
+const ADD = '`claude plugin marketplace add kolejniczak/claude-quality-gates`';
+const INSTALL = `\`claude plugin install ${PLUGIN} --scope local\``;
+const NOT_ADDED = `${PLUGIN} is not installed, and the marketplace claude-quality-gates is not added. Run ${ADD}, then ${INSTALL}.`;
+/** The not-installed problem when the marketplaces cannot be listed. @param {string} why */
+const marketplaceUnknown = (why) =>
+  `${PLUGIN} is not installed, and the guard cannot tell whether the marketplace claude-quality-gates is added: ${why} Run ${ADD} if it is not, then ${INSTALL}.`;
+const MARKETPLACE_UNREADABLE = '`claude plugin marketplace list --json` printed output the guard cannot read:';
+/** The fix for a version mismatch at an install's scope. @param {string} scope */
+const updateAt = (scope) => `Run \`claude plugin marketplace update claude-quality-gates\`, then \`claude plugin update ${PLUGIN} --scope ${scope}\`.`;
 
 /** @type {[string, GuardRun, string[]][]} */
 const NOT_ACTIVE_CASES = [
-  ['not installed', { claude: listing([OTHER]) }, [`${PLUGIN} is not installed. Run \`claude plugin install ${PLUGIN}\`.`]],
+  ['not installed', { claude: listing([OTHER]) }, [`${PLUGIN} is not installed. Run ${INSTALL}.`]],
+  ['not installed, marketplace not added', { claude: listing([OTHER], printing([OTHER_MARKETPLACE])) }, [NOT_ADDED]],
+  ['nothing installed, no marketplaces', { claude: listing([], printing([])) }, [NOT_ADDED]],
+  [
+    'not installed, marketplace list fails',
+    { claude: listing([OTHER], "console.error('error: not logged in'); process.exit(1);") },
+    [marketplaceUnknown('`claude plugin marketplace list --json` failed (exit 1): error: not logged in.')],
+  ],
+  ['not installed, marketplace list prints text', { claude: listing([OTHER], "console.log('No marketplaces.');") }, [marketplaceUnknown(`${MARKETPLACE_UNREADABLE} it is not JSON.`)]],
+  [
+    'not installed, marketplace list without names',
+    { claude: listing([OTHER], printing([{ source: 'github' }])) },
+    [marketplaceUnknown(`${MARKETPLACE_UNREADABLE} it is not a list of marketplaces with names.`)],
+  ],
   ['disabled', { claude: listing([installed({ enabled: false })]) }, [`${PLUGIN} is installed but disabled. Run \`claude plugin enable ${PLUGIN}\`.`]],
   [
     'load errors',
@@ -126,17 +160,24 @@ const NOT_ACTIVE_CASES = [
   [
     'wrong version',
     { claude: listing([installed({ version: '0.0.9' })]) },
-    [`${PLUGIN} (project scope) is at version 0.0.9, but this repo expects 0.1.0. Run \`claude plugin update ${PLUGIN}\`.`],
+    [`${PLUGIN} (project scope) is at version 0.0.9, but this repo expects 0.1.0. ${updateAt('project')}`],
+  ],
+  [
+    'wrong version, no scope listed',
+    { claude: listing([installed({ version: '0.0.9', scope: undefined })]) },
+    [
+      `${PLUGIN} (undefined scope) is at version 0.0.9, but this repo expects 0.1.0. Run \`claude plugin marketplace update claude-quality-gates\`, then \`claude plugin update ${PLUGIN}\`.`,
+    ],
   ],
   [
     'install folder missing',
     { claude: listing([installed({ installPath: NO_FOLDER })]) },
-    [`${PLUGIN} (project scope) has no install folder at ${NO_FOLDER}. Run \`claude plugin install ${PLUGIN}\`.`],
+    [`${PLUGIN} (project scope) has no install folder at ${NO_FOLDER}. Run \`claude plugin install ${PLUGIN} --scope project\`.`],
   ],
   [
     'one of two installs at the wrong version',
     { claude: listing([installed(), installed({ scope: 'user', version: '0.0.9' })]) },
-    [`${PLUGIN} (user scope) is at version 0.0.9, but this repo expects 0.1.0. Run \`claude plugin update ${PLUGIN}\`.`],
+    [`${PLUGIN} (user scope) is at version 0.0.9, but this repo expects 0.1.0. ${updateAt('user')}`],
   ],
   ['ref mismatch', { settings: pinned('v0.0.9') }, ['.claude/settings.json pins the marketplace claude-quality-gates to ref v0.0.9, but the guard expects v0.1.0.']],
   [
@@ -148,7 +189,7 @@ const NOT_ACTIVE_CASES = [
     'wrong version and ref mismatch together',
     { claude: listing([installed({ version: '0.0.9' })]), settings: pinned('v0.0.9') },
     [
-      `${PLUGIN} (project scope) is at version 0.0.9, but this repo expects 0.1.0. Run \`claude plugin update ${PLUGIN}\`.`,
+      `${PLUGIN} (project scope) is at version 0.0.9, but this repo expects 0.1.0. ${updateAt('project')}`,
       '.claude/settings.json pins the marketplace claude-quality-gates to ref v0.0.9, but the guard expects v0.1.0.',
     ],
   ],
@@ -201,8 +242,8 @@ setTimeout(() => {}, 60000);`);
   expect({ outcome, quick: Date.now() - started < 20000 }).toEqual({ outcome: sessionNotice(notActive('`claude plugin list --json` did not finish within 1 s.')), quick: true });
 });
 
-const NOT_INSTALLED = { claude: listing([OTHER]) };
-const NOT_INSTALLED_MESSAGE = notActive(`${PLUGIN} is not installed. Run \`claude plugin install ${PLUGIN}\`.`);
+const NOT_INSTALLED = { claude: listing([OTHER], printing([OTHER_MARKETPLACE])) };
+const NOT_INSTALLED_MESSAGE = notActive(NOT_ADDED);
 /** @param {string} why @param {string} message */
 const blocked = (why, message) => ({ status: 2, stdout: '', stderr: `${why}\n${message}\n` });
 

@@ -42,6 +42,8 @@ with `--ref <sha>`) and enables the plugin for the project, so a teammate who op
 asked to install it from there. Its guard runs at `SessionStart` and before every Bash and
 PowerShell command: while the plugin is missing, disabled, or at another version or ref, the
 session shows "quality gates NOT active" and Claude's `git commit` and `git push` are blocked.
+The message names each cause and the command or commands that fix it, in order (in a fresh
+checkout: the `marketplace add`, then the `install` above).
 
 ## The plugin
 
