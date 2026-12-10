@@ -48,10 +48,13 @@ export async function doctor({ repoRoot, env, log, plugin = PLUGIN_ROOT }) {
     print([title, `config  ${loaded.problem} No check is on: /quality-gates:init sets one up.`, '', ...base.flatMap(formatRow), '', ...wouldNeed(), '', 'doctor: no usable config, so no check is on']);
     return 1;
   }
-  const on = CHECKS.filter((check) => check.applies(loaded.config));
+  const applying = CHECKS.filter((check) => check.applies(loaded.config));
+  const on = applying.filter((check) => loaded.config.checks[check.name].enabled);
+  const off = applying.filter((check) => !on.includes(check)).map((c) => c.name).sort();
   const rows = [...base, ...(await checkRows(on, { repoRoot, config: loaded.config, env }))];
   const problems = rows.filter((row) => row.status !== 'OK');
-  print([title, `config  .claude/quality-gates.json: on ${on.map((c) => c.name).join(', ')}`, '', ...rows.flatMap(formatRow), '', verdict(rows, problems)]);
+  const offList = off.length ? `; off ${off.join(', ')}` : '';
+  print([title, `config  .claude/quality-gates.json: on ${on.map((c) => c.name).join(', ')}${offList}`, '', ...rows.flatMap(formatRow), '', verdict(rows, problems)]);
   return problems.length ? 1 : 0;
 }
 
@@ -91,19 +94,35 @@ export function formatRow(row) {
  * @returns {Promise<CheckRow[]>}
  */
 async function checkRows(on, repo) {
-  /** @type {Map<string, { need: Need, checks: string[] }>} */
-  const wanted = new Map();
-  for (const check of on) {
-    for (const need of NEEDS[check.name]) {
-      const entry = wanted.get(need.key) ?? { need, checks: [] };
-      entry.checks.push(check.name);
-      wanted.set(need.key, entry);
-    }
+  /** @type {Map<Row, string[]>} */
+  const checksOf = new Map();
+  for (const [check, rows] of await rowsByCheck(on, repo)) {
+    for (const row of rows) checksOf.set(row, [...(checksOf.get(row) ?? []), check]);
   }
-  /** @type {CheckRow[]} */
-  const rows = [];
-  for (const { need, checks } of wanted.values()) rows.push(...(await need.rows(repo)).map((row) => ({ ...row, for: checks })));
-  return rows;
+  return [...checksOf].map(([row, checks]) => ({ ...row, for: checks }));
+}
+
+/**
+ * Each check's tool rows, in the checks' order. A tool two checks need is looked at once, and both
+ * get the same row.
+ * @param {import('./run.mjs').Check[]} checks @param {Repo} repo
+ * @returns {Promise<Map<import('./config.mjs').CheckName, Row[]>>}
+ */
+export async function rowsByCheck(checks, repo) {
+  /** @type {Map<string, Row[]>} */
+  const byNeed = new Map();
+  /** @type {Map<import('./config.mjs').CheckName, Row[]>} */
+  const byCheck = new Map();
+  for (const check of checks) {
+    const rows = [];
+    for (const need of NEEDS[check.name]) {
+      const found = byNeed.get(need.key) ?? (await need.rows(repo));
+      byNeed.set(need.key, found);
+      rows.push(...found);
+    }
+    byCheck.set(check.name, rows);
+  }
+  return byCheck;
 }
 
 /** What each check would need, for a repo without a usable config. */

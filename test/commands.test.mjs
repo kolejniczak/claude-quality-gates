@@ -143,6 +143,7 @@ describe('the entry, run from the repo Claude works in', () => {
       stderr: '',
       stdout: [
         `quality-gates init in ${top}`,
+        'wrote .claude/quality-gates.json',
         'wrote .gitignore',
         'wrote .editorconfig',
         'wrote app/.config/dotnet-tools.json',

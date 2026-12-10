@@ -2,12 +2,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { planId } from '../runner/init/init.mjs';
-import { PINNED } from '../runner/pins.mjs';
+import { DOTNET_SDK_INSTALL, DOTNET_STRYKER_INSTALL, PINNED, npmAdd } from '../runner/pins.mjs';
 import { validate } from '../runner/json-schema.mjs';
 import { parseJson } from '../runner/json.mjs';
 import { AT_PIN, osvTool } from './support/fake-tools.mjs';
 import { makeRepo } from './support/git-repo.mjs';
-import { CLAUDE_LINE, FRESH_SETTINGS, previewId, runInit, WIRED_FILES } from './support/init-run.mjs';
+import { CHECKS_TITLE, CLAUDE_LINE, FRESH_SETTINGS, json, missing, NO_TOKEN, off, previewId, problem, runInit, section, WIRED_FILES } from './support/init-run.mjs';
 import { pathTools } from './support/path-tools.mjs';
 import { matching } from './support/match.mjs';
 
@@ -63,23 +63,13 @@ const EDITORCONFIG_MIXED = `${EDITORCONFIG_DOTNET}
 indent_size = 2
 `;
 
-const TEMPO_CONFIG = `{
-  "stacks": {
-    "dotnet": {
-      "paths": [
-        "connector"
-      ],
-      "solution": "connector/TempoConnector.slnx"
-    },
-    "python": {
-      "paths": [
-        "main.py",
-        "tempo"
-      ]
-    }
-  }
-}
-`;
+/** A config's checks block turning these checks off. @param {...string} names */
+const offChecks = (...names) => Object.fromEntries(names.map((name) => [name, { enabled: false }]));
+
+const TEMPO_CONFIG = json({
+  stacks: { dotnet: { paths: ['connector'], solution: 'connector/TempoConnector.slnx' }, python: { paths: ['main.py', 'tempo'] } },
+  checks: offChecks('dotnet-tests', 'crap', 'jscpd', 'gitleaks', 'codescene', 'stryker-net'),
+});
 
 const TEMPO_CLAUDE = '# tempo\n\n- Run the connector tests with dotnet test.\n';
 
@@ -160,25 +150,41 @@ const created = (path, content) => {
   return ['--- /dev/null', `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)];
 };
 
-/** The global-tools section when only osv-scanner is on PATH. */
-const ONLY_OSV = [
-  'global tools',
-  '  MISSING gitleaks: pinned 8.30.1, found not found',
-  `          install: ${PINNED.gitleaks.install}`,
-  '  OK      osv-scanner: pinned 2.7.1, found 2.7.1',
-  '  MISSING semgrep: pinned 1.185.0, found not found',
-  `          install: ${PINNED.semgrep.install}`,
-  '  MISSING cs: pinned 1.0.58, found not found',
-  `          install: ${PINNED.cs.install}`,
+const NO_DOTNET = problem('dotnet not found (pinned any version (global.json pins the SDK))', `install: ${DOTNET_SDK_INSTALL}`);
+const NO_DOTNET_TESTS = problem('it reads the coverage of dotnet-tests, which is off');
+/** An npm package that site's and web's lock files do not have. @param {string} name */
+const notLocked = (name) => ['site', 'web'].flatMap((dir) => problem(`${name} in ${dir} not found (pinned none (not in package-lock.json))`, `install: ${npmAdd(name, dir)}`));
+
+/** The checks section of tempoRepo when only osv-scanner is on PATH. */
+const TEMPO_CHECKS = [
+  CHECKS_TITLE,
+  '  on   osv-scanner',
+  ...off('dotnet-tests', NO_DOTNET),
+  ...off('crap', NO_DOTNET_TESTS),
+  ...off('jscpd', missing('jscpd')),
+  ...off('gitleaks', missing('gitleaks')),
+  ...off('codescene', missing('cs'), NO_TOKEN),
+  ...off('stryker-net', NO_DOTNET),
 ];
 
-/** The global-tools section when every global tool is on PATH at its pin. */
-const ALL_GLOBAL = [
-  'global tools',
-  '  OK      gitleaks: pinned 8.30.1, found 8.30.1',
-  '  OK      osv-scanner: pinned 2.7.1, found 2.7.1',
-  '  OK      semgrep: pinned 1.185.0, found 1.185.0',
-  '  OK      cs: pinned 1.0.58, found 1.0.58',
+/**
+ * The checks section of mixedRepo when every global tool is on PATH (jscpd aside) and no npm package
+ * is locked: before the apply, its tool manifest pins another Stryker.NET.
+ * @param {string[]} [stryker] what the manifest's Stryker.NET adds to keeping stryker-net off
+ */
+const mixedChecks = (stryker = problem('dotnet-stryker found 4.8.0 in .config/dotnet-tools.json, pinned 5.0.0', `install: ${DOTNET_STRYKER_INSTALL}`)) => [
+  CHECKS_TITLE,
+  '  on   prettier, gitleaks, semgrep, osv-scanner',
+  ...off('dotnet-tests', NO_DOTNET),
+  ...off('crap', NO_DOTNET_TESTS),
+  ...off('tsc', notLocked('typescript')),
+  ...off('eslint', notLocked('eslint')),
+  ...off('vitest', notLocked('vitest'), notLocked('@vitest/coverage-istanbul')),
+  ...off('ts-crap', notLocked('@typescript-eslint/typescript-estree'), problem('it reads the coverage of vitest, which is off')),
+  ...off('jscpd', missing('jscpd')),
+  ...off('codescene', NO_TOKEN),
+  ...off('stryker-net', NO_DOTNET, stryker),
+  ...off('stryker-js', notLocked('@stryker-mutator/core'), notLocked('@stryker-mutator/vitest-runner'), problem('it runs the tests with vitest, which is off')),
 ];
 
 /** @param {string} root @param {string} path */
@@ -199,7 +205,7 @@ describe('init on a repo shaped like tempo', () => {
       '  python      main.py, tempo: not gated (no recipe)',
       '',
       'changes',
-      "  create  .claude/quality-gates.json: the gates' config, for the stacks above",
+      "  create  .claude/quality-gates.json: the gates' config, for the stacks above and the checks below",
       '  modify  .gitignore: un-ignore the committed .claude files; ignore .metrics/',
       '  create  .editorconfig: the shared .editorconfig',
       ...wiringChanges('modify'),
@@ -238,7 +244,7 @@ describe('init on a repo shaped like tempo', () => {
       ' - Run the connector tests with dotnet test.',
       `+${CLAUDE_LINE}`,
       '',
-      ...ONLY_OSV,
+      ...TEMPO_CHECKS,
       '',
       'OSV adoption (proposed): nothing is added to osv-scanner.toml',
       '  scanned . with no exceptions on 2026-11-23',
@@ -345,31 +351,18 @@ function mixedRepo() {
   repo.write('api/Api.sln', '\n');
   repo.write('.config/dotnet-tools.json', OLD_MANIFEST);
   repo.write('web/package.json', '{\n\t"name": "web",\n\t"private": true,\n\t"devDependencies": {\n\t\t"vitest": "5.1.0"\n\t}\n}\n');
-  repo.write('web/package-lock.json', '{}\n');
+  repo.write('web/package-lock.json', '{"lockfileVersion":3,"packages":{"":{}}}\n');
   repo.write('site/package.json', '{"name":"site","dependencies":{"jscpd":"4.0.0"}}');
-  repo.write('site/package-lock.json', '{}\n');
+  repo.write('site/package-lock.json', '{"lockfileVersion":3,"packages":{"":{}}}\n');
   repo.write('tools/package.json', '{}\n');
   repo.commitAll('base');
   return repo;
 }
 
-const MIXED_CONFIG = `{
-  "stacks": {
-    "dotnet": {
-      "paths": [
-        "api"
-      ],
-      "solution": "api/Api.sln"
-    },
-    "typescript": {
-      "paths": [
-        "site",
-        "web"
-      ]
-    }
-  }
-}
-`;
+const MIXED_CONFIG = json({
+  stacks: { dotnet: { paths: ['api'], solution: 'api/Api.sln' }, typescript: { paths: ['site', 'web'] } },
+  checks: offChecks('dotnet-tests', 'crap', 'tsc', 'eslint', 'vitest', 'ts-crap', 'jscpd', 'codescene', 'stryker-net', 'stryker-js'),
+});
 
 /** Every file init writes in mixedRepo, with its content: [path, content]. */
 const MIXED_FILES = [
@@ -405,7 +398,7 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
       '  typescript  site, web',
       '',
       'changes',
-      "  create  .claude/quality-gates.json: the gates' config, for the stacks above",
+      "  create  .claude/quality-gates.json: the gates' config, for the stacks above and the checks below",
       '  modify  .gitignore: ignore .metrics/',
       '  create  .editorconfig: the shared .editorconfig',
       '  modify  .config/dotnet-tools.json: pin dotnet-stryker 5.0.0, dotnet-reportgenerator-globaltool 5.5.11; then run dotnet tool restore',
@@ -482,7 +475,7 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
       'notes',
       '  tools has a package.json but no package-lock.json: not a TypeScript stack',
       '',
-      ...ALL_GLOBAL,
+      ...mixedChecks(),
       '',
       'OSV adoption (proposed): nothing is added to osv-scanner.toml',
       '  scanned . with no exceptions on 2026-11-23',
@@ -518,7 +511,7 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
       'notes',
       '  tools has a package.json but no package-lock.json: not a TypeScript stack',
       '',
-      ...ALL_GLOBAL,
+      ...mixedChecks([]),
       '',
       'OSV adoption (proposed): nothing is added to osv-scanner.toml',
       '  scanned . with no exceptions on 2026-11-23',
@@ -526,14 +519,6 @@ describe('init on a repo with TypeScript packages and an old tool manifest', () 
     ]);
   });
 });
-
-/** The lines of one section of init's output: its title line up to the next blank line. @param {string[]} out @param {string} title */
-function section(out, title) {
-  const start = out.indexOf(title);
-  if (start < 0) throw new Error(`no ${title} section in:\n${out.join('\n')}`);
-  const end = out.indexOf('', start);
-  return out.slice(start, end < 0 ? undefined : end);
-}
 
 /** Preview, then apply the preview's id; the apply's output. @param {{ root: string }} repo @param {string} bin */
 async function previewAndApply(repo, bin) {
@@ -569,7 +554,7 @@ describe('init where the repo has some of it already', () => {
     const { out } = await runInit(repo, allTools());
     expect(section(out, 'changes')).toEqual([
       'changes',
-      "  create  .claude/quality-gates.json: the gates' config, for the stacks above",
+      "  create  .claude/quality-gates.json: the gates' config, for the stacks above and the checks below",
       '  create  .gitignore: ignore .metrics/',
       '  create  .config/dotnet-tools.json: pin dotnet-stryker 5.0.0, dotnet-reportgenerator-globaltool 5.5.11; then run dotnet tool restore',
       ...wiringChanges('create'),
@@ -631,7 +616,7 @@ describe('init where the repo has some of it already', () => {
     },
   ])('$name', async ({ gitignore, notes }) => {
     const { out } = await runInit(setUpRepo({ '.gitignore': gitignore }), allTools());
-    expect(section(out, 'changes')).toEqual(['changes', "  create  .claude/quality-gates.json: the gates' config, for the stacks above"]);
+    expect(section(out, 'changes')).toEqual(['changes', "  create  .claude/quality-gates.json: the gates' config, for the stacks above and the checks below"]);
     expect(section(out, 'notes')).toEqual(['notes', ...notes]);
   });
 });
@@ -743,7 +728,7 @@ describe('the OSV adoption inventory', () => {
 describe('init refuses or holds back', () => {
   test('--apply with an id that is not the current plan writes nothing and shows the preview again', async () => {
     const repo = tempoRepo();
-    const { code, out } = await runInit(repo, allTools(), { apply: '0123456789ab' });
+    const { code, out } = await runInit(repo, pathTools({ 'osv-scanner': osvTool() }), { apply: '0123456789ab' });
     expect(code).toBe(1);
     expect(out.slice(0, 3)).toEqual([
       '--apply 0123456789ab does not match the changes init plans now: nothing is written. Check this preview and apply its id.',
@@ -767,7 +752,7 @@ describe('init refuses or holds back', () => {
       'notes',
       '  .claude/quality-gates.json is kept, but it does not load, so init works from the detected stacks: .claude/quality-gates.json does not match the schema:\n  /stacks: needs at least 1 property',
       '',
-      'global tools',
+      CHECKS_TITLE,
     ]);
     expect(read(repo.root, '.claude/quality-gates.json')).toBe('{"stacks":{}}\n');
   });
