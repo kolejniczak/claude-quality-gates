@@ -12,11 +12,11 @@ const NO_PACKAGES = 128;
  * @typedef {import('../run.mjs').Finding} Finding
  * @typedef {import('../run.mjs').Outcome} Outcome
  * @typedef {import('../config.mjs').Config['checks']['osv-scanner']} OsvPolicy
- * @typedef {{ problems: Finding[], exceptions: import('./osv-exceptions.mjs').Exception[] }} Audit
+ * @typedef {ReturnType<typeof auditExceptions>} Audit
  */
 
 /** @type {Audit} */
-const NO_AUDIT = { problems: [], exceptions: [] };
+const NO_AUDIT = { problems: [], exceptions: [], expiring: [] };
 
 /**
  * The audit of the config file, or the ERROR when it cannot be read.
@@ -77,8 +77,13 @@ export const osvScanner = {
     const hasConfig = existsSync(configFile);
     const audit = hasConfig ? readAudit(configFile, policy.config, ctx.now()) : NO_AUDIT;
     if ('status' in audit) return audit;
-    const outcome = await toolStep(ctx, 'osv-scanner', (step) => scan(step, policy, usedConfig(ctx.outDir, hasConfig ? configFile : null), audit.problems));
-    return { ...outcome, details: { config: hasConfig ? policy.config : null, exceptions: audit.exceptions } };
+    // The whole-repo run (the scheduled audit) fails on an exception about to expire; the
+    // change-scoped gates only note it, so it blocks no commit before it has expired.
+    const whole = ctx.scope.via === 'whole';
+    const problems = whole ? [...audit.problems, ...audit.expiring] : audit.problems;
+    const outcome = await toolStep(ctx, 'osv-scanner', (step) => scan(step, policy, usedConfig(ctx.outDir, hasConfig ? configFile : null), problems));
+    const notes = whole ? [] : audit.expiring.map((f) => f.message);
+    return { ...outcome, ...(notes.length ? { notes } : {}), details: { config: hasConfig ? policy.config : null, exceptions: audit.exceptions } };
   },
 };
 

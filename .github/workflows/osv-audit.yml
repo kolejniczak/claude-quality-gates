@@ -1,0 +1,37 @@
+# Runs the osv-scanner check on the whole repo, weekly and on demand. The commit and push gates
+# run it only when a lockfile changes, so an advisory published against an unchanged lockfile
+# would go unnoticed; this run catches it. It fails on any advisory not in osv-scanner.toml, and
+# on any exception there that expires within 14 days, before it starts blocking commits.
+# Target repos copy this workflow from the README, "Scheduled OSV audit".
+name: osv-audit
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OSV_SCANNER_VERSION: 2.7.1
+  OSV_SCANNER_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+
+jobs:
+  osv-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install the pinned osv-scanner
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL -o "$bin/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  $bin/osv-scanner" | sha256sum -c -
+          chmod +x "$bin/osv-scanner"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Whole-repo OSV audit
+        run: node runner/cli.mjs --mode manual --whole --only osv-scanner --require osv-scanner
