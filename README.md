@@ -484,14 +484,17 @@ the whole repo, so a CI workflow does that weekly and on demand:
     node runner/cli.mjs --mode manual --whole --only osv-scanner --require osv-scanner
 
 It fails on any advisory not in `osv-scanner.toml`, on any entry there that expired, and on any
-entry that expires within 14 days. GitHub emails the workflow's owner when a scheduled run fails.
+entry that expires within 14 days. A failed scheduled run notifies the user who last changed the
+workflow's `schedule`. In a public repo, GitHub pauses scheduled workflows after 60 days with no
+repository activity; re-enable it from the Actions tab.
 This repo runs it as [`.github/workflows/osv-audit.yml`](.github/workflows/osv-audit.yml).
 
 **Recipe for a target repo.** Copy this to `.github/workflows/osv-audit.yml`. It needs the
 repo's committed `.claude/quality-gates.json` (from `init`). Set `QUALITY_GATES_REF` to the
-plugin release you installed, and keep the osv-scanner version and checksum to the ones that
-release pins (`runner/pins.mjs`, and its own `osv-audit.yml`). The plugin goes in `RUNNER_TEMP`,
-outside the checkout, so osv-scanner doesn't scan the plugin's own lockfile.
+plugin release you installed (v0.2.0 is the first with this audit). Take the osv-scanner version
+from that release's `runner/pins.mjs`, and the checksum from that release's `osv-audit.yml`,
+which has it from osv-scanner's `osv-scanner_SHA256SUMS` release file. The plugin goes in
+`RUNNER_TEMP`, outside the checkout, so osv-scanner doesn't scan the plugin's own lockfile.
 
 ```yaml
 name: osv-audit

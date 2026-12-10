@@ -8,10 +8,11 @@ import { isObject } from '../json.mjs';
 
 const NO_PACKAGE = 'names no affected package (add a "# package: <name>" comment to the entry)';
 const PACKAGE_WIDE = 'ignores every advisory of the package; list each advisory under [[IgnoredVulns]]';
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** A day, in milliseconds. */
+export const DAY_MS = 86_400_000;
 
 /** An exception that ends within this many days of today is expiring. */
-export const EXPIRING_WITHIN_DAYS = 14;
+const EXPIRING_WITHIN_DAYS = 14;
 
 /** `value` when it is a string, else `fallback`. @param {unknown} value @param {string} fallback */
 const stringOr = (value, fallback) => (typeof value === 'string' ? value : fallback);
@@ -50,6 +51,9 @@ function daysToEnd(entry, midnight) {
   const days = Math.floor((until.date.getTime() - midnight) / DAY_MS);
   return days <= EXPIRING_WITHIN_DAYS ? days : undefined;
 }
+
+/** @param {string} until @param {number} days */
+const expiringMessage = (until, days) => `expires on ${until.slice(0, 10)}, ${days} days from today: fix it or renew the exception with a fresh review`;
 
 /**
  * The problems with one IgnoredVulns entry, in the order they are reported.
@@ -113,11 +117,12 @@ export function auditExceptions(text, file, today) {
   for (const entry of tables(data, 'IgnoredVulns', addProblem)) {
     const id = stringOr(entry.id, '');
     const pkg = packageNote(parsed.commentsOf.get(entry) ?? []);
-    for (const message of ignoredVulnProblems(entry, id, pkg, midnight)) addProblem(`IgnoredVulns ${id || '(no id)'}`, message);
+    const label = `IgnoredVulns ${id || '(no id)'}`;
+    for (const message of ignoredVulnProblems(entry, id, pkg, midnight)) addProblem(label, message);
     const exception = toException(entry, id, pkg);
     exceptions.push(exception);
     const days = daysToEnd(entry, midnight);
-    if (days !== undefined) expiring.push({ file, message: `IgnoredVulns ${id || '(no id)'}: expires on ${exception.effectiveUntil.slice(0, 10)}, ${days} days from today: fix it or renew the exception with a fresh review` });
+    if (days !== undefined) expiring.push({ file, message: `${label}: ${expiringMessage(exception.effectiveUntil, days)}` });
   }
   for (const entry of tables(data, 'PackageOverrides', addProblem).filter(ignoresAll)) {
     addProblem(`PackageOverrides ${stringOr(entry.name, '(no name)')}`, PACKAGE_WIDE);

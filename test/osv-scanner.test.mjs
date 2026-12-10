@@ -234,10 +234,15 @@ ignore = true
     { name: 'today', date: '2026-11-17', days: 0 },
     { name: 'later today, as a date-time', date: '2026-11-17T20:00:00Z', days: 0 },
     { name: '14 days from today', date: '2026-12-01', days: 14 },
-    { name: '15 days from today', date: '2026-12-02', days: null },
-    { name: 'yesterday (expired: a problem instead)', date: '2026-11-16', days: null },
-  ])('an exception that ends $name is expiring when it ends within 14 days', ({ date, days }) => {
+  ])('an exception that ends $name is expiring', ({ date, days }) => {
     const message = `IgnoredVulns X: expires on ${date.slice(0, 10)}, ${days} days from today: fix it or renew the exception with a fresh review`;
-    expect(auditExceptions(entryUntil(date), FILE, lateToday).expiring).toEqual(days === null ? [] : [{ file: FILE, message }]);
+    expect(auditExceptions(entryUntil(date), FILE, lateToday).expiring).toEqual([{ file: FILE, message }]);
+  });
+
+  test.each([
+    { name: '15 days from today', date: '2026-12-02' },
+    { name: 'yesterday (expired: a problem instead)', date: '2026-11-16' },
+  ])('an exception that ends $name is not expiring', ({ date }) => {
+    expect(auditExceptions(entryUntil(date), FILE, lateToday).expiring).toEqual([]);
   });
 });
