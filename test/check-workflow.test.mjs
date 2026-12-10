@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 
-// CI runs the repo's one check command on every platform the README says is tested. The owner
-// develops on Windows; public users also run Linux and macOS.
+// CI runs the repo's one check command on Linux, macOS and Windows: the owner develops on Windows,
+// and public users also run the other two.
 
 const WORKFLOW = readFileSync(new URL('../.github/workflows/check.yml', import.meta.url), 'utf8');
 
