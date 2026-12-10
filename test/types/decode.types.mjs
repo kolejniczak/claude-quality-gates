@@ -70,7 +70,7 @@ export const semgrepMisuse = (report) => {
 // The second reader: the mutation report's file-keyed record, against its old typedefs.
 /** @typedef {import('../../runner/mutation/report.mjs').MutationReport} MutationReport */
 /** @typedef {{ line: number, column: number }} Position */
-/** @typedef {{ id: string, status: string, mutatorName: string, replacement?: string, location: { start: Position, end: Position } }} OldMutant */
+/** @typedef {{ id: string, status: string, mutatorName: string, location: { start: Position, end: Position } }} OldMutant */
 
 /** @type {Equal<MutationReport, { thresholds?: { high?: number, low?: number }, files: Record<string, { mutants?: OldMutant[] }> }>} */
 export const mutationReport = true;

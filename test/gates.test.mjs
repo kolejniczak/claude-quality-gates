@@ -294,7 +294,7 @@ reason = "old key"
 id = "GHSA-cccc"
 # package: NuGet/Lapsed
 effectiveUntil = 2026-11-16
-reason = "was temporary"
+reason = "was short-lived"
 
 [[PackageOverrides]]
 name = "Legacy.Lib"
