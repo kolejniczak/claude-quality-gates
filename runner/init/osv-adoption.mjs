@@ -9,7 +9,7 @@ import { decodeOrThrow, listOf, optional, shape, string } from '../decode.mjs';
 import { errorMessage, findOnPath, runTool, ToolMissingError } from '../exec.mjs';
 import { PINNED } from '../pins.mjs';
 import { parseJson } from '../json.mjs';
-import { auditExceptions } from '../checks/osv-exceptions.mjs';
+import { DAY_MS, auditExceptions } from '../checks/osv-exceptions.mjs';
 import { readText } from './text-file.mjs';
 
 const VULNS_FOUND = 1;
@@ -17,7 +17,6 @@ const SCANNED = [0, VULNS_FOUND];
 const NO_PACKAGES = 128;
 const TIMEOUT_MS = 600_000;
 const MAX_DAYS = 90;
-const DAY_MS = 86_400_000;
 
 const TITLE = 'OSV adoption (proposed): nothing is added to osv-scanner.toml';
 

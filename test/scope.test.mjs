@@ -417,3 +417,16 @@ describe('manual scope with no base: the whole history against the empty tree', 
     });
   });
 });
+
+describe('manual scope with --whole', () => {
+  test('starts at the root whatever the base branch, and says it is whole, unlike the no-base fallback', () => {
+    const repo = baseRepo();
+    const head = repo.git('rev-parse', 'HEAD');
+    const scope = resolveScope({ repoRoot: repo.root, mode: 'manual', gatedPaths: GATED, baseBranch: 'main', whole: true });
+    expect({ via: scope.via, description: scope.description, commits: scope.commits }).toEqual({
+      via: 'whole',
+      description: `manual: whole repo, root..${head.slice(0, 12)}, 1 commit, 2 files`,
+      commits: { base: null, head, count: 1 },
+    });
+  });
+});

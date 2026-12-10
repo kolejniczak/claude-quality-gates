@@ -15,6 +15,15 @@ export function pathEnv(...dirs) {
 }
 
 /**
+ * pathEnv without CS_ACCESS_TOKEN, whatever this process has: CodeScene is not logged in.
+ * @param {...string} dirs
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function tokenlessEnv(...dirs) {
+  return Object.fromEntries(Object.entries(pathEnv(...dirs)).filter(([key]) => key !== 'CS_ACCESS_TOKEN'));
+}
+
+/**
  * A temp folder holding one launcher per tool, each running a Node script with the tool's body
  * (which sees `args`, `arg(flag)`, `fs` and `path`). The launcher is a .cmd on Windows, a shell
  * script elsewhere.

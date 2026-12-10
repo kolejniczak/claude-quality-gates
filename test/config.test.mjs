@@ -24,7 +24,7 @@ describe('loadConfig', () => {
     expect(config.outputDir).toBe('.metrics/quality-gates');
     expect(config.criticalPaths).toEqual(['**']);
     expect(config.stacks.dotnet?.excludeAssemblies).toEqual(['*.Tests']);
-    expect(config.checks.crap).toEqual({ required: true, runOn: ['push', 'manual'], timeoutSeconds: 60, limit: 10 });
+    expect(config.checks.crap).toEqual({ enabled: true, required: true, runOn: ['push', 'manual'], timeoutSeconds: 60, limit: 10 });
     expect(config.checks['dotnet-tests']).toMatchObject({ required: true, runOn: ['commit', 'push', 'manual'] });
     expect(config.checks.gitleaks.runOn).toEqual(['commit', 'push', 'manual']);
     expect(config.checks['osv-scanner']).toMatchObject({ config: 'osv-scanner.toml', paths: ['.'] });
@@ -70,6 +70,11 @@ describe('loadConfig', () => {
     );
     expect(config.checks.crap).toMatchObject({ limit: 8, required: false, runOn: ['push', 'manual'] });
     expect(config.checks.jscpd.paths).toEqual(['connector/src']);
+  });
+
+  test('keeps a check the repo turns off', () => {
+    const { config } = loadConfig(repoWith({ ...minimal, checks: { gitleaks: { enabled: false } } }));
+    expect(config.checks.gitleaks).toEqual({ enabled: false, required: true, runOn: ['commit', 'push', 'manual'], timeoutSeconds: 300 });
   });
 
   test('is a ConfigError naming the file when it is missing', () => {
