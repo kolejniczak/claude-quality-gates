@@ -381,7 +381,7 @@ describe('evaluateCrap: merging reports', () => {
   test('drops a class outside the repo root before reading its methods', () => {
     // The outside class's method has no complexity: it would be ERROR if the class were read.
     const report = cobertura('r.cobertura.xml', [
-      { filename: 'D:\\elsewhere\\src\\Demo.Core\\Calc.cs', methods: [{ name: 'Outside', lines: [[10, 1]] }] },
+      { filename: 'E:\\elsewhere\\src\\Demo.Core\\Calc.cs', methods: [{ name: 'Outside', lines: [[10, 1]] }] },
       { methods: [{ name: 'Inside', complexity: 1, lines: [[20, 1]] }] },
     ]);
     const result = run({ reports: [report] });

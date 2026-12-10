@@ -16,7 +16,7 @@ function repoWith(content) {
   return root;
 }
 
-const minimal = { stacks: { dotnet: { paths: ['connector'], solution: 'connector/App.slnx' } } };
+const minimal = { stacks: { dotnet: { paths: ['backend'], solution: 'backend/App.slnx' } } };
 
 describe('loadConfig', () => {
   test('fills per-check policy defaults', () => {
@@ -28,7 +28,7 @@ describe('loadConfig', () => {
     expect(config.checks['dotnet-tests']).toMatchObject({ required: true, runOn: ['commit', 'push', 'manual'] });
     expect(config.checks.gitleaks.runOn).toEqual(['commit', 'push', 'manual']);
     expect(config.checks['osv-scanner']).toMatchObject({ config: 'osv-scanner.toml', paths: ['.'] });
-    expect(config.checks.jscpd).toMatchObject({ paths: ['connector'], ignore: ['**/bin/**', '**/obj/**', '**/node_modules/**', '**/dist/**', '**/coverage/**'] });
+    expect(config.checks.jscpd).toMatchObject({ paths: ['backend'], ignore: ['**/bin/**', '**/obj/**', '**/node_modules/**', '**/dist/**', '**/coverage/**'] });
   });
 
   test('gates TypeScript packages; TS CRAP blocks now that its proof of concept passed', () => {
@@ -66,10 +66,10 @@ describe('loadConfig', () => {
 
   test('keeps what the repo sets over the defaults', () => {
     const { config } = loadConfig(
-      repoWith({ ...minimal, checks: { crap: { limit: 8, required: false }, jscpd: { paths: ['connector/src'] } } }),
+      repoWith({ ...minimal, checks: { crap: { limit: 8, required: false }, jscpd: { paths: ['backend/src'] } } }),
     );
     expect(config.checks.crap).toMatchObject({ limit: 8, required: false, runOn: ['push', 'manual'] });
-    expect(config.checks.jscpd.paths).toEqual(['connector/src']);
+    expect(config.checks.jscpd.paths).toEqual(['backend/src']);
   });
 
   test('keeps a check the repo turns off', () => {
@@ -179,8 +179,8 @@ describe('loadConfig', () => {
   });
 
   test('criticalPaths take repo-relative globs', () => {
-    const { config } = loadConfig(repoWith({ ...minimal, criticalPaths: ['connector/src/**', 'connector/*.cs', 'src/a?.ts'] }));
-    expect(config.criticalPaths).toEqual(['connector/src/**', 'connector/*.cs', 'src/a?.ts']);
+    const { config } = loadConfig(repoWith({ ...minimal, criticalPaths: ['backend/src/**', 'backend/*.cs', 'src/a?.ts'] }));
+    expect(config.criticalPaths).toEqual(['backend/src/**', 'backend/*.cs', 'src/a?.ts']);
     expect(() => loadConfig(repoWith({ ...minimal, criticalPaths: ['../**'] }))).toThrow(
       '/criticalPaths/0: "../**" is not allowed: a repo-relative glob',
     );

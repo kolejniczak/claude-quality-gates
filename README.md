@@ -382,9 +382,6 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   - A suppression fails without a known mutator name or a reason, and with `all`. Stryker.NET
     silently reads an unknown name as `Statement`.
   - New suppressions (on changed lines) are listed in every result.
-- **Parity.** `node tools/mutation-parity.mjs logs <metricsDir>` compares the runner's counts
-  with Stryker's own log summaries. `node tools/mutation-parity.mjs runs <old> <new>` compares
-  two reports mutant by mutant for files whose source is identical.
 
 ## CodeScene (`codescene`)
 

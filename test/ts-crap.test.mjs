@@ -12,7 +12,7 @@ const source = readFileSync(new URL('src/fixture.tsx', dir), 'utf8');
  * Real Istanbul output from Vitest for the same source, from both of Vite's transforms. They differ
  * in where an arrow function's declaration sits and in class fields (esbuild moves them into a
  * synthetic constructor; oxc keeps them), so every hand-calculated number is checked on each.
- * - esbuild: Vitest 3.2.7 (Vite 7), as cebularz2's Vitest 2 uses.
+ * - esbuild: Vitest 3.2.7 (Vite 7), the transform Vitest 2 uses.
  * - oxc: Vitest 5.1 (Vite 8); tools/ts-crap-fixture.mjs regenerates it with this repo's Vitest.
  */
 const FIXTURES = /** @type {const} */ (['esbuild', 'oxc']);
