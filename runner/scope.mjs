@@ -12,7 +12,7 @@ export class ScopeError extends Error {}
  * @typedef {'all' | number[]} FileChange
  * @typedef {{
  *   mode: import('./config.mjs').Mode,
- *   via: 'index' | 'upstream' | 'merge-base' | 'base-override' | 'root',
+ *   via: 'index' | 'upstream' | 'merge-base' | 'base-override' | 'root' | 'whole',
  *   description: string,
  *   stateId: string,
  *   commits: { base: string | null, head: string, count: number } | null,
@@ -111,7 +111,7 @@ function pushScope(input) {
  * @returns {From}
  */
 function chooseFrom(repoRoot, head, { baseBranch, base, whole }) {
-  if (whole) return { base: null, via: 'root', label: 'whole repo' };
+  if (whole) return { base: null, via: 'whole', label: 'whole repo' };
   if (base !== undefined) return baseOverride(repoRoot, head, base);
   return upstreamBase(repoRoot, head) ?? branchBase(repoRoot, head, baseBranch) ?? {
     base: null,
