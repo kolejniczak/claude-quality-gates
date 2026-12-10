@@ -2,15 +2,14 @@
 
 The engine of the `quality-gates` Claude Code plugin: a Node runner (ESM, Node 24, zero runtime
 dependencies) that runs a repo's quality gates and reports each one as `PASS`, `FAIL`, `ERROR` or
-`SKIP`. The design is in tempo's `.scratch/shared-quality-gates/spec.md`.
+`SKIP`.
 
 **Status: phase 3, ready to release as `0.1.0`.** This repo is both the plugin
 (`.claude-plugin/plugin.json`) and its marketplace (`.claude-plugin/marketplace.json`). The plugin
 gates Claude's `git commit` and `git push` through the runner, ships the `/quality-gates:*`
 commands and the principles skill, and `init` installs a guard that blocks Claude's commits
-while the plugin is missing. The gates are switched on in tempo (branch `quality-gates/switch-on`)
-and in this repo. How to run it on each repo: [docs/running-on-tempo.md](docs/running-on-tempo.md),
-[docs/running-on-cebularz2.md](docs/running-on-cebularz2.md).
+while the plugin is missing. The gates are switched on in this repo. What the engine was proven
+on before the release: [docs/proven-on.md](docs/proven-on.md).
 
 ## Install the plugin (first time, from a terminal)
 
@@ -72,24 +71,24 @@ untracked or uncommitted state; put each change back before the next.
 
 1. **Clean install.** In PowerShell, `$env:CLAUDE_CONFIG_DIR = "$env:TEMP\qg-clean-profile"` (a
    new, empty folder), log in, then follow "Install the plugin" above in a throwaway clone of
-   tempo's `quality-gates/switch-on` branch. `claude plugin list --json` there shows
+   a gated test repo. `claude plugin list --json` there shows
    `quality-gates@claude-quality-gates` at `0.1.0`, enabled, and no `readFromFolder`.
 2. **Retire the local test install** (back on the real profile). The folder marketplace from
    tickets 09 and 10 has the same name as the GitHub one and wins over it, so remove it:
    `claude plugin uninstall quality-gates@claude-quality-gates --scope local` in
-   `C:\src\claude-quality-gates-p3-10` (if that worktree still exists), then
+   the folder that marketplace points to (if it still exists), then
    `claude plugin marketplace remove claude-quality-gates` **from a folder outside any gated
    repo**: run inside one, it also deletes that repo's committed `extraKnownMarketplaces` and
    `enabledPlugins` entries from `.claude/settings.json` (seen in ticket 10; check
    `git status` after). Add the GitHub marketplace and
-   install with `--scope local` in `C:\src\tempo-p3-09` and in this repo's main checkout, as in
+   install with `--scope local` in the gated test repo and in this repo's main checkout, as in
    "Install the plugin".
-3. **tempo pins `v0.1.0`.** In `C:\src\tempo-p3-09` (branch `quality-gates/switch-on`), run
+3. **The test repo pins `v0.1.0`.** In the gated test repo, run
    `/quality-gates:init` with no `--ref`. The preview moves the pin from `c99705de…` to
    `ref: v0.1.0` and the guard to `--expect-version 0.1.0`; apply and commit it with the owner's
    OK. A new session there is quiet (the guard prints nothing), and a commit is gated (it prints
    its scope and checks).
-4. **NOT active, four ways**, in that tempo worktree. Each gives "quality gates NOT active in
+4. **NOT active, four ways**, in that test repo. Each gives "quality gates NOT active in
    this repo" at session start, and Claude's `git commit` and `git push` are blocked
    (`quality-gates guard blocked this command.`):
    - a wrong `ref`: `.claude/settings.json`'s marketplace `ref` set to `v0.0.9`;
@@ -105,7 +104,7 @@ untracked or uncommitted state; put each change back before the next.
 
 ```sh
 node runner/cli.mjs --mode manual --report-only            # from inside the repo to check
-node runner/cli.mjs --mode manual --base origin/main --repo C:/src/tempo --report-only
+node runner/cli.mjs --mode manual --base origin/main --repo ../other-repo --report-only
 node runner/cli.mjs --mode manual --whole --report-only    # every file in the repo
 node runner/cli.mjs --mode commit --only gitleaks
 node runner/cli.mjs mutate                                 # critical-path files changed in scope
@@ -300,8 +299,9 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
 
 - **Complexity.** It is 1 plus each decision point in the function's own code. Nested functions
   are their own units. The decision points are `if`, `?:`, `case`, the loops, `catch`, `&&`,
-  `||`, `??`, the logical assignments, default parameters and `?.`. On cebularz2 this equals
-  ESLint's `complexity` rule for all 246 functions.
+  `||`, `??`, the logical assignments, default parameters and `?.`. On a React frontend this
+  equals ESLint's `complexity` rule for all 246 functions
+  ([proven-on.md](docs/proven-on.md#typescript-crap-matches-eslint)).
 - **Coverage.** Each Istanbul statement is assigned to the innermost function whose range contains
   its **start**. Vitest's source maps keep starts exact, but ends are only roughly right: often
   `null`, or a few columns off. So an end is checked by line only. A statement that spans a whole
@@ -368,8 +368,8 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
   - With zero mutants, StrykerJS still starts its dry run and stops without a report. Its
     "Instrumented N source file(s) with 0 mutant(s)" line makes that a SKIP.
   - `sandbox: "repo"` handles tests that import files outside the package. See
-    [running-on-cebularz2.md](docs/running-on-cebularz2.md#4-the-proof-branch).
-- **Results**, per the spec's table:
+    [proven-on.md](docs/proven-on.md#strykerjs).
+- **Results:**
   - zero evaluated mutants is `SKIP`, with the file count;
   - a survivor or a no-coverage mutant is `FAIL`;
   - a report whose thresholds are not 100/100 is `ERROR`;
@@ -440,8 +440,8 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
 - The same prefix without a status (`could not reach CodeScene servers`, SSL errors) is a network
   problem, and `ERROR`, like any other cs error.
 - None of this cs behaviour is in CodeScene's docs. It comes from CodeScene's own MCP server,
-  which wraps cs, and was checked against real cs 1.0.58 on tempo on 2026-11-23
-  ([running-on-tempo.md](docs/running-on-tempo.md), section 7).
+  which wraps cs, and was checked against real cs 1.0.58 on a private repo on 2026-11-23
+  ([proven-on.md](docs/proven-on.md#codescene-against-the-real-cs)).
 
 ## Semgrep (`semgrep`)
 
