@@ -2,6 +2,7 @@
   "name": "claude-quality-gates",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Quality gates engine for the quality-gates Claude Code plugin",
   "type": "module",
   "engines": {
