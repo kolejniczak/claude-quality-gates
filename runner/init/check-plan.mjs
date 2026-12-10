@@ -9,6 +9,7 @@ import { CONFIG_PATH } from '../config.mjs';
 import { rowsByCheck } from '../doctor.mjs';
 import { isObject } from '../json.mjs';
 import { CHECKS } from '../run.mjs';
+import { deleteIn, setIn } from './json-text.mjs';
 import { jsonLike } from './text-file.mjs';
 
 /** The title of the preview's checks section. */
@@ -93,11 +94,21 @@ export function configPlan(current, stacks, states) {
     const after = jsonLike(null, withStates({ stacks }, states).value);
     return { changes: [{ path: CONFIG_PATH, before: null, after, why: "the gates' config, for the stacks above and the checks below" }], notes: [] };
   }
-  const { value, on, off } = withStates(current.raw, states);
+  const { on, off } = withStates(current.raw, states);
   if (!on.length && !off.length) return { changes: [], notes: [] };
   const why = [...(on.length ? [`turn on ${on.join(', ')}`] : []), ...(off.length ? [`turn off ${off.join(', ')}, which ${grammar(off).is} on now`] : [])].join('; ');
   const notes = [...(on.length ? [turnOnNote(on)] : []), ...(off.length ? [turnOffNote(off)] : [])];
-  return { changes: [{ path: CONFIG_PATH, before: current.text, after: jsonLike(current.text, value), why }], notes };
+  return { changes: [{ path: CONFIG_PATH, before: current.text, after: withEnabled(current.text, on, off), why }], notes };
+}
+
+/**
+ * The config's text with only these checks' `enabled` changed, the rest as it is: `enabled: false`
+ * added to each check in `off`, and taken from each in `on` (with an entry that leaves empty).
+ * @param {string} text @param {CheckName[]} on @param {CheckName[]} off
+ */
+function withEnabled(text, on, off) {
+  const turnedOff = off.reduce((out, name) => setIn(out, ['checks', name, 'enabled'], false), text);
+  return on.reduce((out, name) => deleteIn(out, ['checks', name, 'enabled']), turnedOff);
 }
 
 /** The words that agree with a list of checks: one, or several. @param {CheckName[]} names */

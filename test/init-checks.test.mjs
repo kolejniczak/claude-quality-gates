@@ -26,14 +26,14 @@ const LOCKED = {
 
 /**
  * A repo with a TypeScript package at its root, its packages installed; with `config`, that
- * config committed.
+ * config committed (a string as it is).
  * @param {unknown} [config]
  */
 function tsRepo(config) {
   const repo = makeRepo('qg-init-checks-');
   repo.write('.gitignore', 'node_modules/\n');
   tsPackage(repo, '.', LOCKED);
-  if (config !== undefined) repo.write(CONFIG, json(config));
+  if (config !== undefined) repo.write(CONFIG, typeof config === 'string' ? config : json(config));
   repo.commitAll('base');
   return repo;
 }
@@ -172,6 +172,54 @@ describe('init on a repo with a config', () => {
       'notes',
       '  init turns off gitleaks, which is on now (checks says why): applying this takes it out of the gates; until then it ERRORs and blocks. To keep it on, fix what checks says and rerun init.',
     ]);
+  });
+
+  const TS_LINE = '"stacks": { "typescript": { "paths": ["."] } }';
+  test.each([
+    {
+      name: 'a check gets enabled: false inline, and a check turned on loses its entry, in a compact config',
+      missing: 'semgrep',
+      before: `{\n  ${TS_LINE},\n  "checks": {\n    "semgrep": { "runOn": ["push"] },\n    "gitleaks": { "enabled": false }\n  }\n}\n`,
+      after: `{\n  ${TS_LINE},\n  "checks": {\n    "semgrep": { "runOn": ["push"], "enabled": false }\n  }\n}\n`,
+    },
+    {
+      name: 'a config on one line gets its checks on that line',
+      missing: 'gitleaks',
+      before: `{ ${TS_LINE} }`,
+      after: `{ ${TS_LINE}, "checks": { "gitleaks": { "enabled": false } } }`,
+    },
+    {
+      name: 'a config with CRLF gets its checks indented, with CRLF',
+      missing: 'gitleaks',
+      before: '{\r\n    "stacks": { "typescript": { "paths": ["."] } }\r\n}\r\n',
+      after: '{\r\n    "stacks": { "typescript": { "paths": ["."] } },\r\n    "checks": {\r\n        "gitleaks": {\r\n            "enabled": false\r\n        }\r\n    }\r\n}\r\n',
+    },
+    {
+      name: 'enabled: true becomes false where it is',
+      missing: 'gitleaks',
+      before: `{\n  ${TS_LINE},\n  "checks": { "gitleaks": { "enabled": true, "timeoutSeconds": 60 } }\n}\n`,
+      after: `{\n  ${TS_LINE},\n  "checks": { "gitleaks": { "enabled": false, "timeoutSeconds": 60 } }\n}\n`,
+    },
+    {
+      name: 'the first of several checks turned on goes with its line',
+      missing: null,
+      before: `{\n  ${TS_LINE},\n  "checks": {\n    "gitleaks": { "enabled": false },\n    "semgrep": { "timeoutSeconds": 100 }\n  }\n}\n`,
+      after: `{\n  ${TS_LINE},\n  "checks": {\n    "semgrep": { "timeoutSeconds": 100 }\n  }\n}\n`,
+    },
+    {
+      name: 'the only check turned on takes the emptied checks with it',
+      missing: null,
+      before: `{\n  ${TS_LINE},\n  "checks": { "gitleaks": { "enabled": false } }\n}\n`,
+      after: `{\n  ${TS_LINE}\n}\n`,
+    },
+  ])('only what changes is rewritten: $name', async ({ missing, before, after }) => {
+    const repo = tsRepo(before);
+    const bin = toolsWith(missing ? { [missing]: null } : {});
+
+    const preview = await runInit(repo, bin, { token: 'a-token' });
+    await runInit(repo, bin, { token: 'a-token', apply: previewId(preview.out) });
+
+    expect(config(repo.root)).toBe(after);
   });
 
   test('every check as the tools allow: no config change', async () => {
