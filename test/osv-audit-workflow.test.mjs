@@ -2,20 +2,20 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { PINNED } from '../runner/pins.mjs';
 
-// The scheduled OSV audit (.github/workflows/osv-audit.yml) and the README's recipe for target
+// The scheduled OSV audit (.github/workflows/osv-audit.yml) and the reference's recipe for target
 // repos install osv-scanner themselves: their pin must not drift from the one the runner checks,
 // and the recipe must not drift from the workflow this repo runs.
 
 const WORKFLOW = readFileSync(new URL('../.github/workflows/osv-audit.yml', import.meta.url), 'utf8');
-const README = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+const REFERENCE = readFileSync(new URL('../docs/reference.md', import.meta.url), 'utf8');
 const RUN = 'node runner/cli.mjs --mode manual --whole --only osv-scanner --require osv-scanner';
 
 /** The values of every `<key>: <value>` line in `text`. @param {string} text @param {string} key */
 const valuesOf = (text, key) => [...text.matchAll(new RegExp(`^\\s*${key}: (\\S+)$`, 'gm'))].map((m) => m[1]);
 
-/** The README's recipe: its one yaml block. */
+/** The reference's recipe: its one yaml block. */
 const recipe = () => {
-  const blocks = [...README.matchAll(/^```yaml\n([\s\S]*?)^```$/gm)].map((m) => m[1]);
+  const blocks = [...REFERENCE.matchAll(/^```yaml\n([\s\S]*?)^```$/gm)].map((m) => m[1]);
   expect(blocks).toHaveLength(1);
   return blocks[0];
 };
