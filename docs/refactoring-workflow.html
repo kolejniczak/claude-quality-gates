@@ -99,7 +99,7 @@
 <ul class="check">
   <li>Merge the PR for <code>chore/workflow-guardrails</code> into <code>main</code>.</li>
   <li>Merge <code>main</code> into <code>refactor/file-kinds-code-health</code> and push it.</li>
-  <li>Turn on the pre-push hook in the main checkout. Worktrees share the setting.
+  <li>Turn on the pre-push hook in the main checkout.
     <pre><code>git config core.hooksPath .githooks</code></pre></li>
   <li>Install and log in to the GitHub CLI, so <code>/ticket-finish</code> can open PRs:
     <pre><code>winget install GitHub.cli
@@ -142,8 +142,8 @@ gh auth login</code></pre></li>
 </div>
 
 <div class="step">
-  <h3><span class="num">4</span> Implement in a worktree <span class="who">agent</span></h3>
-  <pre><code>/implement yes, go ahead, in a separate worktree</code></pre>
+  <h3><span class="num">4</span> Implement on a branch <span class="who">agent</span></h3>
+  <pre><code>/implement yes, go ahead</code></pre>
   <p>The agent:</p>
   <ol>
     <li>Branches from the tip of <code>refactor/file-kinds-code-health</code> and records the branch-point SHA in the ticket notes.</li>
@@ -199,12 +199,11 @@ node runner/cli.mjs --mode manual --base main         --only codescene,jscpd --r
   <p>The skill:</p>
   <ol>
     <li>Confirms that the PR really merged, and stops otherwise.</li>
-    <li>Updates the integration branch without switching the main checkout's branch.</li>
-    <li>Removes the worktree, using the recipe's long-path steps if needed.</li>
+    <li>Switches the main checkout to the integration branch and pulls it.</li>
     <li>Deletes the local and remote branch.</li>
     <li>Sets the ticket's Status to <code>done</code>.</li>
   </ol>
-  <div class="done">Done when the worktree and both branches are gone and the ticket reads <code>Status: done</code>.</div>
+  <div class="done">Done when both branches are gone and the ticket reads <code>Status: done</code>.</div>
 </div>
 
 <div class="note"><strong>Mutation testing isn't part of the loop.</strong> Run StrykerJS once, over the <code>criticalPaths</code> files, when the series is finished. The steps are in the recipe, §4.</div>
@@ -224,12 +223,11 @@ node runner/cli.mjs --mode manual --base main         --only codescene,jscpd --r
 </table>
 </div>
 
-<h2 id="parallel">4. Running tickets in parallel</h2>
+<h2 id="parallel">4. One ticket at a time</h2>
 <ul>
-  <li>Give each session its <strong>own worktree</strong>. The main checkout is shared, so a session that switches branches there pulls the ground out from under the others.</li>
-  <li>Only start tickets that don't depend on each other. A "split" ticket and its "to 10.0" follow-up (22→23, 24→25, 26→27) run in sequence.</li>
-  <li>The hook checks the <em>working tree</em>, so push from the worktree whose branch you're pushing.</li>
-  <li><code>.scratch/</code> exists only in the main checkout. Agents in worktrees read the recipe and tickets there by absolute path, and <code>CLAUDE.md</code> tells them so.</li>
+  <li>Tickets are implemented on a branch in the main checkout, not in separate worktrees. Run one ticket session at a time: a second session in the same folder would switch the branch under the first.</li>
+  <li>A "split" ticket and its "to 10.0" follow-up (22→23, 24→25, 26→27) run in sequence.</li>
+  <li>The hook checks the <em>working tree</em>, so push with the ticket's branch checked out.</li>
 </ul>
 
 <h2 id="where">5. Where everything lives</h2>
@@ -249,8 +247,6 @@ node runner/cli.mjs --mode manual --base main         --only codescene,jscpd --r
 </div>
 
 <h2 id="trouble">6. Troubleshooting</h2>
-<h3><code>git worktree remove</code> fails on long paths</h3>
-<p>Follow the recipe's §0 steps exactly. If the worktree's <code>node_modules</code> is a junction, remove it with <code>rmdir</code> <strong>first</strong>: a mirror delete would follow the junction and empty the main checkout's <code>node_modules</code>. Run robocopy and the <code>rmdir</code> as separate commands, because robocopy exits 1–7 even when it succeeds.</p>
 <h3>The recipe or a ticket says something different from what you agreed</h3>
 <p>Change the ticket's acceptance criterion and give the reason. A note next to an unticked box isn't enough. If the recipe itself changes, update every open ticket in the same pass.</p>
 <h3>CI is red, but <code>npm run check</code> passes locally</h3>

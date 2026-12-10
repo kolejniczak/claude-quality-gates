@@ -7,11 +7,11 @@ argument-hint: "open|merged <ticket file>"
 
 Two branches: **open** (the work is committed, the PR does not exist yet) and **merged** (the owner has merged the PR). The argument names the branch and the ticket file. If either is missing, ask.
 
-The branch rules (which integration branch, the PR base, the base SHA in the notes) live in the recipe: `.scratch/code-health/RECIPE.md` in the main checkout, §0. It is git-ignored, so read it there by absolute path. Below, `<integration>` is the branch the recipe names, and `<branch>` is the ticket's branch.
+The branch rules (which integration branch, the PR base, the base SHA in the notes) live in the recipe: `.scratch/!archive/code-health/RECIPE.md`, §0 (git-ignored, local only). Below, `<integration>` is the branch the recipe names, and `<branch>` is the ticket's branch.
 
 ## open
 
-Run from the ticket's worktree.
+Run from the main checkout, on `<branch>` (`git rev-parse --abbrev-ref HEAD` prints it; if not, stop and report).
 
 1. **Clean tree.** `git status --porcelain` prints nothing. If it prints anything, stop and report the files. The owner decides what to commit or drop.
 2. **Push.** `git push -u origin <branch>`. A rejected push (the remote has commits you lack) is a stop: report it, leave the remote alone.
@@ -23,12 +23,11 @@ Run from the ticket's worktree.
 
 ## merged
 
-Run from the main checkout, never from inside the worktree you remove.
+Run from the main checkout.
 
 1. **Confirm the merge.** With `gh`: `gh pr view <branch> --json state,mergedAt,baseRefName` shows `state` `MERGED` into `<integration>`. Without `gh`: `git fetch origin`, then `git merge-base --is-ancestor origin/<branch> origin/<integration>` exits 0. If the PR is not merged, stop: the ticket stays open and nothing is removed.
-2. **Pull the integration branch.** If the main checkout is on `<integration>`, run `git pull --ff-only`. If it is on another branch, update the local branch without switching: `git fetch origin <integration>:<integration>`. Other sessions use the main checkout, so leave its current branch as it is.
-3. **Remove the worktree.** Find it with `git worktree list`. Check it is clean first (`git -C <worktree> status --porcelain` prints nothing); if not, stop and report. Then `git worktree remove <worktree>`. If that fails on long `node_modules` paths, follow the long-path steps in the recipe's §0, step 4, exactly; remove a `node_modules` junction with `rmdir` before any mirror delete.
-4. **Delete the branch.** `git branch -d <branch>` (lowercase `-d`: it refuses an unmerged branch, which is the check you want). Then `git push origin --delete <branch>`, unless GitHub already deleted it on merge.
-5. **Mark the ticket done.** In the ticket file, set `**Status:**` to `done`. Leave its criteria and notes as the implementer left them.
+2. **Switch to the integration branch.** Check the tree is clean (`git status --porcelain` prints nothing); if not, stop and report. Then `git switch <integration>` and `git pull --ff-only`.
+3. **Delete the branch.** `git branch -d <branch>` (lowercase `-d`: it refuses an unmerged branch, which is the check you want). Then `git push origin --delete <branch>`, unless GitHub already deleted it on merge.
+4. **Mark the ticket done.** In the ticket file, set `**Status:**` to `done`. Leave its criteria and notes as the implementer left them.
 
-**Done when:** `git worktree list` no longer shows the worktree, `git branch --list <branch>` and `git ls-remote --heads origin <branch>` print nothing, and the ticket file reads `**Status:** done`. Report each of the three.
+**Done when:** the main checkout is on `<integration>` and up to date with `origin/<integration>`, `git branch --list <branch>` and `git ls-remote --heads origin <branch>` print nothing, and the ticket file reads `**Status:** done`. Report each of the three.
