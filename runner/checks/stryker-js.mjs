@@ -163,6 +163,7 @@ function strykerConfig(job) {
   const { ctx, pkg, plan, dir } = job;
   const { repoSandbox, fromCwd } = job.layout;
   const tempDir = join(dir, 'stryker-tmp');
+  const { concurrency, timeoutSeconds } = ctx.config.checks['stryker-js'];
   return {
     testRunner: 'vitest',
     ...(repoSandbox ? sandboxOptions(ctx, pkg) : {}),
@@ -172,6 +173,10 @@ function strykerConfig(job) {
     // and removes their other `// @ts-…` directives. That moves lines, which breaks tests that
     // read a copied file by position (a source next to its recorded coverage, say).
     disableTypeChecks: false,
+    // StrykerJS stops a dry run after 5 minutes; under per-test coverage a large suite needs
+    // longer. The check's own timeout already bounds the whole run, so give the dry run all of it.
+    dryRunTimeoutMinutes: Math.ceil(timeoutSeconds / 60),
+    ...(concurrency ? { concurrency } : {}),
     thresholds: { high: 100, low: 100, break: 100 },
     reporters: ['json', 'html', 'clear-text'],
     jsonReporter: { fileName: reportFileIn(dir) },

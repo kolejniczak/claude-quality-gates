@@ -126,7 +126,7 @@ Each check takes `enabled` (default `true`), `required` (default `true`), `runOn
 | `semgrep` | change-scoped | push, manual | `configs` (`p/typescript`, `p/react`, `p/javascript`) |
 | `osv-scanner` | whole-area | push, manual | `config` (`osv-scanner.toml`), `paths` (`.`) |
 | `stryker-net` | change-scoped | push, manual | — (thresholds are fixed at 100) |
-| `stryker-js` | change-scoped | push, manual | `sandbox` (`package`, or `repo`), `vitestConfig` |
+| `stryker-js` | change-scoped | push, manual | `sandbox` (`package`, or `repo`), `vitestConfig`, `concurrency` (StrykerJS's own) |
 
 The TypeScript checks run in each package that has a change, and are SKIP with the reason when
 none has.
@@ -290,6 +290,13 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
     `comspec` is gone. A test that spawns a `.cmd` through a shell, with a PATH that leaves out
     the system folder, then fails with `spawn cmd.exe ENOENT` and so fails the dry run. The
     pool is set even when the repo's Vitest config names its own; StrykerJS always overrode it.
+  - `dryRunTimeoutMinutes`: the check's `timeoutSeconds` in minutes, rounded up (120 by
+    default). StrykerJS's own 5 minutes is too short for a large suite under per-test coverage,
+    and the check's timeout already bounds the whole run.
+  - `concurrency`, only when the policy sets it: how many test runner processes StrykerJS
+    starts. Its default is one fewer than the logical CPUs. On a large suite that many runners
+    can run the machine out of memory, and a mutant whose tests are only slowed by the others
+    ends as a timeout, which counts as detected and so inflates the score.
   - StrykerJS exits 1 both when the break threshold fails and on its own errors. So exit 1
     without a survivor is `ERROR`.
   - With zero mutants, StrykerJS still starts its dry run and stops without a report. Its

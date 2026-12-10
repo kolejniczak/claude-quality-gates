@@ -385,6 +385,9 @@ describe('stryker-js', () => {
     return packagesRepo(tools, { locked, packages: [pkg] });
   }
 
+  /** The StrykerJS config the last stryker run was given. @param {ReturnType<typeof gateRepo>} repo */
+  const writtenConfig = (repo) => parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'));
+
   /**
    * A repo with a TypeScript package per entry of `packages`, on a feature branch that changes
    * `changes` (default: each package's src/app.ts).
@@ -436,7 +439,7 @@ describe('stryker-js', () => {
     });
     const { result } = await repo.gate(only('stryker-js'));
     expect(result('stryker-js')).toMatchObject({ status: 'PASS' });
-    return /** @type {{ ignorePatterns: string[] }} */ (parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8')));
+    return /** @type {{ ignorePatterns: string[] }} */ (writtenConfig(repo));
   }
 
   test('writes a Vitest-runner config at 100/100/100 for the changed files and passes when all are killed', async () => {
@@ -457,6 +460,31 @@ describe('stryker-js', () => {
     expect(config).toHaveProperty('vitest', { pool: 'forks' });
     // The package sandbox copies only the package: nothing to leave out.
     expect(config).not.toHaveProperty('ignorePatterns');
+    // The dry run may take the check's whole budget (7200 s by default), not StrykerJS's 5 minutes.
+    expect(config).toHaveProperty('dryRunTimeoutMinutes', 120);
+  });
+
+  test.each([
+    [600, 10],
+    [90, 2],
+  ])("with timeoutSeconds %i the dry run's timeout is %i minutes", async (timeoutSeconds, minutes) => {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
+    repo.configure((config) => {
+      config.checks = { 'stryker-js': { timeoutSeconds } };
+    });
+    await repo.gate(only('stryker-js'));
+    expect(writtenConfig(repo)).toHaveProperty('dryRunTimeoutMinutes', minutes);
+  });
+
+  test("concurrency is passed to StrykerJS when the policy sets it, and left to StrykerJS's default otherwise", async () => {
+    const repo = jsRepo({ stryker: strykerJs({ mutants: [mutant('Killed', 1, 'ArrowFunction')] }) });
+    await repo.gate(only('stryker-js'));
+    expect(writtenConfig(repo)).not.toHaveProperty('concurrency');
+    repo.configure((config) => {
+      config.checks = { 'stryker-js': { concurrency: 4 } };
+    });
+    await repo.gate(only('stryker-js'));
+    expect(writtenConfig(repo)).toHaveProperty('concurrency', 4);
   });
 
   test('sandbox "repo" runs from the repo root, so tests may import files outside the package', async () => {
@@ -470,7 +498,7 @@ describe('stryker-js', () => {
     });
     const { result } = await repo.gate(only('stryker-js'));
     expect(result('stryker-js')).toMatchObject({ status: 'PASS', details: { files: ['web/src/app.ts'] } });
-    const written = parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'));
+    const written = writtenConfig(repo);
     expect(written).toMatchObject({
       mutate: ['web/src/app.ts'],
       plugins: [join(repo.root, 'web/node_modules/@stryker-mutator/vitest-runner/dist/src/index.js').replaceAll('\\', '/')],
@@ -478,6 +506,7 @@ describe('stryker-js', () => {
       ignorePatterns: ['/app', '/tools', '/.metrics/quality-gates', '**/bin', '**/obj'],
     });
     expect(written).toHaveProperty('vitest', { pool: 'forks', configFile: 'web/vitest.mutation.config.ts' });
+    expect(written).toHaveProperty('dryRunTimeoutMinutes', 120);
   });
 
   test('sandbox "repo" keeps a stack at the root, or one holding the package, in the copy', async () => {
@@ -676,7 +705,7 @@ describe('stryker-js', () => {
   ])('sandbox "repo" loads the Vitest runner from %s', async (_, fields, entry) => {
     const { repo, result, runner } = await sandboxRun(fields, { [entry]: 'export const strykerPlugins = [];\n' });
     expect(result).toMatchObject({ status: 'PASS' });
-    expect(parseJson(readFileSync(repo.lastCall('stryker')[1], 'utf8'))).toMatchObject({ plugins: [join(runner, entry).replaceAll('\\', '/')] });
+    expect(writtenConfig(repo)).toMatchObject({ plugins: [join(runner, entry).replaceAll('\\', '/')] });
   });
 
   test.each([

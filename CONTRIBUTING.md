@@ -40,9 +40,15 @@ report. `CLAUDE.md` says the same to Claude.
   (re-run `init` after rebuilding the guard with `node tools/build-guard.mjs`). The gates are on
   here too: Claude's commits and pushes in this repo go through them.
 - **Mutation scope.** Its `criticalPaths` are the pure modules. The push gate here runs no
-  mutation (`stryker-js` has `runOn: ["manual"]`): every critical file scores below 100%,
-  StrykerJS is not a dev dependency, and the stack path `.` widens any test change to all of
-  them, hours past the hook's timeout. `/quality-gates:mutate` still uses the list.
+  mutation (`stryker-js` has `runOn: ["manual"]`): every critical file scores below 100%, and
+  the stack path `.` widens any test change to all of them, hours past the hook's timeout.
+  `/quality-gates:mutate` still uses the list. Its `timeoutSeconds` is 21600 (6 h): the
+  widened run over all of them (2,700 mutants) outlasts the default 2 h. Its `concurrency` is
+  4: with StrykerJS's default 23 runners here, memory ran out and timeouts inflated the
+  scores. StrykerJS core and its Vitest runner are dev dependencies, both pinned at the same
+  exact version, as the check requires. StrykerJS brings
+  `typed-rest-client`, which pins `qs` 6.15.1 (OSV advisories); the `overrides` entry in
+  `package.json` lifts it to 6.17.1. Remove it once a StrykerJS release no longer needs it.
 - **External data.** Tool reports, configs and syntax trees enter as `unknown`
   (`runner/json.mjs`). Each one is checked once where it is read, and is typed after that. A
   report that fails the check is the check's `ERROR`.
@@ -56,12 +62,12 @@ report. `CLAUDE.md` says the same to Claude.
 
 A snapshot from that date, kept as a record:
 
-- **Pass:** tsc, eslint, vitest, gitleaks, semgrep and osv-scanner. osv-scanner has one 30-day
-  exception: picomatch, which has no fix.
+- **Pass:** tsc, eslint, vitest, gitleaks, semgrep and osv-scanner. osv-scanner has 30-day
+  exceptions for advisories with no fix: picomatch, and since 2026-12-09 minimatch 10.2.6,
+  which StrykerJS requires.
 - **Still open then:**
   - TS CRAP: 49 functions at or over 10. The worst are `main` in `cli.mjs` at 55, and the
     schema validator's `check` at 41.
   - TS CRAP also stops with ERROR on `tools/*.mjs`. The tests run those scripts as
     subprocesses, so Vitest never measures them.
-  - StrykerJS is not installed yet.
   - jscpd flags the two Stryker checks' import lists as a 6-line clone.
