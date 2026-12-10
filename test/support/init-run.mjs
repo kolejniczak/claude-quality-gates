@@ -154,4 +154,4 @@ export const problem = (what, fix) => [`         ${what}`, ...(fix ? [`         
 /** The problem of a pinned global tool that is not on PATH. @param {keyof typeof PINNED} name */
 export const missing = (name) => problem(`${name} not found (pinned ${PINNED[name].version})`, `install: ${PINNED[name].install}`);
 /** The problem of a CodeScene token that is not set. */
-export const NO_TOKEN = problem('no CodeScene token', 'set CS_ACCESS_TOKEN');
+export const NO_TOKEN = problem('no CodeScene token', 'set CS_ACCESS_TOKEN (init does not count a cs auth login session)');

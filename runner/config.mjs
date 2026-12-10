@@ -5,7 +5,8 @@ import { validate } from './json-schema.mjs';
 import { errorMessage } from './exec.mjs';
 import { parseJson } from './json.mjs';
 
-const CONFIG_PATH = '.claude/quality-gates.json';
+/** Where a repo keeps its config. */
+export const CONFIG_PATH = '.claude/quality-gates.json';
 const SCHEMA = parseJson(readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8'));
 
 /**

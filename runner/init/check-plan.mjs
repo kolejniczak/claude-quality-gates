@@ -1,22 +1,27 @@
 // Which checks init turns on: each one that applies to the repo's stacks and whose tools doctor
-// finds at their pins. codescene also needs a CodeScene token, and a CRAP check needs the test
-// check whose coverage it reads. The config turns each other check off (`enabled: false`). On a
-// repo with a config, init proposes turning checks on or off as a diff of it, and calls out each
-// check it would turn off: an enabled check whose tool is gone still ERRORs and blocks until then.
+// finds at their pins. codescene also needs a CodeScene token, and a check that runs on another
+// (a CRAP check on its test check's coverage, stryker-js on vitest) needs that one on. The config
+// turns each other check off (`enabled: false`). On a repo with a config, init proposes turning
+// checks on or off as a diff of it, and calls out each one: an enabled check whose tool is gone
+// still ERRORs and blocks until then, and a check turned off by hand may be off on purpose.
 
+import { CONFIG_PATH } from '../config.mjs';
 import { rowsByCheck } from '../doctor.mjs';
 import { isObject } from '../json.mjs';
 import { CHECKS } from '../run.mjs';
 import { jsonLike } from './text-file.mjs';
 
-const CONFIG_PATH = '.claude/quality-gates.json';
 /** The title of the preview's checks section. */
 export const CHECKS_TITLE = 'checks (to turn one that is off on: fix what it says, then rerun init)';
 /** @type {Problem} */
-const NO_TOKEN = { what: 'no CodeScene token', fix: 'set CS_ACCESS_TOKEN' };
+const NO_TOKEN = { what: 'no CodeScene token', fix: 'set CS_ACCESS_TOKEN (init does not count a cs auth login session)' };
 
-/** The test check whose coverage each CRAP check reads. @type {Partial<Record<CheckName, CheckName>>} */
-const COVERAGE_FROM = { crap: 'dotnet-tests', 'ts-crap': 'vitest' };
+/** The check each check runs on, and how. @type {Partial<Record<CheckName, { check: CheckName, how: string }>>} */
+const RUNS_ON = {
+  crap: { check: 'dotnet-tests', how: 'it reads the coverage of' },
+  'ts-crap': { check: 'vitest', how: 'it reads the coverage of' },
+  'stryker-js': { check: 'vitest', how: 'it runs the tests with' },
+};
 
 /**
  * @typedef {import('../config.mjs').CheckName} CheckName
@@ -24,6 +29,9 @@ const COVERAGE_FROM = { crap: 'dotnet-tests', 'ts-crap': 'vitest' };
  * @typedef {{ what: string, fix?: string }} Problem what keeps a check off, and what to do about it
  * @typedef {{ name: CheckName, problems: Problem[] }} CheckState a check that applies, on when it has no problem
  */
+
+/** Whether nothing keeps a check off. @param {CheckState} state */
+const isOn = (state) => !state.problems.length;
 
 /**
  * Each check that applies to the config's stacks, in run order, with what keeps it off.
@@ -38,11 +46,21 @@ export async function checkStates(repo) {
   for (const { name } of applying) {
     const problems = (rows.get(name) ?? []).filter((row) => row.status !== 'OK').map(rowProblem);
     if (name === 'codescene' && !repo.env.CS_ACCESS_TOKEN) problems.push(NO_TOKEN);
-    const from = COVERAGE_FROM[name];
-    if (from && states.find((s) => s.name === from)?.problems.length) problems.push({ what: `it reads the coverage of ${from}, which is off` });
-    states.push({ name, problems });
+    states.push({ name, problems: [...problems, ...baseOff(name, states)] });
   }
   return states;
+}
+
+/**
+ * The problem of a check whose base check (RUNS_ON) is off; none when it has no base or that is on.
+ * @param {CheckName} name @param {CheckState[]} states the states so far: a base runs first
+ * @returns {Problem[]}
+ */
+function baseOff(name, states) {
+  const base = RUNS_ON[name];
+  if (!base) return [];
+  const state = states.find((s) => s.name === base.check);
+  return state && !isOn(state) ? [{ what: `${base.how} ${base.check}, which is off` }] : [];
 }
 
 /**
@@ -57,8 +75,8 @@ function rowProblem({ status, tool, pinned, found, fix }) {
 
 /** The preview's checks section. @param {CheckState[]} states */
 export function checkLines(states) {
-  const on = states.filter((s) => !s.problems.length).map((s) => s.name);
-  const off = states.filter((s) => s.problems.length);
+  const on = states.filter(isOn).map((s) => s.name);
+  const off = states.filter((s) => !isOn(s));
   const problemLines = (/** @type {Problem} */ p) => [`         ${p.what}`, ...(p.fix ? [`           ${p.fix}`] : [])];
   return [CHECKS_TITLE, `  on   ${on.join(', ') || 'none'}`, ...off.flatMap((s) => [`  off  ${s.name}`, ...s.problems.flatMap(problemLines)])];
 }
@@ -77,17 +95,27 @@ export function configPlan(current, stacks, states) {
   }
   const { value, on, off } = withStates(current.raw, states);
   if (!on.length && !off.length) return { changes: [], notes: [] };
-  const one = off.length === 1;
-  const offNow = `turn off ${off.join(', ')}, which ${one ? 'is' : 'are'} on now`;
-  const why = [...(on.length ? [`turn on ${on.join(', ')}`] : []), ...(off.length ? [offNow] : [])].join('; ');
-  const notes = off.length
-    ? [
-        one
-          ? `init turns off ${off[0]}, which is on now (checks says why): applying this takes it out of the gates; until then it ERRORs and blocks. To keep it on, fix what checks says and rerun init.`
-          : `init turns off ${off.join(', ')}, which are on now (checks says why): applying this takes them out of the gates; until then they ERROR and block. To keep them on, fix what checks says and rerun init.`,
-      ]
-    : [];
+  const why = [...(on.length ? [`turn on ${on.join(', ')}`] : []), ...(off.length ? [`turn off ${off.join(', ')}, which ${grammar(off).is} on now`] : [])].join('; ');
+  const notes = [...(on.length ? [turnOnNote(on)] : []), ...(off.length ? [turnOffNote(off)] : [])];
   return { changes: [{ path: CONFIG_PATH, before: current.text, after: jsonLike(current.text, value), why }], notes };
+}
+
+/** The words that agree with a list of checks: one, or several. @param {CheckName[]} names */
+const grammar = (names) =>
+  names.length === 1
+    ? { is: 'is', it: 'it', its: 'its', errors: 'ERRORs and blocks' }
+    : { is: 'are', it: 'them', its: 'their', errors: 'ERROR and block' };
+
+/** The call-out for checks a rerun turns off. @param {CheckName[]} off */
+function turnOffNote(off) {
+  const g = grammar(off);
+  return `init turns off ${off.join(', ')}, which ${g.is} on now (checks says why): applying this takes ${g.it} out of the gates; until then ${g.it === 'it' ? 'it' : 'they'} ${g.errors}. To keep ${g.it} on, fix what checks says and rerun init.`;
+}
+
+/** The call-out for checks a rerun turns on: they may be off on purpose. @param {CheckName[]} on */
+function turnOnNote(on) {
+  const g = grammar(on);
+  return `init turns on ${on.join(', ')}, which ${g.is} off now, because ${g.its} tools are there: if ${g.it === 'it' ? 'it is' : 'they are'} off on purpose, apply this and set ${g.its} enabled back to false by hand.`;
 }
 
 /**
@@ -101,8 +129,8 @@ function withStates(raw, states) {
   /** @type {CheckName[]} */ const on = [];
   /** @type {CheckName[]} */ const off = [];
   for (const { name, problems } of states) {
-    const found = checks[name];
-    const policy = isObject(found) ? { ...found } : {};
+    const set = checks[name];
+    const policy = isObject(set) ? { ...set } : {};
     const wanted = !problems.length;
     if (wanted === (policy.enabled !== false)) continue;
     (wanted ? on : off).push(name);

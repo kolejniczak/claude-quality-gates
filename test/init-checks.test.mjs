@@ -106,7 +106,7 @@ describe('init on a new repo turns on only the checks whose tools are there', ()
     expect(section(out, CHECKS_TITLE)).toEqual([CHECKS_TITLE, on, ...lines]);
   });
 
-  test('a CRAP check is off with the test check whose coverage it reads', async () => {
+  test('a check that runs on another is off with it: a CRAP check with its coverage, stryker-js with vitest', async () => {
     const repo = tsRepo();
     rmSync(join(repo.root, 'node_modules', '@vitest', 'coverage-istanbul'), { recursive: true });
 
@@ -114,9 +114,10 @@ describe('init on a new repo turns on only the checks whose tools are there', ()
 
     expect(section(out, CHECKS_TITLE)).toEqual([
       CHECKS_TITLE,
-      '  on   tsc, eslint, prettier, jscpd, gitleaks, codescene, semgrep, osv-scanner, stryker-js',
+      '  on   tsc, eslint, prettier, jscpd, gitleaks, codescene, semgrep, osv-scanner',
       ...off('vitest', problem('@vitest/coverage-istanbul in . not found (pinned 5.1.0 (package-lock.json))', 'install: npm ci in .')),
       ...off('ts-crap', problem('it reads the coverage of vitest, which is off')),
+      ...off('stryker-js', problem('it runs the tests with vitest, which is off')),
     ]);
   });
 });
@@ -139,6 +140,10 @@ describe('init on a repo with a config', () => {
       '       "timeoutSeconds": 100',
       '     },',
       '     "osv-scanner": {',
+    ]);
+    expect(section(out, 'notes')).toEqual([
+      'notes',
+      '  init turns on semgrep, which is off now, because its tools are there: if it is off on purpose, apply this and set its enabled back to false by hand.',
     ]);
   });
 

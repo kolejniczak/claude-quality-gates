@@ -10,6 +10,7 @@ import { findOnPath } from '../runner/exec.mjs';
 import { parseJson } from '../runner/json.mjs';
 import { PINNED } from '../runner/pins.mjs';
 import { GITLEAKS } from './support/fake-tools.mjs';
+import { tsPackage } from './support/gate-repo.mjs';
 import { makeRepo } from './support/git-repo.mjs';
 import { previewId, runInit } from './support/init-run.mjs';
 import { pathTools, tokenlessEnv } from './support/path-tools.mjs';
@@ -24,9 +25,7 @@ const GIT_DIR = dirname(/** @type {string} */ (findOnPath('git')));
 function reviewerRepo() {
   const repo = makeRepo('qg-first-commit-');
   repo.write('.gitignore', 'node_modules/\n');
-  repo.write('package.json', JSON.stringify({ name: 'app', private: true, devDependencies: { typescript: '5.9.3' } }, null, 2));
-  repo.write('package-lock.json', JSON.stringify({ name: 'app', lockfileVersion: 3, packages: { '': {}, 'node_modules/typescript': { version: '5.9.3', dev: true } } }, null, 2));
-  repo.write('src/app.ts', 'export const one = 1;\n');
+  tsPackage(repo, '.', { typescript: '5.9.3' }, {});
   repo.commitAll('base');
   return repo;
 }

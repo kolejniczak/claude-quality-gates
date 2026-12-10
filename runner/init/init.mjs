@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigError, loadConfig, withDefaults } from '../config.mjs';
+import { CONFIG_PATH, ConfigError, loadConfig, withDefaults } from '../config.mjs';
 import { errorMessage } from '../exec.mjs';
 import { trackedFiles } from '../git.mjs';
 import { parseJson } from '../json.mjs';
@@ -21,7 +21,6 @@ import { osvAdoption } from './osv-adoption.mjs';
 import { claudeMdPlan, guardPlan, readPlugin, settingsPlan } from './plugin-wiring.mjs';
 import { toolPinPlan } from './tool-pins.mjs';
 
-const CONFIG_PATH = '.claude/quality-gates.json';
 const DEFAULT_OUTPUT = '.metrics/quality-gates';
 /** The plugin this init belongs to: two folders up from runner/init. */
 const PLUGIN_ROOT = fileURLToPath(new URL('../../', import.meta.url));

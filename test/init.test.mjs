@@ -184,7 +184,7 @@ const mixedChecks = (stryker = problem('dotnet-stryker found 4.8.0 in .config/do
   ...off('jscpd', missing('jscpd')),
   ...off('codescene', NO_TOKEN),
   ...off('stryker-net', NO_DOTNET, stryker),
-  ...off('stryker-js', notLocked('@stryker-mutator/core'), notLocked('@stryker-mutator/vitest-runner')),
+  ...off('stryker-js', notLocked('@stryker-mutator/core'), notLocked('@stryker-mutator/vitest-runner'), problem('it runs the tests with vitest, which is off')),
 ];
 
 /** @param {string} root @param {string} path */
