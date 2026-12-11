@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 
-// CI runs the repo's one check command on Linux, macOS and Windows: the owner develops on Windows,
-// and public users also run the other two.
+// CI runs the repo's one check command on Linux and Windows: the owner develops on Windows, and
+// public users also run Linux. macOS is out of the matrix for now: its jobs get no runner.
 
 const WORKFLOW = readFileSync(new URL('../.github/workflows/check.yml', import.meta.url), 'utf8');
 
-test('the check workflow runs npm run check on Linux, macOS and Windows, and one failing OS does not cancel the others', () => {
+test('the check workflow runs npm run check on Linux and Windows, and one failing OS does not cancel the others', () => {
   const body = WORKFLOW.replace(/^(#.*\n)+/, '');
   expect(body.slice(body.indexOf('jobs:\n'))).toBe(
     [
@@ -15,7 +15,7 @@ test('the check workflow runs npm run check on Linux, macOS and Windows, and one
       '    strategy:',
       '      fail-fast: false',
       '      matrix:',
-      '        os: [ubuntu-latest, macos-latest, windows-latest]',
+      '        os: [ubuntu-latest, windows-latest]',
       '    runs-on: ${{ matrix.os }}',
       '    steps:',
       '      - uses: actions/checkout@v4',

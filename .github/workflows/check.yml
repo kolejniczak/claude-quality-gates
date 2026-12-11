@@ -1,6 +1,7 @@
 # Runs the repo's one check command (typecheck, lint, tests) on every push and PR into main and
-# the public-release integration branch, on Linux, macOS and Windows. No external tools (cs,
-# gitleaks, stryker) are installed: tests that need them skip themselves when the tool is absent.
+# the public-release integration branch, on Linux and Windows. macOS is out for now: its jobs get
+# no runner. No external tools (cs, gitleaks, stryker) are installed: tests that need them skip
+# themselves when the tool is absent.
 name: check
 
 on:
@@ -17,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

@@ -23,8 +23,8 @@ The plugin also ships the `/quality-gates:*` commands and a short coding princip
 - The tools of the checks you want, at their pinned versions. You don't need all of them:
   `init` turns on only the checks whose tools it finds, and `doctor` lists the rest with the
   command to install each.
-- Tested on Windows, Linux and macOS: the test suite passes on all three in CI, on Node 24. CI
-  fakes the external tools, so a real run of each tool has so far been on Windows.
+- Tested on Windows and Linux: the test suite passes on both in CI, on Node 24; macOS is not in
+  CI yet. CI fakes the external tools, so a real run of each tool has so far been on Windows.
 
 ## Install
 
