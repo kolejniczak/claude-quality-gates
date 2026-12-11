@@ -7,7 +7,7 @@
 // A suppression without a mutator and a reason, or a blanket `all`, also FAILs.
 // A run that writes no report because it found no mutant is judged here too: evaluateZeroMutants.
 
-import { decode, listOf, number, optional, recordOf, shape, string } from '../decode.mjs';
+import { listOf, number, optional, recordOf, shape, string } from '../decode.mjs';
 
 /** @template D @typedef {import('../decode.mjs').Infer<D>} Infer */
 
@@ -19,13 +19,12 @@ import { decode, listOf, number, optional, recordOf, shape, string } from '../de
 const position = shape({ line: number, column: number });
 /**
  * A mutant as the mutation-testing-elements schema requires it: id, status, mutator and a start
- * and end location (the parity tool keys mutants by location and replacement).
+ * and end location.
  */
 const mutant = shape({
   id: string,
   status: string,
   mutatorName: string,
-  replacement: optional(string),
   location: shape({ start: position, end: position }),
 });
 /** The report's decoder: a check reads the report through it (`step.readReport`). */
@@ -39,9 +38,6 @@ export const mutationReport = shape({
  * @typedef {Infer<typeof mutant>} Mutant
  * @typedef {Infer<typeof mutationReport>} MutationReport
  */
-
-/** @param {unknown} m */
-export const isMutant = (m) => decode(mutant, m).ok;
 
 // Statuses that mean a test run judged the mutant. Files outside the --mutate filter may still
 // list compile errors and ignored mutants.
@@ -224,7 +220,7 @@ const noMutants = () => ({ killed: 0, survived: 0, noCoverage: 0, timeout: 0, ig
  * @param {{ id?: string, status: string }[][]} mutantLists only the status is counted
  * @returns {Counts | string}
  */
-export function countMutants(mutantLists) {
+function countMutants(mutantLists) {
   const counts = noMutants();
   for (const mutants of mutantLists) {
     for (const m of mutants) {

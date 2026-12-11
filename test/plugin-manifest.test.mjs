@@ -55,8 +55,8 @@ describe('the hooks', () => {
 });
 
 describe('the skills', () => {
-  test('the plugin ships audit, check, init, mutate and principles', () => {
-    expect(readdirSync('skills').sort()).toEqual(['audit', 'check', 'init', 'mutate', 'principles']);
+  test('the plugin ships audit, check, doctor, init, mutate and principles', () => {
+    expect(readdirSync('skills').sort()).toEqual(['audit', 'check', 'doctor', 'init', 'mutate', 'principles']);
   });
 
   test.each([
@@ -88,6 +88,16 @@ describe('the skills', () => {
         'name: mutate',
         'description: Run the mutation checks. No argument = critical paths changed in the push scope; a path = the source files under it; --all = every critical path. Report-only.',
         'argument-hint: "[path | --all]"',
+        'disable-model-invocation: true',
+        'allowed-tools: Bash(node:*)',
+      ],
+    },
+    {
+      name: 'doctor',
+      shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" doctor $ARGUMENTS`'],
+      frontmatter: [
+        'name: doctor',
+        "description: Report every tool this repo's enabled checks need, plus Node and git: pinned and found versions, and the install command of each one missing or wrong. Installs nothing.",
         'disable-model-invocation: true',
         'allowed-tools: Bash(node:*)',
       ],

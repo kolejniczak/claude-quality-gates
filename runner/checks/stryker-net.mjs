@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { ToolMissingError, findOnPath } from '../exec.mjs';
+import { DOTNET_SDK_INSTALL, DOTNET_STRYKER_INSTALL } from '../pins.mjs';
 import { asString, isObject, parseJson } from '../json.mjs';
 import { trackedFiles } from '../git.mjs';
 import { auditFiles, targetLabel } from '../mutation/common.mjs';
@@ -9,7 +10,6 @@ import { evaluateMutation, mutationReport } from '../mutation/report.mjs';
 import { toolStep } from '../tool-step.mjs';
 import { relativeTo } from './crap.mjs';
 
-const INSTALL = 'dotnet tool install dotnet-stryker --version 5.0.0 (pins it in the repo\'s tool manifest), then dotnet tool restore';
 // Stryker.NET 5: 0 = done, 2 = score below --break-at, anything else = its own error.
 const BREAK = 2;
 
@@ -91,8 +91,22 @@ function strykerArgs(solution, files, output) {
 function strykerCommand(tools) {
   const configured = tools['dotnet-stryker']?.command;
   if (configured) return configured;
-  if (!findOnPath('dotnet')) throw new ToolMissingError('dotnet', 'the .NET SDK: https://dotnet.microsoft.com/download');
+  if (!findOnPath('dotnet')) throw new ToolMissingError('dotnet', DOTNET_SDK_INSTALL);
   return ['dotnet', 'stryker'];
+}
+
+/**
+ * dotnet-stryker's version in the nearest tool manifest that pins it, from the solution folder up
+ * to the repo, and that manifest's path; undefined when none does.
+ * @param {string} repoRoot @param {string} from
+ * @returns {{ version: string, file: string } | undefined}
+ */
+export function strykerManifest(repoRoot, from) {
+  for (let dir = from; ; dir = dirname(dir)) {
+    const file = [join(dir, 'dotnet-tools.json'), join(dir, '.config', 'dotnet-tools.json')].find((f) => pinnedIn(f));
+    if (file) return { version: /** @type {string} */ (pinnedIn(file)), file };
+    if (resolve(dir) === resolve(repoRoot) || dirname(dir) === dir) return undefined;
+  }
 }
 
 /**
@@ -100,12 +114,9 @@ function strykerCommand(tools) {
  * @param {string} repoRoot @param {string} from
  */
 function manifestVersion(repoRoot, from) {
-  for (let dir = from; ; dir = dirname(dir)) {
-    const version = pinnedIn(join(dir, 'dotnet-tools.json')) || pinnedIn(join(dir, '.config', 'dotnet-tools.json'));
-    if (version) return version;
-    if (resolve(dir) === resolve(repoRoot) || dirname(dir) === dir) break;
-  }
-  throw new ToolMissingError('dotnet-stryker', INSTALL, 'not in a dotnet-tools.json from the solution folder up');
+  const found = strykerManifest(repoRoot, from);
+  if (found) return found.version;
+  throw new ToolMissingError('dotnet-stryker', DOTNET_STRYKER_INSTALL, 'not in a dotnet-tools.json from the solution folder up');
 }
 
 /**

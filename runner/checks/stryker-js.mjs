@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { NodeToolError, lockedPackage } from '../node-tools.mjs';
+import { NPM_RESTORE } from '../pins.mjs';
 import { underPath } from '../glob.mjs';
 import { asString, isObject } from '../json.mjs';
 import { trackedFiles } from '../git.mjs';
@@ -162,6 +163,7 @@ function strykerConfig(job) {
   const { ctx, pkg, plan, dir } = job;
   const { repoSandbox, fromCwd } = job.layout;
   const tempDir = join(dir, 'stryker-tmp');
+  const { concurrency, timeoutSeconds } = ctx.config.checks['stryker-js'];
   return {
     testRunner: 'vitest',
     ...(repoSandbox ? sandboxOptions(ctx, pkg) : {}),
@@ -171,6 +173,10 @@ function strykerConfig(job) {
     // and removes their other `// @ts-…` directives. That moves lines, which breaks tests that
     // read a copied file by position (a source next to its recorded coverage, say).
     disableTypeChecks: false,
+    // StrykerJS stops a dry run after 5 minutes; under per-test coverage a large suite needs
+    // longer. The check's own timeout already bounds the whole run, so give the dry run all of it.
+    dryRunTimeoutMinutes: Math.ceil(timeoutSeconds / 60),
+    ...(concurrency ? { concurrency } : {}),
     thresholds: { high: 100, low: 100, break: 100 },
     reporters: ['json', 'html', 'clear-text'],
     jsonReporter: { fileName: reportFileIn(dir) },
@@ -268,7 +274,7 @@ function runnerEntry(repoRoot, pkgDir) {
   const { dir } = locked;
   const entry = isObject(manifest) && manifest.exports !== undefined ? exportsEntry(manifest.exports, dir) : mainEntry(manifest);
   const path = join(dir, entry);
-  if (!existsSync(path)) throw new NodeToolError(`@stryker-mutator/vitest-runner's entry ${entry} does not exist in ${dir}. Run: npm ci`);
+  if (!existsSync(path)) throw new NodeToolError(`@stryker-mutator/vitest-runner's entry ${entry} does not exist in ${dir}. Run: ${NPM_RESTORE}`);
   return path.split(sep).join('/');
 }
 

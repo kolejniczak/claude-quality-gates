@@ -2,6 +2,7 @@
   "name": "claude-quality-gates",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Quality gates engine for the quality-gates Claude Code plugin",
   "type": "module",
   "engines": {
@@ -18,15 +19,22 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "^24.19.2",
     "@typescript-eslint/types": "^8.73.0",
     "@typescript-eslint/typescript-estree": "^8.73.0",
     "@vitest/coverage-istanbul": "^5.1.0",
     "eslint": "^9.39.5",
     "globals": "^16.5.0",
+    "jscpd": "5.4.2",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.73.0",
-    "vitest": "^5.1.0",
-    "jscpd": "5.4.2"
+    "vitest": "^5.1.0"
+  },
+  "overrides": {
+    "typed-rest-client": {
+      "qs": "6.17.1"
+    }
   }
 }

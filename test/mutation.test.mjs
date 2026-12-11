@@ -73,43 +73,43 @@ describe('auditSuppressions: StrykerJS', () => {
 
 describe('planMutation', () => {
   const dotnetFiles = [
-    'connector/src/App.Core/Calc.cs',
-    'connector/src/App.Core/Money.cs',
-    'connector/src/App.Core/App.Core.csproj',
-    'connector/src/App.Http/Endpoints.cs',
-    'connector/tests/App.Core.Tests/CalcTests.cs',
-    'connector/Directory.Packages.props',
-    'connector/README.md',
+    'backend/src/App.Core/Calc.cs',
+    'backend/src/App.Core/Money.cs',
+    'backend/src/App.Core/App.Core.csproj',
+    'backend/src/App.Http/Endpoints.cs',
+    'backend/tests/App.Core.Tests/CalcTests.cs',
+    'backend/Directory.Packages.props',
+    'backend/README.md',
   ];
   const plan = (/** @type {Partial<Parameters<typeof planMutation>[0]>} */ o) =>
     planMutation({
       stack: 'dotnet',
-      stackPaths: ['connector'],
-      criticalPaths: ['connector/src/App.Core/**'],
+      stackPaths: ['backend'],
+      criticalPaths: ['backend/src/App.Core/**'],
       tracked: dotnetFiles,
-      changed: ['connector/src/App.Core/Calc.cs', 'connector/src/App.Http/Endpoints.cs'],
+      changed: ['backend/src/App.Core/Calc.cs', 'backend/src/App.Http/Endpoints.cs'],
       target: { kind: 'scope' },
       ...o,
     });
 
   test('mutates the changed source files under the critical paths', () => {
-    expect(plan({})).toEqual({ files: ['connector/src/App.Core/Calc.cs'], widened: null });
+    expect(plan({})).toEqual({ files: ['backend/src/App.Core/Calc.cs'], widened: null });
   });
 
   test('a changed test, dependency or config file widens to every critical source file', () => {
-    expect(plan({ changed: ['connector/tests/App.Core.Tests/CalcTests.cs'] })).toEqual({
-      files: ['connector/src/App.Core/Calc.cs', 'connector/src/App.Core/Money.cs'],
-      widened: 'test file changed: connector/tests/App.Core.Tests/CalcTests.cs',
+    expect(plan({ changed: ['backend/tests/App.Core.Tests/CalcTests.cs'] })).toEqual({
+      files: ['backend/src/App.Core/Calc.cs', 'backend/src/App.Core/Money.cs'],
+      widened: 'test file changed: backend/tests/App.Core.Tests/CalcTests.cs',
     });
-    expect(plan({ changed: ['connector/Directory.Packages.props'] }).widened).toBe('dependency file changed: connector/Directory.Packages.props');
-    expect(plan({ changed: ['connector/src/App.Core/App.Core.csproj'] }).widened).toBe('dependency file changed: connector/src/App.Core/App.Core.csproj');
+    expect(plan({ changed: ['backend/Directory.Packages.props'] }).widened).toBe('dependency file changed: backend/Directory.Packages.props');
+    expect(plan({ changed: ['backend/src/App.Core/App.Core.csproj'] }).widened).toBe('dependency file changed: backend/src/App.Core/App.Core.csproj');
   });
 
   test('a dependency or config file in a folder above the stack widens too; one beside it does not', () => {
-    const above = (/** @type {string} */ f) => plan({ stackPaths: ['connector/src', 'connector/tests'], changed: [f] }).widened;
+    const above = (/** @type {string} */ f) => plan({ stackPaths: ['backend/src', 'backend/tests'], changed: [f] }).widened;
     expect(above('Directory.Build.props')).toBe('config file changed: Directory.Build.props');
-    expect(above('connector/dotnet-tools.json')).toBe('dependency file changed: connector/dotnet-tools.json');
-    expect(above('PriceTracker.slnx')).toBe('config file changed: PriceTracker.slnx');
+    expect(above('backend/dotnet-tools.json')).toBe('dependency file changed: backend/dotnet-tools.json');
+    expect(above('Shop.slnx')).toBe('config file changed: Shop.slnx');
     expect(above('tools/Directory.Build.props')).toBeNull();
   });
 
@@ -117,13 +117,13 @@ describe('planMutation', () => {
   const widening = [
     {
       rule: 'a change inside the stack names the widening before one above it, whatever the order',
-      input: { stackPaths: ['connector/src', 'connector/tests'], changed: ['Directory.Build.props', 'connector/tests/App.Core.Tests/CalcTests.cs'] },
-      widened: 'test file changed: connector/tests/App.Core.Tests/CalcTests.cs',
+      input: { stackPaths: ['backend/src', 'backend/tests'], changed: ['Directory.Build.props', 'backend/tests/App.Core.Tests/CalcTests.cs'] },
+      widened: 'test file changed: backend/tests/App.Core.Tests/CalcTests.cs',
     },
     {
       rule: 'among changes inside the stack, the first one names the widening',
-      input: { changed: ['connector/src/App.Core/App.Core.csproj', 'connector/tests/App.Core.Tests/CalcTests.cs'] },
-      widened: 'dependency file changed: connector/src/App.Core/App.Core.csproj',
+      input: { changed: ['backend/src/App.Core/App.Core.csproj', 'backend/tests/App.Core.Tests/CalcTests.cs'] },
+      widened: 'dependency file changed: backend/src/App.Core/App.Core.csproj',
     },
     { rule: 'a test file above the stack does not widen', input: { stackPaths: ['tests/Child'], changed: ['tests/Shared.cs'] }, widened: null },
     { rule: 'TypeScript: a test file above the stack does not widen', input: { stack: 'typescript', stackPaths: ['web/app'], changed: ['web/a.test.ts'] }, widened: null },
@@ -138,19 +138,19 @@ describe('planMutation', () => {
   });
 
   test('a docs change mutates nothing', () => {
-    expect(plan({ changed: ['connector/README.md'] })).toEqual({ files: [], widened: null });
+    expect(plan({ changed: ['backend/README.md'] })).toEqual({ files: [], widened: null });
   });
 
   test('--all takes every critical source file; a path takes the source files under it', () => {
-    expect(plan({ target: { kind: 'all' } }).files).toEqual(['connector/src/App.Core/Calc.cs', 'connector/src/App.Core/Money.cs']);
-    expect(plan({ target: { kind: 'path', path: 'connector/src/App.Http' } }).files).toEqual(['connector/src/App.Http/Endpoints.cs']);
+    expect(plan({ target: { kind: 'all' } }).files).toEqual(['backend/src/App.Core/Calc.cs', 'backend/src/App.Core/Money.cs']);
+    expect(plan({ target: { kind: 'path', path: 'backend/src/App.Http' } }).files).toEqual(['backend/src/App.Http/Endpoints.cs']);
   });
 
   test('default critical paths (**) cover every source file of the stack', () => {
     expect(plan({ criticalPaths: ['**'], target: { kind: 'all' } }).files).toEqual([
-      'connector/src/App.Core/Calc.cs',
-      'connector/src/App.Core/Money.cs',
-      'connector/src/App.Http/Endpoints.cs',
+      'backend/src/App.Core/Calc.cs',
+      'backend/src/App.Core/Money.cs',
+      'backend/src/App.Http/Endpoints.cs',
     ]);
   });
 

@@ -212,6 +212,19 @@ describe('--require', () => {
     expect(run.ran()).toMatchObject({ required, verdict });
   });
 
+  test('a check turned off in the config does not run, and requiring it blocks, naming why', async () => {
+    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.leak }, config: { ...notInstalledCs, checks: { gitleaks: { enabled: false } } } });
+    changeCalcLine(repo, 5);
+
+    const unrequired = await repo.gate(['--mode', 'commit']);
+    const required = await repo.gate([...only('gitleaks'), '--require', 'gitleaks']);
+
+    expect(unrequired.ran().results.map((r) => r.check)).toEqual(['dotnet-tests', 'codescene']);
+    expect(repo.calls('gitleaks')).toEqual([]);
+    expect(required.code).toBe(1);
+    expect(required.output.split('\n')).toContain('BLOCK gitleaks was required but did not run: turned off in .claude/quality-gates.json (enabled: false)');
+  });
+
   const checks = 'dotnet-tests, crap, tsc, eslint, prettier, vitest, ts-crap, jscpd, gitleaks, codescene, semgrep, osv-scanner, stryker-net, stryker-js';
   test.each([
     { name: 'an unknown name', argv: requiring('gitleaks', 'gitleaks,gitleak'), message: `unknown check in --require: gitleak; checks are ${checks}` },
@@ -281,7 +294,7 @@ reason = "old key"
 id = "GHSA-cccc"
 # package: NuGet/Lapsed
 effectiveUntil = 2026-11-16
-reason = "was temporary"
+reason = "was short-lived"
 
 [[PackageOverrides]]
 name = "Legacy.Lib"

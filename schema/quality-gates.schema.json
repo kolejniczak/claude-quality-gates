@@ -93,6 +93,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -108,6 +111,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -128,6 +134,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -161,6 +170,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -176,6 +188,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -200,6 +215,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -225,6 +243,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -241,6 +262,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -257,6 +281,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -273,6 +300,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -294,6 +324,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -310,6 +343,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -330,6 +366,11 @@
               "description": "Vitest config file for the mutation run, relative to the package. Default: Vitest finds its own.",
               "type": "string",
               "minLength": 1
+            },
+            "concurrency": {
+              "description": "How many test runner processes StrykerJS starts. Default: StrykerJS's own (one fewer than the logical CPUs). Fewer use less memory, and leave each mutant's tests the CPU they need, so fewer finish as a timeout.",
+              "type": "integer",
+              "minimum": 1
             }
           }
         },
@@ -338,6 +379,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -387,6 +431,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "#/$defs/enabled"
+            },
             "required": {
               "$ref": "#/$defs/required"
             },
@@ -454,6 +501,10 @@
       "items": {
         "$ref": "#/$defs/literalPath"
       }
+    },
+    "enabled": {
+      "description": "false turns the check off: no run includes it. /quality-gates:init turns off a check whose tool it does not find. Default true.",
+      "type": "boolean"
     },
     "required": {
       "description": "A FAIL or ERROR of a required check blocks. Default true.",

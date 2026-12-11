@@ -5,12 +5,16 @@
 //                       [--only <check,...>] [--require <check,...>] [--report-only]
 //   node runner/cli.mjs mutate [<path> | --all] [--base <ref>] [--repo <dir>]
 //                              [--require <check,...>] [--report-only]
+//   node runner/cli.mjs doctor [--repo <dir>]
 //
 // mutate runs the mutation checks on a manual scope: with no argument, the critical-path files
 // changed in scope; with a path, the source files under it; with --all, every critical path.
 //
 // --whole checks every file in the repo (manual mode): the scope starts at the root, not at a
 // base, so every check sees the whole repo. The audit uses it.
+//
+// doctor reports every tool the repo's enabled checks need, plus Node and git (doctor.mjs). It
+// exits 0 when each is there at its pinned version, 1 otherwise.
 //
 // --require names checks that must actually run: one that SKIPs, or that the repo's stacks or the
 // mode leave out, blocks the run. Each name must be a check this run selects.
@@ -22,6 +26,7 @@
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { doctor } from './doctor.mjs';
 import { git } from './git.mjs';
 import { CHECKS, MUTATION_CHECKS, runGates } from './run.mjs';
 import { errorMessage } from './exec.mjs';
@@ -29,7 +34,10 @@ import { errorMessage } from './exec.mjs';
 export const USAGE = [
   'usage: cli.mjs --mode <commit|push|manual> [--base <ref> | --whole] [--repo <dir>] [--only <check,...>] [--require <check,...>] [--report-only]',
   '       cli.mjs mutate [<path> | --all] [--base <ref>] [--repo <dir>] [--require <check,...>] [--report-only]',
+  '       cli.mjs doctor [--repo <dir>]',
 ].join('\n');
+
+const DOCTOR_USAGE = 'usage: cli.mjs doctor [--repo <dir>]';
 
 /**
  * What runGates takes from the command line.
@@ -39,8 +47,9 @@ export const USAGE = [
 
 /**
  * @param {string[]} argv
- * @param {{ log?: (line: string) => void, now?: () => Date, usage?: string }} [io] usage: what a usage error shows
- *   after its message; the runner's own by default
+ * @param {{ log?: (line: string) => void, now?: () => Date, usage?: string, env?: NodeJS.ProcessEnv }} [io] usage: what a
+ *   usage error shows after its message; the runner's own by default. env: where doctor looks for
+ *   tools; this process's by default
  * @returns {Promise<number>} exit code
  */
 export async function main(argv, io = {}) {
@@ -49,6 +58,7 @@ export async function main(argv, io = {}) {
   /** --report-only always exits 0. @param {number} code */
   const exit = (code) => (reportOnly ? 0 : code);
   try {
+    if (argv[0] === 'doctor') return await runDoctor(argv.slice(1), io, log);
     const parsed = parseCli(argv, () => process.cwd());
     if ('usage' in parsed) {
       log(`${parsed.usage}\n${io.usage ?? USAGE}`);
@@ -61,6 +71,33 @@ export async function main(argv, io = {}) {
     log(`ERROR runner: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
     return exit(1);
   }
+}
+
+/**
+ * doctor on --repo, or the repo holding the working directory.
+ * @param {string[]} argv the arguments after `doctor` @param {{ usage?: string, env?: NodeJS.ProcessEnv }} io
+ * @param {(line: string) => void} log
+ * @returns {Promise<number>}
+ */
+async function runDoctor(argv, io, log) {
+  const request = doctorRequest(argv);
+  if ('usage' in request) {
+    log(`${request.usage}\n${io.usage ?? DOCTOR_USAGE}`);
+    return 2;
+  }
+  return doctor({ repoRoot: findRepoRoot(resolve(request.repo ?? process.cwd())), env: io.env ?? process.env, log });
+}
+
+/**
+ * The repo doctor's arguments name: none, or `--repo <dir>`.
+ * @param {string[]} argv @returns {{ repo?: string } | UsageError}
+ */
+function doctorRequest(argv) {
+  const [first, value, ...rest] = argv;
+  if (first === undefined) return {};
+  if (first !== '--repo') return { usage: `unexpected argument: ${first}` };
+  if (value === undefined) return { usage: '--repo needs a folder' };
+  return rest.length ? { usage: `unexpected argument: ${rest[0]}` } : { repo: value };
 }
 
 /** The first line of a run: what it runs and where. @param {CliOptions} options @param {boolean} reportOnly */

@@ -15,12 +15,13 @@ const FILE = 'osv-scanner.toml';
 
 /**
  * Run the osv-scanner check in a fresh repo, with `config` as osv-scanner.toml when given.
- * @param {NonNullable<Parameters<typeof osvTool>[0]> & { config?: string }} options
+ * `whole` runs it with --whole.
+ * @param {NonNullable<Parameters<typeof osvTool>[0]> & { config?: string, whole?: boolean }} options
  */
 async function runOsv(options) {
   const repo = gateRepo({ tools: { 'osv-scanner': osvTool(options) } });
   if (options.config !== undefined) repo.write(FILE, options.config);
-  const { result } = await repo.gate(['--mode', 'manual', '--only', 'osv-scanner'], { now: NOW });
+  const { result } = await repo.gate(['--mode', 'manual', ...(options.whole ? ['--whole'] : []), '--only', 'osv-scanner'], { now: NOW });
   const runs = readdirSync(join(repo.root, '.metrics', 'quality-gates')).filter((n) => n.endsWith('-manual'));
   expect(runs).toHaveLength(1);
   return { result: result('osv-scanner'), reportPath: `.metrics/quality-gates/${runs[0]}/osv-scanner/osv-scanner.json` };
@@ -122,6 +123,28 @@ describe('osv-scanner check: reading the report', () => {
   });
 });
 
+/** A sound IgnoredVulns entry for X that ends on `date`. @param {string} date */
+const entryUntil = (date) => `[[IgnoredVulns]]\nid = "X"\n# package: P\nreason = "r"\neffectiveUntil = ${date}\n`;
+
+describe('osv-scanner check: an exception that expires within 14 days', () => {
+  // Commit and push gates stay change-scoped and only note it; the whole-repo run (the scheduled
+  // CI audit) fails on it, so it shows up before the exception expires and starts blocking commits.
+  const EXPIRING = 'IgnoredVulns X: expires on 2026-11-24, 7 days from today: fix it or renew the exception with a fresh review';
+  const details = { config: FILE, exceptions: [{ kind: 'IgnoredVulns', id: 'X', package: 'P', reason: 'r', effectiveUntil: '2026-11-24' }] };
+
+  test('is a note in a change-scoped run, which still passes', async () => {
+    const { result, reportPath } = await runOsv({ config: entryUntil('2026-11-24') });
+    expect(outcome(result)).toEqual(wholeOutcome({ status: 'PASS', notes: [EXPIRING], toolVersion: 'osv-scanner 2.7.1', reportPath, details }));
+  });
+
+  test('fails a whole-repo run', async () => {
+    const { result, reportPath } = await runOsv({ config: entryUntil('2026-11-24'), whole: true });
+    expect(outcome(result)).toEqual(
+      wholeOutcome({ status: 'FAIL', findings: [{ file: FILE, message: EXPIRING }], toolVersion: 'osv-scanner 2.7.1', reportPath, details }),
+    );
+  });
+});
+
 /** An exception with every field, for a test to change. @param {string} kind @param {string} id */
 const exception = (kind, id) => ({ kind, id, package: '', reason: '', effectiveUntil: '' });
 
@@ -193,16 +216,33 @@ ignore = true
       exceptions: [],
     },
   ])('$name', ({ toml, problems, exceptions }) => {
-    expect(auditExceptions(toml, FILE, NOW)).toEqual({ problems: problems.map((message) => ({ file: FILE, message })), exceptions });
+    expect(auditExceptions(toml, FILE, NOW)).toEqual({ problems: problems.map((message) => ({ file: FILE, message })), exceptions, expiring: [] });
   });
 
+  const lateToday = new Date('2026-11-17T23:59:59Z');
+
   test('a date earlier today is not expired; yesterday is, measured in UTC', () => {
-    const toml = (/** @type {string} */ date) => `[[IgnoredVulns]]\nid = "X"\n# package: P\nreason = "r"\neffectiveUntil = ${date}\n`;
-    const lateToday = new Date('2026-11-17T23:59:59Z');
-    expect(auditExceptions(toml('2026-11-17'), FILE, lateToday).problems).toEqual([]);
-    expect(auditExceptions(toml('2026-11-16T23:00:00Z'), FILE, lateToday)).toEqual({
+    expect(auditExceptions(entryUntil('2026-11-17'), FILE, lateToday).problems).toEqual([]);
+    expect(auditExceptions(entryUntil('2026-11-16T23:00:00Z'), FILE, lateToday)).toEqual({
       problems: [{ file: FILE, message: 'IgnoredVulns X: expired on 2026-11-16' }],
       exceptions: [{ kind: 'IgnoredVulns', id: 'X', package: 'P', reason: 'r', effectiveUntil: '2026-11-16T23:00:00Z' }],
+      expiring: [],
     });
+  });
+
+  test.each([
+    { name: 'today', date: '2026-11-17', days: 0 },
+    { name: 'later today, as a date-time', date: '2026-11-17T20:00:00Z', days: 0 },
+    { name: '14 days from today', date: '2026-12-01', days: 14 },
+  ])('an exception that ends $name is expiring', ({ date, days }) => {
+    const message = `IgnoredVulns X: expires on ${date.slice(0, 10)}, ${days} days from today: fix it or renew the exception with a fresh review`;
+    expect(auditExceptions(entryUntil(date), FILE, lateToday).expiring).toEqual([{ file: FILE, message }]);
+  });
+
+  test.each([
+    { name: '15 days from today', date: '2026-12-02' },
+    { name: 'yesterday (expired: a problem instead)', date: '2026-11-16' },
+  ])('an exception that ends $name is not expiring', ({ date }) => {
+    expect(auditExceptions(entryUntil(date), FILE, lateToday).expiring).toEqual([]);
   });
 });

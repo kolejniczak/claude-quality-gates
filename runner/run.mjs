@@ -6,7 +6,8 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { ConfigError, gatedPaths, loadConfig } from './config.mjs';
-import { PINNED, TimeoutError, ToolMissingError, findOnPath, parseVersion, runTool, errorMessage } from './exec.mjs';
+import { TimeoutError, runTool, errorMessage } from './exec.mjs';
+import { resolvePinnedTool } from './pinned-tool.mjs';
 import { git, trackedFiles } from './git.mjs';
 import { ScopeError, resolveScope } from './scope.mjs';
 import { crapCheck } from './checks/crap-check.mjs';
@@ -47,7 +48,7 @@ import { globMatch } from './glob.mjs';
  *   scope: import('./scope.mjs').Scope, outDir: string, policy: import('./config.mjs').Policy,
  *   results: Map<string, CheckResult>,
  *   handoffs: Map<string, import('./checks/coverage.mjs').Coverage>,
- *   tool: (name: keyof typeof PINNED, fallback?: string[]) => Promise<{ command: string[], version: string }>,
+ *   tool: (name: import('./pins.mjs').PinnedName, fallback?: string[]) => Promise<{ command: string[], version: string }>,
  *   exec: (command: string[], args: string[], options?: { cwd?: string, env?: NodeJS.ProcessEnv }) => Promise<import('./exec.mjs').ToolRun>,
  *   rel: (path: string) => string,
  *   now: () => Date,
@@ -240,7 +241,7 @@ function checkContext(check, run) {
     now: input.now ?? (() => new Date()),
     rel: (p) => relative(input.repoRoot, p).replaceAll('\\', '/'),
     mutateTarget: run.mutateTarget,
-    tool: (name, fallback) => resolvePinnedTool(name, config, input.repoRoot, fallback),
+    tool: (name, fallback) => resolvePinnedTool(name, { tools: config.tools, cwd: input.repoRoot, fallback }),
     exec: checkExec(check.name, policy, outDir, input.repoRoot),
   };
 }
@@ -299,12 +300,13 @@ export function verdict(results) {
 }
 
 /**
- * Whether the run runs a check: the repo's stacks configure it, the mode runs it, and --only, if given, names it.
+ * Whether the run runs a check: the repo's stacks configure it, the config does not turn it off, the mode runs it, and --only, if given, names it.
  * @param {Check} check @param {import('./config.mjs').Config} config
  * @param {import('./config.mjs').Mode} mode @param {string[] | undefined} only
  */
 function selects(check, config, mode, only) {
-  return check.applies(config) && config.checks[check.name].runOn.includes(mode) && (!only || only.includes(check.name));
+  const policy = config.checks[check.name];
+  return check.applies(config) && policy.enabled && policy.runOn.includes(mode) && (!only || only.includes(check.name));
 }
 
 /**
@@ -325,12 +327,13 @@ function requiredProblem(results, required, config, mode) {
 }
 
 /**
- * Why a check the run selected did not run: the repo's stacks do not configure it, or the mode does not run it.
+ * Why a check the run selected did not run: the repo's stacks do not configure it, the config turns it off, or the mode does not run it.
  * @param {string} name @param {import('./config.mjs').Config} config @param {import('./config.mjs').Mode} mode
  */
 function whyNotRun(name, config, mode) {
   const check = CHECKS.find((c) => c.name === name);
-  return check && !check.applies(config) ? "not configured for this repo's stacks" : `not run in ${mode} mode`;
+  if (check && !check.applies(config)) return "not configured for this repo's stacks";
+  return check && !config.checks[check.name].enabled ? 'turned off in .claude/quality-gates.json (enabled: false)' : `not run in ${mode} mode`;
 }
 
 /**
@@ -370,59 +373,6 @@ export async function runCheck(check, ctx) {
     reportPath: outcome.reportPath ?? null,
     ...(outcome.details ? { details: outcome.details } : {}),
   };
-}
-
-/**
- * The command for a pinned tool, after checking its version.
- * @param {keyof typeof PINNED} name
- * @param {import('./config.mjs').Config} config
- * @param {string} cwd
- * @param {string[]} [fallback] command when the tool is not overridden and not on PATH
- */
-async function resolvePinnedTool(name, config, cwd, fallback) {
-  const command = toolCommand(name, config, fallback);
-  const run = await versionRun(name, command, cwd);
-  return { command, version: checkedVersion(name, run) };
-}
-
-/**
- * The tool's command with its executable found on PATH: the configured one, else the tool itself, else the fallback.
- * @param {keyof typeof PINNED} name @param {import('./config.mjs').Config} config @param {string[]} [fallback]
- */
-function toolCommand(name, config, fallback) {
-  const command = config.tools[name]?.command ?? (findOnPath(name) ? [name] : fallback);
-  const exe = command && findOnPath(command[0]);
-  if (!command || !exe) throw new ToolMissingError(name, PINNED[name].install);
-  return [exe, ...command.slice(1)];
-}
-
-/**
- * The tool's version run; a tool that cannot start is missing.
- * @param {keyof typeof PINNED} name @param {string[]} command @param {string} cwd
- */
-async function versionRun(name, command, cwd) {
-  const pin = PINNED[name];
-  try {
-    return await runTool(command, [...pin.versionArgs], { cwd, timeoutMs: 120_000 });
-  } catch (e) {
-    throw new ToolMissingError(name, `${pin.install} (${errorMessage(e)})`);
-  }
-}
-
-/**
- * The version the run printed, when it is the pinned one; otherwise throws.
- * @param {keyof typeof PINNED} name @param {import('./exec.mjs').ToolRun} run
- */
-function checkedVersion(name, run) {
-  const pin = PINNED[name];
-  const version = parseVersion(`${run.stdout}\n${run.stderr}`);
-  if (run.timedOut || version === null) {
-    throw new Error(`${name}: cannot read its version from \`${run.commandLine}\` (exit ${run.exitCode}): ${(run.stdout + run.stderr).trim().slice(0, 300)}`);
-  }
-  if (version !== pin.version) {
-    throw new Error(`${name} ${version} is installed; the plugin pins ${pin.version}. Install: ${pin.install}`);
-  }
-  return version;
 }
 
 /**
