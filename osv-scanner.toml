@@ -2,12 +2,6 @@
 # unquoted effectiveUntil and a `# package:` comment (see README, OSV-Scanner exceptions).
 
 [[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-# package: npm/picomatch
-reason = "Dev-only (vitest, vite, typescript-estree); it matches only globs written in this repo, never untrusted input. 4.0.7 is the latest release and no fix exists. Approved 2026-11-17 for 30 days."
-effectiveUntil = 2026-12-17
-
-[[IgnoredVulns]]
 id = "GHSA-g3hv-75wg-m249"
 # package: npm/minimatch
 reason = "Dev-only: @stryker-mutator/core 10.1.1 requires minimatch ~10.2.4 and 10.2.6 is the latest 10.x, so no fix exists in range. Stryker matches only the mutate globs this repo's own config writes, never untrusted input. Approved 2026-12-09 for 30 days."
