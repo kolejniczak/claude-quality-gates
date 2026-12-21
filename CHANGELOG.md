@@ -12,3 +12,7 @@
   source files fall outside `criticalPaths` prints
   `note: not mutated (outside criticalPaths): N files` and lists them in `details.notMutated`.
   The note does not change the status or the verdict.
+- **`/quality-gates:audit` lists the mutation exclusions.** Next to the crap-allow markers, Stryker
+  suppressions and OSV exceptions, a `mutation exclusions` line lists each `!` entry in
+  `criticalPaths` with the number of tracked files it excludes, and marks one that matches no
+  tracked file. The audit skill judges whether the excluded code is still plumbing.

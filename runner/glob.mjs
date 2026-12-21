@@ -31,11 +31,39 @@ export function globMatch(glob, path) {
  * @param {string} path forward slashes
  */
 export function globListMatch(globs, path) {
-  const impliedAll = globs[0]?.startsWith('!') ?? false;
-  let matched = impliedAll;
+  return listMatch(globs, path, impliedAll(globs));
+}
+
+/**
+ * What each exclusion in a criticalPaths list does to these files: how many it matches, and how
+ * many it excludes. A file excluded in the end counts once, for the last exclusion that matches
+ * it, when an entry before that one includes it (a list that starts with an exclusion includes
+ * everything). In list order.
+ * @param {string[]} globs
+ * @param {string[]} files forward slashes
+ * @returns {{ glob: string, matched: number, excluded: number }[]}
+ */
+export function exclusionEffects(globs, files) {
+  const all = impliedAll(globs);
+  return globs.flatMap((g, i) => {
+    if (!g.startsWith('!')) return [];
+    const hits = files.filter((f) => globMatch(unbang(g), f));
+    const includedBefore = (/** @type {string} */ f) => all || globs.slice(0, i).some((e) => !e.startsWith('!') && globMatch(e, f));
+    const matchedLater = (/** @type {string} */ f) => globs.slice(i + 1).some((e) => globMatch(unbang(e), f));
+    return [{ glob: g, matched: hits.length, excluded: hits.filter((f) => includedBefore(f) && !matchedLater(f)).length }];
+  });
+}
+
+/** @param {string[]} globs */
+const impliedAll = (globs) => globs[0]?.startsWith('!') ?? false;
+
+/** @param {string} glob */
+const unbang = (glob) => (glob.startsWith('!') ? glob.slice(1) : glob);
+
+/** @param {string[]} globs @param {string} path @param {boolean} matched before the first entry */
+function listMatch(globs, path, matched) {
   for (const g of globs) {
-    const exclude = g.startsWith('!');
-    if (globMatch(exclude ? g.slice(1) : g, path)) matched = !exclude;
+    if (globMatch(unbang(g), path)) matched = !g.startsWith('!');
   }
   return matched;
 }

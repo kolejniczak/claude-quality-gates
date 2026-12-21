@@ -65,7 +65,7 @@ describe('the skills', () => {
       shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" audit $ARGUMENTS`'],
       frontmatter: [
         'name: audit',
-        'description: Audit this repo against its own standards, read-only. Runs every check but mutation on the whole repo, gathers CodeScene evidence, lists every crap-allow marker, Stryker suppression and OSV exception, and reports findings. Implements nothing.',
+        'description: Audit this repo against its own standards, read-only. Runs every check but mutation on the whole repo, gathers CodeScene evidence, lists every crap-allow marker, Stryker suppression, mutation exclusion and OSV exception, and reports findings. Implements nothing.',
         'disable-model-invocation: true',
         'allowed-tools: Bash(node:*), Read, Grep, Glob',
       ],

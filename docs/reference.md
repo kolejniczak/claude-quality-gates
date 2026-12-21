@@ -115,6 +115,10 @@ Validated against [`schema/quality-gates.schema.json`](../schema/quality-gates.s
     then SKIP.
   - The config refuses a bare `!`, a second `!`, and a `!` before an absolute path or a drive
     letter. As for any entry, `..` and backslashes are refused anywhere in it.
+  - `/quality-gates:audit` lists each exclusion under `mutation exclusions`, with the number of
+    tracked files it excludes (a file excluded in the end counts once, for the last exclusion
+    that matches it), and marks one that matches no tracked file as a PROBLEM: a typo or a renamed
+    folder. The audit reports it; nothing blocks on it.
 
 Each check takes `enabled` (default `true`), `required` (default `true`), `runOn`
 (`commit`/`push`/`manual`) and `timeoutSeconds`, plus its own settings. A check with

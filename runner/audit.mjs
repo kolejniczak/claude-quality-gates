@@ -1,9 +1,10 @@
 // The runner's part of /quality-gates:audit. The audit is read-only, and proves it: `audit` records
 // git status before anything runs, runs every check but mutation on the whole repo (report-only;
 // the runner writes only to its gitignored output folder and refuses to run when that folder is
-// not ignored), lists every crap-allow marker, Stryker suppression and OSV exception, and prints
-// the command that records git status after. `audit-after` compares the two, so the comparison is
-// the runner's, not the model's. Claude does the reading and judging in between.
+// not ignored), lists every crap-allow marker, Stryker suppression, criticalPaths exclusion and OSV
+// exception, and prints the command that records git status after. `audit-after` compares the
+// two, so the comparison is the runner's, not the model's. Claude does the reading and judging in
+// between.
 
 import { main } from './cli.mjs';
 import { ConfigError, loadConfig } from './config.mjs';
@@ -38,9 +39,9 @@ export async function runAudit(args, { log, entry, now = () => new Date() }) {
   stateLines('before', before).forEach((line) => log(line));
   await main(['--repo', repoRoot, '--mode', 'manual', '--whole', '--only', NOT_MUTATION.join(','), '--report-only'], { log });
   log(`not run by the audit: ${MUTATION_CHECKS.join(', ')} (mutation takes long; run /quality-gates:mutate --all)`);
-  const osv = osvConfig(repoRoot);
-  inventoryLines(inventory(repoRoot, now(), osv)).forEach((line) => log(line));
-  if (osv === undefined) log(`  PROBLEM ${DEFAULT_OSV}`);
+  const sources = configSources(repoRoot);
+  inventoryLines(inventory(repoRoot, now(), sources)).forEach((line) => log(line));
+  if (sources.osvConfig === undefined) log(`  PROBLEM ${DEFAULT_OSV}`);
   log(`after the audit: node "${entry}" audit-after ${before.id}`);
   return 0;
 }
@@ -71,15 +72,18 @@ function stateLines(when, { id, entries }) {
 }
 
 /**
- * The OSV config the repo's quality-gates config names; undefined when the config cannot be
- * loaded, so the inventory falls back to the default and the audit says so.
+ * The OSV config and criticalPaths the repo's quality-gates config names; neither when the config
+ * cannot be loaded, so the inventory falls back to the default OSV config, lists no exclusions,
+ * and the audit says so.
  * @param {string} repoRoot
+ * @returns {import('./inventory.mjs').InventorySources}
  */
-function osvConfig(repoRoot) {
+function configSources(repoRoot) {
   try {
-    return loadConfig(repoRoot).config.checks['osv-scanner'].config;
+    const { config } = loadConfig(repoRoot);
+    return { osvConfig: config.checks['osv-scanner'].config, criticalPaths: config.criticalPaths };
   } catch (e) {
-    if (e instanceof ConfigError) return undefined;
+    if (e instanceof ConfigError) return {};
     throw e;
   }
 }
