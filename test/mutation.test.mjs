@@ -154,6 +154,39 @@ describe('planMutation', () => {
     ]);
   });
 
+  describe('! exclusions in criticalPaths', () => {
+    const tracked = ['src/core/a.cs', 'src/crud/y.cs', 'src/crud/rules/x.cs', 'src/Migrations/M1.cs', 'src/OrderDto.cs', 'tests/ATests.cs'];
+    const planned = (/** @type {Partial<Parameters<typeof planMutation>[0]>} */ o) =>
+      planMutation({ stack: 'dotnet', stackPaths: ['src', 'tests'], criticalPaths: ['!**/crud/**'], tracked, changed: [], target: { kind: 'all' }, ...o });
+    const all = (/** @type {string[]} */ criticalPaths) => planned({ criticalPaths }).files;
+
+    test('a file is critical when the last pattern that matches it is a positive one', () => {
+      expect(all(['src/**', '!src/crud/**', 'src/crud/rules/**'])).toEqual(['src/Migrations/M1.cs', 'src/OrderDto.cs', 'src/core/a.cs', 'src/crud/rules/x.cs']);
+      expect(all(['src/crud/rules/**', 'src/**', '!src/crud/**'])).toEqual(['src/Migrations/M1.cs', 'src/OrderDto.cs', 'src/core/a.cs']);
+      expect(all(['src/**', '!**/Migrations/**', '!**/*Dto.cs'])).toEqual(['src/core/a.cs', 'src/crud/rules/x.cs', 'src/crud/y.cs']);
+    });
+
+    test('a list that starts with a negation is read as if it began with **', () => {
+      expect(all(['!**/crud/**'])).toEqual(['src/Migrations/M1.cs', 'src/OrderDto.cs', 'src/core/a.cs']);
+      expect(all(['!**/crud/**', 'src/crud/rules/**'])).toEqual(['src/Migrations/M1.cs', 'src/OrderDto.cs', 'src/core/a.cs', 'src/crud/rules/x.cs']);
+    });
+
+    test('a list that excludes everything leaves no critical file', () => {
+      expect(all(['!src/**'])).toEqual([]);
+      expect(all(['!**'])).toEqual([]);
+    });
+
+    test('scope mutates only the changed files still critical; a widened run widens to those only', () => {
+      const scope = (/** @type {string[]} */ changed) => planned({ changed, target: { kind: 'scope' } });
+      expect(scope(['src/core/a.cs', 'src/crud/y.cs'])).toEqual({ files: ['src/core/a.cs'], widened: null });
+      expect(scope(['tests/ATests.cs'])).toEqual({ files: ['src/Migrations/M1.cs', 'src/OrderDto.cs', 'src/core/a.cs'], widened: 'test file changed: tests/ATests.cs' });
+    });
+
+    test('mutate <path> ignores criticalPaths, exclusions included', () => {
+      expect(planned({ target: { kind: 'path', path: 'src/crud' } }).files).toEqual(['src/crud/rules/x.cs', 'src/crud/y.cs']);
+    });
+  });
+
   test('TypeScript: tests, setup and configs widen; source files under the critical paths are mutated', () => {
     const tracked = ['web/src/a.ts', 'web/src/b.tsx', 'web/src/a.test.ts', 'web/src/test/setup.ts', 'web/vitest.config.ts', 'web/package-lock.json', 'web/src/styles.css'];
     const ts = (/** @type {string[]} */ changed) => planMutation({ stack: 'typescript', stackPaths: ['web'], criticalPaths: ['**'], tracked, changed, target: { kind: 'scope' } });

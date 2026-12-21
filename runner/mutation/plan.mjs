@@ -1,5 +1,5 @@
 import { fileKind } from '../file-kinds.mjs';
-import { globMatch, underPath } from '../glob.mjs';
+import { globListMatch, globMatch, underPath } from '../glob.mjs';
 
 /**
  * @typedef {{ kind: 'scope' } | { kind: 'all' } | { kind: 'path', path: string }} MutateTarget
@@ -15,10 +15,11 @@ import { globMatch, underPath } from '../glob.mjs';
 
 /**
  * Which source files to mutate for one stack (whole files; the tools take the list).
- * - scope: changed source files under the critical paths. A changed test, dependency or config
- *   file widens to every critical source file, because it can change any mutant's outcome.
- * - all: every source file under the critical paths.
- * - path: every source file under that path.
+ * Critical means criticalPaths make it so, as globListMatch reads them.
+ * - scope: changed critical source files. A changed test, dependency or config file widens to
+ *   every critical source file, because it can change any mutant's outcome.
+ * - all: every critical source file.
+ * - path: every source file under that path; criticalPaths do not apply.
  * @param {PlanInput} input
  * @returns {{ files: string[], widened: string | null }}
  */
@@ -73,7 +74,7 @@ function isAboveStack(stackPaths, f) {
  * @param {string[]} files
  */
 function criticalSources(input, files) {
-  return files.filter((f) => isSource(input, f) && input.criticalPaths.some((g) => globMatch(g, f))).sort();
+  return files.filter((f) => isSource(input, f) && globListMatch(input.criticalPaths, f)).sort();
 }
 
 /**

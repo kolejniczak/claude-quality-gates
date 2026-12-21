@@ -24,6 +24,23 @@ export function globMatch(glob, path) {
 }
 
 /**
+ * Match a path against an ordered list of globs, gitignore-style: an entry starting with `!`
+ * excludes what it matches, and the last entry that matches the path decides. A list that starts
+ * with an exclusion is read as if it began with `**`: a lone exclusion keeps everything else.
+ * @param {string[]} globs
+ * @param {string} path forward slashes
+ */
+export function globListMatch(globs, path) {
+  const impliedAll = globs[0]?.startsWith('!') ?? false;
+  let matched = impliedAll;
+  for (const g of globs) {
+    const exclude = g.startsWith('!');
+    if (globMatch(exclude ? g.slice(1) : g, path)) matched = !exclude;
+  }
+  return matched;
+}
+
+/**
  * Whether a file is a stack path or under it. Stack paths are literal (the schema refuses
  * wildcards and second spellings), so this is no glob: `.` is the repo root, otherwise an exact
  * match or a descendant. Stack membership is decided with it, so the checks share one rule.

@@ -186,6 +186,27 @@ describe('loadConfig', () => {
     );
   });
 
+  test('criticalPaths take ! exclusions, alone or after includes', () => {
+    const paths = ['src/**', '!**/Migrations/**', '!**/*Dto.cs'];
+    expect(loadConfig(repoWith({ ...minimal, criticalPaths: paths })).config.criticalPaths).toEqual(paths);
+    expect(loadConfig(repoWith({ ...minimal, criticalPaths: ['!**/crud/**'] })).config.criticalPaths).toEqual(['!**/crud/**']);
+  });
+
+  test.each(['!', '!!src/**', '!/src/**', '!C:/src/**', '!c:src', '!../**', '!src/../x', '!src\\crud'])('criticalPaths refuse %j, naming the entry', (entry) => {
+    expect(() => loadConfig(repoWith({ ...minimal, criticalPaths: ['src/**', entry] }))).toThrow(
+      new ConfigError(
+        `.claude/quality-gates.json does not match the schema:\n  /criticalPaths/1: "${entry}" is not allowed: a repo-relative glob, optionally after one ! that excludes: not absolute, no drive letter, no .., no backslash, and a glob after the !`,
+      ),
+    );
+  });
+
+  test('the schema describes the ! form, and only criticalPaths use the globs that take it', () => {
+    const text = readFileSync(new URL('../schema/quality-gates.schema.json', import.meta.url), 'utf8');
+    const schema = /** @type {{ properties: { criticalPaths: { description: string, $ref: string } } }} */ (parseJson(text));
+    expect(schema.properties.criticalPaths.description).toContain('a leading ! excludes');
+    expect(text.split(`"${schema.properties.criticalPaths.$ref}"`)).toHaveLength(2);
+  });
+
   test('rejects an unknown runOn value', () => {
     expect(() => loadConfig(repoWith({ ...minimal, checks: { gitleaks: { runOn: ['nightly'] } } }))).toThrow(
       /\/checks\/gitleaks\/runOn\/0: must be one of commit, push, manual/,

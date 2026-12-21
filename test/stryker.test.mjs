@@ -320,6 +320,22 @@ describe('the mutate entry point', () => {
     expect(one.ran().results.map((r) => r.check)).toEqual(['stryker-net']);
   });
 
+  test('! exclusions: an excluded file is not mutated, nothing left is SKIP, and a path still mutates it', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')] }) }, { criticalPaths: ['app/src/**', '!**/Crud/**'] });
+    repo.write('app/src/Demo.Core/Crud/Repo.cs', '// crud\n');
+    repo.commitAll('crud');
+    const scoped = await repo.gate(['mutate']);
+    expect(scoped.result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'] } });
+    expect((await repo.gate(['mutate', '--all'])).result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'] } });
+    const path = await repo.gate(['mutate', 'app/src/Demo.Core/Crud']);
+    expect(path.result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Crud/Repo.cs'] } });
+
+    repo.configure((config) => {
+      config.criticalPaths = ['!**/Demo.Core/**'];
+    });
+    expect((await repo.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({ status: 'SKIP', skipReason: 'no critical-path source file changed in the .NET stack' });
+  });
+
   test('with no argument it mutates the critical-path files changed in scope', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')] }) });
     const { result } = await repo.gate(['mutate']);
@@ -616,6 +632,25 @@ describe('stryker-js', () => {
     });
     expect(pinned((await repo.gate(argv)).result('stryker-js'))).toEqual({ status: 'SKIP', toolVersion: TOOL_VERSION, findings: [], skipReason });
     expect(runs(repo)).toEqual([]);
+  });
+
+  test('! exclusions: an excluded changed file is not mutated; a list that leaves nothing critical is SKIP', async () => {
+    const repo = packagesRepo({ stryker: KILLED }, { changes: ['web/src/app.ts', 'web/src/crud/user.ts'] });
+    repo.configure((config) => {
+      config.criticalPaths = ['!**/crud/**'];
+    });
+    expect((await repo.gate(only('stryker-js'))).result('stryker-js')).toMatchObject({ status: 'PASS', details: { files: ['web/src/app.ts'] } });
+    expect(runs(repo)).toEqual([{ folder: 'web', mutate: ['src/app.ts'] }]);
+
+    repo.configure((config) => {
+      config.criticalPaths = ['web/**', '!web/src/**'];
+    });
+    expect(pinned((await repo.gate(only('stryker-js'))).result('stryker-js'))).toEqual({
+      status: 'SKIP',
+      toolVersion: TOOL_VERSION,
+      findings: [],
+      skipReason: 'no critical-path source file changed in the TypeScript stack',
+    });
   });
 
   const REPORT = matching(/^\.metrics\/quality-gates\/[\d_-]+-manual\/stryker-js\/web\/mutation-report\.json$/);

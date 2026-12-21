@@ -104,7 +104,17 @@ Validated against [`schema/quality-gates.schema.json`](../schema/quality-gates.s
 - Each `typescript` path is a package folder with `package.json` and an npm lock file; each
   `dotnet` path is a folder; a `python` path may be a file or a folder.
 - `criticalPaths` are repo-relative globs where mutation testing applies: `**` spans folders, `*`
-  stays inside one, and a plain path covers everything under it. The default is `**`.
+  stays inside one, and a plain path covers everything under it. The default is `**`. Only the
+  mutation checks (`stryker-net`, `stryker-js`) read them.
+  - **Exclusions.** As in `.gitignore`, a leading `!` excludes what the rest of the glob matches,
+    and the last entry that matches a file decides. In `["src/**", "!**/Migrations/**",
+    "!**/*Dto.cs"]`, everything under `src` is critical except migrations and DTOs; in
+    `["src/**", "!src/crud/**", "src/crud/rules/**"]`, `src/crud/rules/x.cs` is critical again.
+  - A list that starts with an exclusion is read as if it began with `**`: `["!**/crud/**"]` is
+    everything except crud. A list that leaves no file critical is valid, and the mutation checks
+    then SKIP.
+  - The config refuses a bare `!`, a second `!`, and a `!` before an absolute path or a drive
+    letter. As for any entry, `..` and backslashes are refused anywhere in it.
 
 Each check takes `enabled` (default `true`), `required` (default `true`), `runOn`
 (`commit`/`push`/`manual`) and `timeoutSeconds`, plus its own settings. A check with
@@ -267,11 +277,12 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
 ## Mutation (`stryker-net`, `stryker-js`)
 
 - **Which files are mutated** (`runner/mutation/plan.mjs`):
-  - **Normal run:** the changed source files under `criticalPaths`.
+  - **Normal run:** the changed source files that `criticalPaths` make critical (exclusions
+    applied).
   - **Widened run:** if a test, dependency or config file of the stack changed, every critical
-    source file.
+    source file. An excluded file stays excluded.
   - **`mutate --all`:** every critical source file.
-  - **`mutate <path>`:** the source files under that path.
+  - **`mutate <path>`:** the source files under that path, whatever `criticalPaths` say.
 - **Stryker.NET.** The runner runs `dotnet stryker --solution … -m **/<file> … --break-at 100
   --threshold-high 100 --threshold-low 100 -r json -O …` from the solution folder.
   - Exit 0 means done, and 2 means the score is below break-at. Anything else is `ERROR`.

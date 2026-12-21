@@ -10,6 +10,9 @@ on the commit in `main` that has it. Push the tag with the merge into `main`. Th
 committed `.claude/settings.json` pins the marketplace to `ref: v<version>`, so until the tag
 exists a new checkout has no install the guard accepts, and Claude's commits there are blocked.
 
+The release notes are `CHANGELOG.md`: a user-visible change adds a line under `## Unreleased`,
+and the release renames that heading to `## <version>`.
+
 ## Release checklist (after the tag is pushed)
 
 Run in a fresh session. Steps 3 and 4 change only untracked or uncommitted state; put each change
