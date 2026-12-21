@@ -1,11 +1,11 @@
 ---
 name: audit
-description: Audit this repo against its own standards, read-only. Runs every check but mutation on the whole repo, gathers CodeScene evidence, lists every crap-allow marker, Stryker suppression and OSV exception, and reports findings. Implements nothing.
+description: Audit this repo against its own standards, read-only. Runs every check but mutation on the whole repo, gathers CodeScene evidence, lists every crap-allow marker, Stryker suppression, mutation exclusion and OSV exception, and reports findings. Implements nothing.
 disable-model-invocation: true
 allowed-tools: Bash(node:*), Read, Grep, Glob
 ---
 
-The quality-gates runner has recorded git status, run the checks on the whole repo (report-only) and listed the repo's markers, suppressions and exceptions:
+The quality-gates runner has recorded git status, run the checks on the whole repo (report-only) and listed the repo's markers, suppressions, exclusions and exceptions:
 
 !`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" audit $ARGUMENTS`
 
@@ -32,6 +32,6 @@ In this order:
 4. **Quick wins**: small fixes with a clear payoff.
 5. **Roadmap**: the larger work, in the order to do it.
 6. **Checks run and checks unavailable**: each check from the runner output with its status; every SKIP and ERROR with its reason (a SKIP is not a pass); the mutation checks the audit did not run; CodeScene, if its tools were missing.
-7. **Markers, suppressions and exceptions**: the runner's `crap-allow markers`, `Stryker suppressions` and `OSV exceptions` lines, copied exactly, with a short judgement of any PROBLEM line and of any reason that does not hold up.
+7. **Markers, suppressions, exclusions and exceptions**: the runner's `crap-allow markers`, `Stryker suppressions`, `mutation exclusions` and `OSV exceptions` lines, copied exactly, with a short judgement of any PROBLEM line and of any reason that does not hold up. A mutation exclusion is a `!` entry in `criticalPaths`: it turns mutation testing off for the code it matches, and has no written reason. Judge each one from the excluded code: look at a few of the files it matches, and say whether they still look like plumbing (generated code, DTOs, migrations, wiring) or whether real logic has moved in and should be mutated again. One that matches no tracked file is a typo or a renamed folder: say which, if you can tell.
 
 Implement nothing, even a one-line fix. If the user wants a finding fixed, they will ask after the audit.

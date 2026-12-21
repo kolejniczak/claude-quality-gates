@@ -82,8 +82,8 @@
       }
     },
     "criticalPaths": {
-      "description": "Repo-relative globs where mutation testing applies (** spans folders, * stays inside one). Default: everything.",
-      "$ref": "#/$defs/globs"
+      "description": "Repo-relative globs where mutation testing applies (** spans folders, * stays inside one). Only the mutation checks read them. Gitignore-style: a leading ! excludes what the glob matches, and the last entry that matches a file decides; a list that starts with an exclusion is read as if it began with **. Default: everything.",
+      "$ref": "#/$defs/criticalPathGlobs"
     },
     "checks": {
       "type": "object",
@@ -479,14 +479,14 @@
     }
   },
   "$defs": {
-    "globs": {
+    "criticalPathGlobs": {
       "type": "array",
       "minItems": 1,
       "items": {
-        "description": "a repo-relative glob: not absolute, no drive letter, no .., no backslash",
+        "description": "a repo-relative glob, optionally after one ! that excludes: not absolute, no drive letter, no .., no backslash, and a glob after the !",
         "type": "string",
         "minLength": 1,
-        "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\.\\.)[^\\\\]+$"
+        "pattern": "^!?(?!!)(?!/)(?![A-Za-z]:)(?!.*\\.\\.)[^\\\\]+$"
       }
     },
     "literalPath": {

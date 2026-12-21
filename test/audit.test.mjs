@@ -75,6 +75,7 @@ describe('/quality-gates:audit', () => {
         'crap-allow markers: 1',
         '  app/src/Demo.Core/Slow.cs:1  ceiling 12 — compiler-generated branches',
         'Stryker suppressions: none',
+        'mutation exclusions: none',
         'OSV exceptions: none (no osv-scanner.toml)',
       ]),
     });
@@ -93,7 +94,27 @@ describe('/quality-gates:audit', () => {
         'crap-allow markers: 1',
         '  app/src/Demo.Core/Slow.cs:1  ceiling 12 — compiler-generated branches',
         'Stryker suppressions: none',
+        'mutation exclusions: none',
         'OSV exceptions: none (no sec/osv.toml)',
+      ]),
+    );
+  });
+
+  test('the exclusions in the repo\'s criticalPaths are listed, one that matches nothing as a problem', () => {
+    const repo = auditedRepo();
+    repo.configure((config) => {
+      config.criticalPaths = ['!app/src/Demo.Core/Slow.cs', '!web/**'];
+    });
+    const id = stateOf(repo);
+    expect(runLines(entry(repo.root, ['audit']).stdout)).toEqual(
+      passingAudit(repo, id, [
+        'crap-allow markers: 1',
+        '  app/src/Demo.Core/Slow.cs:1  ceiling 12 — compiler-generated branches',
+        'Stryker suppressions: none',
+        'mutation exclusions in criticalPaths: 2',
+        '  !app/src/Demo.Core/Slow.cs  excludes 1 tracked file',
+        '  !web/**  PROBLEM matches no tracked file: a typo or a renamed folder?',
+        'OSV exceptions: none (no osv-scanner.toml)',
       ]),
     );
   });
@@ -116,6 +137,7 @@ describe('/quality-gates:audit', () => {
         'crap-allow markers: 1',
         '  app/src/Demo.Core/Slow.cs:1  ceiling 12 — compiler-generated branches',
         'Stryker suppressions: none',
+        'mutation exclusions: unknown (the quality-gates config cannot be loaded)',
         'OSV exceptions: none (no osv-scanner.toml)',
         '  PROBLEM the quality-gates config cannot be loaded, so this is the default osv-scanner.toml, which the checks may not use',
         `after the audit: node "${ENTRY}" audit-after ${id}`,

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { dotnetChanges } from '../runner/checks/dotnet-tests.mjs';
 import { tsPackages } from '../runner/checks/ts-packages.mjs';
 import { fileKind, isStackSource } from '../runner/file-kinds.mjs';
-import { underPath } from '../runner/glob.mjs';
+import { exclusionEffects, underPath } from '../runner/glob.mjs';
 import { planMutation } from '../runner/mutation/plan.mjs';
 
 const CHANGED = [
@@ -54,6 +54,25 @@ describe('underPath', () => {
 
   test('treats a wildcard as a literal character, not a glob', () => {
     expect(underPath('packages/*', 'packages/a/src/x.ts')).toBe(false);
+  });
+});
+
+describe('exclusionEffects', () => {
+  const FILES = ['src/app.ts', 'src/crud/a.ts', 'src/crud/b.ts', 'src/crud/rules/r.ts', 'docs/x.md'];
+  /** @param {string[]} globs */
+  const effects = (globs) => exclusionEffects(globs, FILES).map(({ glob, matched, excluded }) => `${glob} ${matched}/${excluded}`);
+
+  test.each([
+    { name: 'counts what an exclusion takes out of what came before', globs: ['src/**', '!src/crud/**'], want: ['!src/crud/** 3/3'] },
+    { name: 'a later entry that matches again takes a file back', globs: ['src/**', '!src/crud/**', 'src/crud/rules/**'], want: ['!src/crud/** 3/2'] },
+    { name: 'a lone exclusion excludes from everything', globs: ['!**/crud/**'], want: ['!**/crud/** 3/3'] },
+    { name: 'a file that was not critical anyway is matched, not excluded', globs: ['src/app.ts', '!src/crud/**'], want: ['!src/crud/** 3/0'] },
+    { name: 'a file two exclusions match counts once, for the last', globs: ['src/**', '!src/crud/**', '!src/crud/a.ts'], want: ['!src/crud/** 3/2', '!src/crud/a.ts 1/1'] },
+    { name: 'an exclusion repeated counts for the last copy', globs: ['src/**', '!src/crud/**', '!src/crud/**'], want: ['!src/crud/** 3/0', '!src/crud/** 3/3'] },
+    { name: 'one that matches nothing', globs: ['src/**', '!lib/**'], want: ['!lib/** 0/0'] },
+    { name: 'no exclusions, nothing listed', globs: ['src/**'], want: [] },
+  ])('$name', ({ globs, want }) => {
+    expect(effects(globs)).toEqual(want);
   });
 });
 

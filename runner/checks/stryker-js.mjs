@@ -5,7 +5,7 @@ import { NPM_RESTORE } from '../pins.mjs';
 import { underPath } from '../glob.mjs';
 import { asString, isObject } from '../json.mjs';
 import { trackedFiles } from '../git.mjs';
-import { auditFiles, targetLabel } from '../mutation/common.mjs';
+import { auditFiles, targetLabel, withNotMutated } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
 import { evaluateMutation, evaluateZeroMutants, mutationReport } from '../mutation/report.mjs';
 import { relativeTo } from './crap.mjs';
@@ -22,7 +22,7 @@ const reportFileIn = (dir) => join(dir, 'mutation-report.json');
 /** @typedef {import('../run.mjs').Outcome} Outcome */
 /** @typedef {import('./ts-packages.mjs').TsPackage} TsPackage */
 /** @typedef {{ command: string[], version: string }} PackageStryker a package's StrykerJS core */
-/** @typedef {{ files: string[], widened: string | null }} Plan */
+/** @typedef {import('../mutation/plan.mjs').MutationPlan} Plan */
 /**
  * Where StrykerJS runs for a package: from the package, or from the repo root with sandbox "repo".
  * @typedef {{ repoSandbox: boolean, cwd: string, fromCwd: (file: string) => string }} Layout
@@ -45,11 +45,11 @@ export const strykerJs = {
     const toolVersion = [...new Set(tools.map(strykerVersion))].join('; ');
 
     const target = ctx.mutateTarget;
-    const outcomes = await runPlanned(ctx, packages, tools);
-    if (outcomes.length === 0) return { status: 'SKIP', toolVersion, skipReason: nothingPlanned(target) };
+    const { outcomes, notMutated } = await runPlanned(ctx, packages, tools);
+    if (outcomes.length === 0) return withNotMutated({ status: 'SKIP', toolVersion, skipReason: nothingPlanned(target) }, notMutated);
     // One outcome combines to itself, so its details are the package's own.
     const outcome = combine(outcomes);
-    return { ...outcome, toolVersion, details: { target: targetLabel(target), ...outcome.details } };
+    return withNotMutated({ ...outcome, toolVersion, details: { target: targetLabel(target), ...outcome.details } }, notMutated);
   },
 };
 
@@ -70,13 +70,16 @@ async function strykerTool(ctx, pkg) {
 }
 
 /**
- * Runs StrykerJS for every package with a file to mutate, in package order.
+ * Runs StrykerJS for every package with a file to mutate, in package order; also returns the
+ * changed source files no package mutates because criticalPaths leave them out.
  * @param {CheckContext} ctx @param {TsPackage[]} packages @param {PackageStryker[]} tools
- * @returns {Promise<Outcome[]>}
+ * @returns {Promise<{ outcomes: Outcome[], notMutated: string[] }>}
  */
 async function runPlanned(ctx, packages, tools) {
   const tracked = trackedFiles(ctx.repoRoot);
   const outcomes = [];
+  /** @type {Set<string>} */
+  const notMutated = new Set();
   for (const [i, pkg] of packages.entries()) {
     const plan = planMutation({
       stack: 'typescript',
@@ -86,9 +89,10 @@ async function runPlanned(ctx, packages, tools) {
       changed: Object.keys(ctx.scope.changes),
       target: ctx.mutateTarget,
     });
+    for (const f of plan.notMutated) notMutated.add(f);
     if (plan.files.length > 0) outcomes.push(await runPackage(ctx, pkg, tools[i], plan));
   }
-  return outcomes;
+  return { outcomes, notMutated: [...notMutated].sort() };
 }
 
 /** @param {CheckContext['mutateTarget']} target */
