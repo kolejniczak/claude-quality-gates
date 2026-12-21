@@ -8,3 +8,7 @@
   except crud. Before, an entry starting with `!` matched nothing. No migration is needed. Only
   the mutation checks read `criticalPaths`. See
   [the reference](docs/reference.md#config-claudequality-gatesjson).
+- **The mutation checks name the changed files they skip.** A push or `mutate` run whose changed
+  source files fall outside `criticalPaths` prints
+  `note: not mutated (outside criticalPaths): N files` and lists them in `details.notMutated`.
+  The note does not change the status or the verdict.

@@ -93,13 +93,14 @@ describe('planMutation', () => {
     });
 
   test('mutates the changed source files under the critical paths', () => {
-    expect(plan({})).toEqual({ files: ['backend/src/App.Core/Calc.cs'], widened: null });
+    expect(plan({})).toEqual({ files: ['backend/src/App.Core/Calc.cs'], widened: null, notMutated: ['backend/src/App.Http/Endpoints.cs'] });
   });
 
   test('a changed test, dependency or config file widens to every critical source file', () => {
     expect(plan({ changed: ['backend/tests/App.Core.Tests/CalcTests.cs'] })).toEqual({
       files: ['backend/src/App.Core/Calc.cs', 'backend/src/App.Core/Money.cs'],
       widened: 'test file changed: backend/tests/App.Core.Tests/CalcTests.cs',
+      notMutated: [],
     });
     expect(plan({ changed: ['backend/Directory.Packages.props'] }).widened).toBe('dependency file changed: backend/Directory.Packages.props');
     expect(plan({ changed: ['backend/src/App.Core/App.Core.csproj'] }).widened).toBe('dependency file changed: backend/src/App.Core/App.Core.csproj');
@@ -138,7 +139,7 @@ describe('planMutation', () => {
   });
 
   test('a docs change mutates nothing', () => {
-    expect(plan({ changed: ['backend/README.md'] })).toEqual({ files: [], widened: null });
+    expect(plan({ changed: ['backend/README.md'] })).toEqual({ files: [], widened: null, notMutated: [] });
   });
 
   test('--all takes every critical source file; a path takes the source files under it', () => {
@@ -178,23 +179,58 @@ describe('planMutation', () => {
 
     test('scope mutates only the changed files still critical; a widened run widens to those only', () => {
       const scope = (/** @type {string[]} */ changed) => planned({ changed, target: { kind: 'scope' } });
-      expect(scope(['src/core/a.cs', 'src/crud/y.cs'])).toEqual({ files: ['src/core/a.cs'], widened: null });
-      expect(scope(['tests/ATests.cs'])).toEqual({ files: ['src/Migrations/M1.cs', 'src/OrderDto.cs', 'src/core/a.cs'], widened: 'test file changed: tests/ATests.cs' });
+      expect(scope(['src/core/a.cs', 'src/crud/y.cs'])).toEqual({ files: ['src/core/a.cs'], widened: null, notMutated: ['src/crud/y.cs'] });
+      expect(scope(['tests/ATests.cs'])).toEqual({ files: ['src/Migrations/M1.cs', 'src/OrderDto.cs', 'src/core/a.cs'], widened: 'test file changed: tests/ATests.cs', notMutated: [] });
     });
 
     test('mutate <path> ignores criticalPaths, exclusions included', () => {
       expect(planned({ target: { kind: 'path', path: 'src/crud' } }).files).toEqual(['src/crud/rules/x.cs', 'src/crud/y.cs']);
+    });
+
+    describe('notMutated: the changed source files of the stack that criticalPaths leave out', () => {
+      const notMutated = (/** @type {Partial<Parameters<typeof planMutation>[0]>} */ o) => planned({ target: { kind: 'scope' }, ...o }).notMutated;
+
+      test('lists the changed files a negation excludes, sorted', () => {
+        expect(notMutated({ changed: ['src/crud/y.cs', 'src/core/a.cs', 'src/Migrations/M1.cs'], criticalPaths: ['src/**', '!**/crud/**', '!**/Migrations/**'] })).toEqual([
+          'src/Migrations/M1.cs',
+          'src/crud/y.cs',
+        ]);
+      });
+
+      test('lists the changed files outside a positive-only list', () => {
+        expect(notMutated({ changed: ['src/core/a.cs', 'src/OrderDto.cs'], criticalPaths: ['src/core/**'] })).toEqual(['src/OrderDto.cs']);
+      });
+
+      test('is empty when every changed source file is critical', () => {
+        expect(notMutated({ changed: ['src/core/a.cs'] })).toEqual([]);
+      });
+
+      test('a widened run still lists them', () => {
+        expect(planned({ target: { kind: 'scope' }, changed: ['tests/ATests.cs', 'src/crud/y.cs'] })).toMatchObject({
+          widened: 'test file changed: tests/ATests.cs',
+          notMutated: ['src/crud/y.cs'],
+        });
+      });
+
+      test('counts only the source files of the stack: not tests, docs, configs or files outside it', () => {
+        expect(notMutated({ changed: ['tests/crud/CrudTests.cs', 'src/crud/README.md', 'src/crud/App.csproj', 'other/crud/z.cs', 'src/crud/z.ts'] })).toEqual([]);
+      });
+
+      test('--all and a path list none', () => {
+        expect(notMutated({ changed: ['src/crud/y.cs'], target: { kind: 'all' } })).toEqual([]);
+        expect(notMutated({ changed: ['src/crud/y.cs'], target: { kind: 'path', path: 'src/core' } })).toEqual([]);
+      });
     });
   });
 
   test('TypeScript: tests, setup and configs widen; source files under the critical paths are mutated', () => {
     const tracked = ['web/src/a.ts', 'web/src/b.tsx', 'web/src/a.test.ts', 'web/src/test/setup.ts', 'web/vitest.config.ts', 'web/package-lock.json', 'web/src/styles.css'];
     const ts = (/** @type {string[]} */ changed) => planMutation({ stack: 'typescript', stackPaths: ['web'], criticalPaths: ['**'], tracked, changed, target: { kind: 'scope' } });
-    expect(ts(['web/src/b.tsx', 'web/src/styles.css'])).toEqual({ files: ['web/src/b.tsx'], widened: null });
+    expect(ts(['web/src/b.tsx', 'web/src/styles.css'])).toEqual({ files: ['web/src/b.tsx'], widened: null, notMutated: [] });
     expect(ts(['web/src/a.test.ts']).widened).toBe('test file changed: web/src/a.test.ts');
     expect(ts(['web/src/test/setup.ts']).widened).toBe('test file changed: web/src/test/setup.ts');
     expect(ts(['web/vitest.config.ts']).widened).toBe('config file changed: web/vitest.config.ts');
-    expect(ts(['web/package-lock.json'])).toEqual({ files: ['web/src/a.ts', 'web/src/b.tsx'], widened: 'dependency file changed: web/package-lock.json' });
+    expect(ts(['web/package-lock.json'])).toEqual({ files: ['web/src/a.ts', 'web/src/b.tsx'], widened: 'dependency file changed: web/package-lock.json', notMutated: [] });
   });
 });
 

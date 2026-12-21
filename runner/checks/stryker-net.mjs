@@ -4,7 +4,7 @@ import { ToolMissingError, findOnPath } from '../exec.mjs';
 import { DOTNET_SDK_INSTALL, DOTNET_STRYKER_INSTALL } from '../pins.mjs';
 import { asString, isObject, parseJson } from '../json.mjs';
 import { trackedFiles } from '../git.mjs';
-import { auditFiles, targetLabel } from '../mutation/common.mjs';
+import { auditFiles, targetLabel, withNotMutated } from '../mutation/common.mjs';
 import { planMutation } from '../mutation/plan.mjs';
 import { evaluateMutation, mutationReport } from '../mutation/report.mjs';
 import { toolStep } from '../tool-step.mjs';
@@ -26,26 +26,27 @@ export const strykerNet = {
     // Resolve the tool first: an empty scope must not hide a missing Stryker.
     const pinned = manifestVersion(ctx.repoRoot, dirname(solution));
     const tool = { label: 'Stryker.NET', command: strykerCommand(ctx.config.tools), toolVersion: `dotnet-stryker ${pinned}` };
-    return toolStep(ctx, tool, (step) => mutate(ctx, step, { solution, pinned }));
+    const plan = planMutation({
+      stack: 'dotnet',
+      stackPaths: /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet).paths,
+      criticalPaths: ctx.config.criticalPaths,
+      tracked: trackedFiles(ctx.repoRoot),
+      changed: Object.keys(ctx.scope.changes),
+      target: ctx.mutateTarget,
+    });
+    const outcome = await toolStep(ctx, tool, (step) => mutate(ctx, step, { solution, pinned, plan }));
+    return withNotMutated(outcome, plan.notMutated);
   },
 };
 
 /**
  * Runs Stryker.NET over the planned files and judges its report.
  * @param {CheckContext} ctx @param {import('../tool-step.mjs').ToolStep} step
- * @param {{ solution: string, pinned: string }} stryker the solution file and the pinned version
+ * @param {{ solution: string, pinned: string, plan: import('../mutation/plan.mjs').MutationPlan }} stryker the solution file, the pinned version and what to mutate
  * @returns {Promise<Outcome>}
  */
-async function mutate(ctx, step, { solution, pinned }) {
+async function mutate(ctx, step, { solution, pinned, plan }) {
   const target = ctx.mutateTarget;
-  const plan = planMutation({
-    stack: 'dotnet',
-    stackPaths: /** @type {NonNullable<typeof ctx.config.stacks.dotnet>} */ (ctx.config.stacks.dotnet).paths,
-    criticalPaths: ctx.config.criticalPaths,
-    tracked: trackedFiles(ctx.repoRoot),
-    changed: Object.keys(ctx.scope.changes),
-    target,
-  });
   if (plan.files.length === 0) {
     return { status: 'SKIP', skipReason: target.kind === 'scope' ? 'no critical-path source file changed in the .NET stack' : `${targetLabel(target)} holds no .NET source file` };
   }

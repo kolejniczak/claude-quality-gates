@@ -27,6 +27,16 @@ function netRepo(tools, config = {}) {
 
 const only = (/** @type {string} */ checks) => ['--mode', 'manual', '--only', checks];
 
+/**
+ * A run whose mutation check reports no changed file left out by criticalPaths: no note, no list, no line.
+ * @param {Awaited<ReturnType<import('./support/gate-repo.mjs').GateRepo['gate']>>} run @param {string} check
+ */
+function expectNothingNotMutated(run, check) {
+  expect(run.result(check).notes).toEqual([]);
+  expect(run.result(check).details).not.toHaveProperty('notMutated');
+  expect(run.output).not.toContain('not mutated');
+}
+
 describe('stryker-net', () => {
   test('passes when every mutant is killed; mutates the changed file at 100% thresholds', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed'), mutant('Timeout', 14), mutant('Ignored', 15)] }) });
@@ -326,9 +336,11 @@ describe('the mutate entry point', () => {
     repo.commitAll('crud');
     const scoped = await repo.gate(['mutate']);
     expect(scoped.result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'] } });
-    expect((await repo.gate(['mutate', '--all'])).result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'] } });
+    const all = await repo.gate(['mutate', '--all']);
+    expect(all.result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'] } });
     const path = await repo.gate(['mutate', 'app/src/Demo.Core/Crud']);
     expect(path.result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Crud/Repo.cs'] } });
+    for (const run of [all, path]) expectNothingNotMutated(run, 'stryker-net');
 
     repo.configure((config) => {
       config.criticalPaths = ['!**/Demo.Core/**'];
@@ -338,8 +350,33 @@ describe('the mutate entry point', () => {
 
   test('with no argument it mutates the critical-path files changed in scope', async () => {
     const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Killed')] }) });
-    const { result } = await repo.gate(['mutate']);
-    expect(result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'], target: 'critical paths changed in scope' } });
+    const run = await repo.gate(['mutate']);
+    expect(run.result('stryker-net')).toMatchObject({ status: 'PASS', details: { files: ['app/src/Demo.Core/Calc.cs'], target: 'critical paths changed in scope' } });
+    expectNothingNotMutated(run, 'stryker-net');
+  });
+
+  test('changed source files outside criticalPaths: one note line with the count, listed in the result, status untouched', async () => {
+    const repo = netRepo({ 'dotnet-stryker': strykerNet({ mutants: [mutant('Survived')], exit: 2 }) }, { criticalPaths: ['app/src/Demo.Core/Calc.cs'] });
+    repo.write('app/src/Demo.Core/Crud/Repo.cs', '// crud\n');
+    repo.write('app/src/Demo.Core/Crud/Dto.cs', '// dto\n');
+    repo.write('app/src/Demo.Core/Crud/README.md', 'docs\n');
+    repo.commitAll('crud');
+    const run = await repo.gate(only('stryker-net'));
+    expect(run.result('stryker-net')).toMatchObject({
+      status: 'FAIL',
+      notes: ['not mutated (outside criticalPaths): 2 files'],
+      details: { files: ['app/src/Demo.Core/Calc.cs'], notMutated: ['app/src/Demo.Core/Crud/Dto.cs', 'app/src/Demo.Core/Crud/Repo.cs'] },
+    });
+    expect(run.output.split('\n').filter((l) => l.includes('not mutated'))).toEqual(['      note: not mutated (outside criticalPaths): 2 files']);
+
+    repo.configure((config) => {
+      config.criticalPaths = ['!**/Demo.Core/**'];
+    });
+    expect((await repo.gate(only('stryker-net'))).result('stryker-net')).toMatchObject({
+      status: 'SKIP',
+      notes: ['not mutated (outside criticalPaths): 3 files'],
+      details: { notMutated: ['app/src/Demo.Core/Calc.cs', 'app/src/Demo.Core/Crud/Dto.cs', 'app/src/Demo.Core/Crud/Repo.cs'] },
+    });
   });
 
   test('a path that holds source of another stack only is SKIP naming the path', async () => {
@@ -650,7 +687,46 @@ describe('stryker-js', () => {
       toolVersion: TOOL_VERSION,
       findings: [],
       skipReason: 'no critical-path source file changed in the TypeScript stack',
+      details: { notMutated: ['web/src/app.ts', 'web/src/crud/user.ts'] },
     });
+  });
+
+  test('changed source files outside criticalPaths: a note with the count and the files in the result, across packages, widened or not', async () => {
+    const changes = ['web/src/app.ts', 'web/src/crud/user.ts', 'api/src/app.ts', 'api/src/crud/order.ts', 'api/src/crud/order.test.ts'];
+    const repo = packagesRepo({ stryker: KILLED }, { packages: ['web', 'api'], changes });
+    repo.configure((config) => {
+      config.criticalPaths = ['!**/crud/**'];
+    });
+    const run = await repo.gate(only('stryker-js'));
+    expect(run.result('stryker-js')).toMatchObject({
+      status: 'PASS',
+      notes: ['not mutated (outside criticalPaths): 2 files'],
+      details: {
+        packages: [
+          { package: 'web', widened: null },
+          { package: 'api', widened: 'test file changed: api/src/crud/order.test.ts' },
+        ],
+        notMutated: ['api/src/crud/order.ts', 'web/src/crud/user.ts'],
+      },
+    });
+    expect(run.output).toContain('      note: not mutated (outside criticalPaths): 2 files');
+
+    repo.configure((config) => {
+      config.criticalPaths = ['**'];
+    });
+    const none = await repo.gate(only('stryker-js'));
+    expect(none.result('stryker-js').status).toBe('PASS');
+    expectNothingNotMutated(none, 'stryker-js');
+  });
+
+  test('--all prints no not-mutated line', async () => {
+    const repo = packagesRepo({ stryker: KILLED }, { changes: ['web/src/app.ts', 'web/src/crud/user.ts'] });
+    repo.configure((config) => {
+      config.criticalPaths = ['!**/crud/**'];
+    });
+    const run = await repo.gate(['mutate', '--all']);
+    expect(run.result('stryker-js').status).toBe('PASS');
+    expectNothingNotMutated(run, 'stryker-js');
   });
 
   const REPORT = matching(/^\.metrics\/quality-gates\/[\d_-]+-manual\/stryker-js\/web\/mutation-report\.json$/);

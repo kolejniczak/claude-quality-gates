@@ -283,6 +283,12 @@ Same formula and limit as .NET. Implemented in `runner/checks/ts-crap.mjs`, a pu
     source file. An excluded file stays excluded.
   - **`mutate --all`:** every critical source file.
   - **`mutate <path>`:** the source files under that path, whatever `criticalPaths` say.
+- **Skipped files are reported.** When a normal or widened run leaves out changed source files of
+  the check's stack because `criticalPaths` do not make them critical, the check prints one note,
+  such as `note: not mutated (outside criticalPaths): 3 files`, and lists the files in
+  `details.notMutated` of `result.json`. The note never changes the status or the verdict.
+  Changed tests, docs and other stacks' files are not counted. `mutate --all` and
+  `mutate <path>` print no such note.
 - **Stryker.NET.** The runner runs `dotnet stryker --solution … -m **/<file> … --break-at 100
   --threshold-high 100 --threshold-low 100 -r json -O …` from the solution folder.
   - Exit 0 means done, and 2 means the score is below break-at. Anything else is `ERROR`.
