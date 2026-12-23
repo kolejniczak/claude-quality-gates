@@ -130,7 +130,8 @@ describe('the entry, run from the repo Claude works in', () => {
         gitleaks: GITLEAKS.leak,
         jscpd: jscpdTool({ report: { duplicates: [], statistics: { total: { sources: 1, newClones: 0 } } } }),
         'osv-scanner': osvTool(),
-        cs: "console.log('1.0.58');",
+        // Signed in, so the outcome is the same with and without CS_ACCESS_TOKEN.
+        cs: `console.log(args[0] === 'auth' ? '{"status":"signed_in"}' : '1.0.58');`,
         dotnet: "console.log('11.0.100');",
       },
     });
