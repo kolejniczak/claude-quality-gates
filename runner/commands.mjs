@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The plugin's slash commands call this, never cli.mjs directly:
 //
-//   node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" <check|mutate|audit|audit-after|init|doctor> [args...]
+//   node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" <check|precheck|mutate|audit|audit-after|init|doctor> [args...]
 //
 // It runs from the repo Claude is working in (the skill's shell starts there), maps the command to
 // the runner's arguments, and runs the runner. Both commands are report-only until the switch-on,
@@ -12,11 +12,14 @@
 // init does not run the runner: it previews the repo's set-up, or with --apply <id> writes what
 // that preview showed; --ref <sha> pins the plugin's marketplace to a commit in place of its tag.
 // doctor is the runner's doctor on this repo; like the others it exits 0, its output the verdict.
+// precheck is check without the mutation checks, which take hours: the one command the model may
+// run itself, to see what the gates would block before it commits or pushes.
 
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { auditAfter, runAudit } from './audit.mjs';
 import { main } from './cli.mjs';
+import { CHECKS, MUTATION_CHECKS } from './run.mjs';
 import { errorMessage } from './exec.mjs';
 import { git } from './git.mjs';
 import { init } from './init/init.mjs';
@@ -24,9 +27,13 @@ import { COMMIT_SHA } from './init/plugin-wiring.mjs';
 
 /**
  * A slash command: its fixed runner arguments, which the user's arguments follow; the flags the
- * user may not pass and the refusal they get; and its usage.
- * @typedef {{ argv: string[], fixedFlags: string[], refusal: string, usage: string }} Command
+ * user may not pass and the refusal they get; its usage; and whether it leaves out the mutation
+ * checks.
+ * @typedef {{ argv: string[], fixedFlags: string[], refusal: string, usage: string, noMutation?: boolean }} Command
  */
+
+/** Every check but mutation, in run order: what precheck runs when it is given no --only. */
+const NO_MUTATION = CHECKS.map((check) => check.name).filter((name) => !MUTATION_CHECKS.includes(name));
 
 /** @type {Record<string, Command>} */
 const COMMANDS = {
@@ -36,6 +43,14 @@ const COMMANDS = {
     fixedFlags: ['--mode', '--repo'],
     refusal: 'check runs in this repo on the push checks; it takes no --mode or --repo',
     usage: 'usage: /quality-gates:check [--base <ref>] [--only <check,...>] [--require <check,...>]',
+  },
+  // The same, without the mutation checks; the model may run it.
+  precheck: {
+    argv: ['--mode', 'manual', '--report-only'],
+    fixedFlags: ['--mode', '--repo'],
+    refusal: 'precheck runs in this repo on the push checks but mutation; it takes no --mode or --repo',
+    usage: 'usage: /quality-gates:precheck [--base <ref>] [--only <check,...>] [--require <check,...>]',
+    noMutation: true,
   },
   // No argument, one path, or --all; the runner rejects anything else as a usage error.
   mutate: {
@@ -121,7 +136,33 @@ async function runInit(args, log) {
  * @returns {string[]}
  */
 export function runnerArgv(command, args) {
-  return [...lookup(command).argv, ...args];
+  const { argv, noMutation } = lookup(command);
+  const only = noMutation && onlyLists(args).length === 0 ? ['--only', NO_MUTATION.join(',')] : [];
+  return [...argv, ...args, ...only];
+}
+
+/** The values of every --only in a command's arguments, as `--only x` or `--only=x`. @param {string[]} args */
+function onlyLists(args) {
+  return args.flatMap((arg, at) => {
+    if (arg.startsWith('--only=')) return [arg.slice('--only='.length)];
+    return arg === '--only' ? [args[at + 1] ?? ''] : [];
+  });
+}
+
+/** The mutation checks an --only of the arguments names. @param {string[]} args */
+function mutationAsked(args) {
+  const names = onlyLists(args).flatMap((list) => list.split(',').map((name) => name.trim()));
+  return MUTATION_CHECKS.filter((name) => names.includes(name));
+}
+
+/**
+ * Why a command refuses its arguments, before the runner sees them; undefined when it does not.
+ * @param {Command} command @param {string[]} args @returns {string | undefined}
+ */
+function refusalFor({ fixedFlags, refusal, noMutation }, args) {
+  if (args.some((arg) => fixedFlags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)))) return refusal;
+  const mutation = noMutation ? mutationAsked(args) : [];
+  return mutation.length ? `precheck runs no mutation check; ${mutation.join(', ')} run${mutation.length > 1 ? '' : 's'} with /quality-gates:mutate` : undefined;
 }
 
 /**
@@ -131,11 +172,13 @@ export function runnerArgv(command, args) {
  */
 export async function runCommand(command, args, log) {
   if (Object.hasOwn(OWN_COMMANDS, command)) return OWN_COMMANDS[command](args, log);
-  const { fixedFlags, refusal, usage } = lookup(command);
-  if (args.some((arg) => fixedFlags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)))) {
-    log(`${refusal}\n${usage}`);
+  const found = lookup(command);
+  const refusal = refusalFor(found, args);
+  if (refusal) {
+    log(`${refusal}\n${found.usage}`);
     return 0;
   }
+  const { usage } = found;
   return main(runnerArgv(command, args), { log, usage });
 }
 

@@ -104,7 +104,7 @@ the one you have.
 |---|---|
 | `/quality-gates:init` | Sets the repo up: preview first, writes only with `--apply <id>`. |
 | `/quality-gates:doctor` | Every tool the checks need: pinned, found, how to install. |
-| `/quality-gates:check` | The push checks on your current changes, report-only. |
+| `/quality-gates:check` | The push checks on your current changes, report-only. `/quality-gates:precheck` is the same without mutation testing, and Claude may run it itself. |
 | `/quality-gates:audit` | Every check except mutation, on the whole repo, report-only. |
 | `/quality-gates:mutate [path \| --all]` | Mutation testing on the critical paths. |
 

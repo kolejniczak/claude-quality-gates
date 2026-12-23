@@ -20,6 +20,10 @@ both the plugin (`.claude-plugin/plugin.json`) and its marketplace
   `/quality-gates:mutate [path | --all]`, `/quality-gates:init`, `/quality-gates:audit`
   (read-only audit of the whole repo), `/quality-gates:doctor` (every tool the checks need,
   report-only). Each is user-invoked only.
+- **`/quality-gates:precheck`** is `check` without `stryker-net` and `stryker-js`, and the one
+  command the model may run itself, to see what the gates would block before it commits or
+  pushes. With no `--only` it runs every other check; an `--only` that names a mutation check is
+  refused. It is a preview: the hooks still run their own checks, and a push still mutates.
 - **Skill.** `principles`: Make it Work, Make it Right, Follow Practice.
 - **Guard.** `guard/quality-gates-guard.mjs`, built from the runner's parser modules by
   `node tools/build-guard.mjs`. `init` copies it to `.claude/hooks/quality-gates-guard.mjs`; it
