@@ -6,7 +6,7 @@ import { runCommand, runnerArgv } from '../runner/commands.mjs';
 import { findOnPath } from '../runner/exec.mjs';
 import { parseJson } from '../runner/json.mjs';
 import { entry, runLines } from './support/command-entry.mjs';
-import { GITLEAKS, osvTool } from './support/fake-tools.mjs';
+import { GITLEAKS, jscpdTool, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { SHA, shaSettings } from './support/init-run.mjs';
 import { matching } from './support/match.mjs';
@@ -123,7 +123,17 @@ describe('the entry, run from the repo Claude works in', () => {
   });
 
   test('precheck runs the push checks but mutation in the working directory', () => {
-    const repo = gateRepo({ tools: { gitleaks: GITLEAKS.leak } });
+    // Every tool is a fake: the real ones start many processes, and in the full suite the run took
+    // most of the test timeout.
+    const repo = gateRepo({
+      tools: {
+        gitleaks: GITLEAKS.leak,
+        jscpd: jscpdTool({ report: { duplicates: [], statistics: { total: { sources: 1, newClones: 0 } } } }),
+        'osv-scanner': osvTool(),
+        cs: "console.log('1.0.58');",
+        dotnet: "console.log('11.0.100');",
+      },
+    });
     repo.write('docs/new.md', 'new\n');
     const { status, stdout, stderr } = entry(repo.root, ['precheck']);
     const lines = runLines(stdout);
@@ -131,14 +141,12 @@ describe('the entry, run from the repo Claude works in', () => {
       status,
       stderr,
       first: lines[0],
-      gitleaks: lines.includes('FAIL  gitleaks [Ns, gitleaks 8.30.1]'),
-      mutation: lines.filter((line) => line.includes('stryker')),
+      checks: lines.filter((line) => /^(PASS|FAIL|ERROR|SKIP) +[a-z-]+ \[/.test(line)).map((line) => line.replace(/ \[.*/, '')),
     }).toEqual({
       status: 0,
       stderr: '',
       first: `quality-gates manual (report-only: never blocks) in ${resolve(repo.git('rev-parse', '--show-toplevel'))}`,
-      gitleaks: true,
-      mutation: [],
+      checks: ['SKIP  dotnet-tests', 'SKIP  crap', 'PASS  jscpd', 'FAIL  gitleaks', 'SKIP  codescene', 'PASS  osv-scanner'],
     });
   });
 
