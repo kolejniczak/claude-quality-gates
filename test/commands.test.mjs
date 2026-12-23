@@ -2,11 +2,11 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { runnerArgv } from '../runner/commands.mjs';
+import { runCommand, runnerArgv } from '../runner/commands.mjs';
 import { findOnPath } from '../runner/exec.mjs';
 import { parseJson } from '../runner/json.mjs';
 import { entry, runLines } from './support/command-entry.mjs';
-import { GITLEAKS, osvTool } from './support/fake-tools.mjs';
+import { GITLEAKS, jscpdTool, osvTool } from './support/fake-tools.mjs';
 import { gateRepo } from './support/gate-repo.mjs';
 import { SHA, shaSettings } from './support/init-run.mjs';
 import { matching } from './support/match.mjs';
@@ -14,6 +14,8 @@ import { pathEnv, pathTools } from './support/path-tools.mjs';
 
 const CHECK_USAGE = 'usage: /quality-gates:check [--base <ref>] [--only <check,...>] [--require <check,...>]';
 const MUTATE_USAGE = 'usage: /quality-gates:mutate [path | --all]';
+const PRECHECK_USAGE = 'usage: /quality-gates:precheck [--base <ref>] [--only <check,...>] [--require <check,...>]';
+const NO_MUTATION = 'dotnet-tests,crap,tsc,eslint,prettier,vitest,ts-crap,jscpd,gitleaks,codescene,semgrep,osv-scanner';
 const INIT_USAGE = 'usage: /quality-gates:init [--ref <commit sha>] [--apply <id>]';
 
 /**
@@ -34,6 +36,11 @@ describe('what each command hands the runner', () => {
   test.each([
     { command: 'check', args: [], argv: ['--mode', 'manual', '--report-only'] },
     { command: 'check', args: ['--only', 'tsc'], argv: ['--mode', 'manual', '--report-only', '--only', 'tsc'] },
+    { command: 'precheck', args: [], argv: ['--mode', 'manual', '--report-only', '--only', NO_MUTATION] },
+    { command: 'precheck', args: ['--base', 'main'], argv: ['--mode', 'manual', '--report-only', '--base', 'main', '--only', NO_MUTATION] },
+    { command: 'precheck', args: ['--only', 'tsc,eslint'], argv: ['--mode', 'manual', '--report-only', '--only', 'tsc,eslint'] },
+    { command: 'precheck', args: ['--only=tsc'], argv: ['--mode', 'manual', '--report-only', '--only=tsc'] },
+    { command: 'precheck', args: ['--only'], argv: ['--mode', 'manual', '--report-only', '--only'] },
     { command: 'mutate', args: [], argv: ['mutate', '--report-only'] },
     { command: 'mutate', args: ['src/app.ts'], argv: ['mutate', '--report-only', 'src/app.ts'] },
     { command: 'mutate', args: ['--all'], argv: ['mutate', '--report-only', '--all'] },
@@ -47,7 +54,19 @@ describe('what each command hands the runner', () => {
   });
 
   test('an unknown command is refused', () => {
-    expect(() => runnerArgv('bogus', [])).toThrow(new Error('unknown command: bogus; commands are check, mutate, audit, audit-after, init, doctor'));
+    expect(() => runnerArgv('bogus', [])).toThrow(new Error('unknown command: bogus; commands are check, precheck, mutate, audit, audit-after, init, doctor'));
+  });
+});
+
+describe('a command its arguments refuse, run in this process', () => {
+  test.each([
+    { command: 'check', args: ['--repo', '..'], lines: [`check runs in this repo on the push checks; it takes no --mode or --repo\n${CHECK_USAGE}`] },
+    { command: 'precheck', args: ['--mode=push'], lines: [`precheck runs in this repo on the push checks but mutation; it takes no --mode or --repo\n${PRECHECK_USAGE}`] },
+    { command: 'precheck', args: ['--only', 'stryker-js'], lines: [`precheck runs no mutation check; stryker-js runs with /quality-gates:mutate\n${PRECHECK_USAGE}`] },
+  ])('$command $args logs the refusal with the usage, runs nothing, and exits 0', async ({ command, args, lines }) => {
+    /** @type {string[]} */
+    const logged = [];
+    expect({ code: await runCommand(command, args, (line) => logged.push(line)), logged }).toEqual({ code: 0, logged: lines });
   });
 });
 
@@ -60,6 +79,12 @@ describe('the entry, run from the repo Claude works in', () => {
     { name: 'check with --mode', args: ['check', '--mode', 'commit'], stdout: `check runs in this repo on the push checks; it takes no --mode or --repo\n${CHECK_USAGE}\n` },
     { name: 'check with --mode=', args: ['check', '--mode=commit'], stdout: `check runs in this repo on the push checks; it takes no --mode or --repo\n${CHECK_USAGE}\n` },
     { name: 'check with --repo', args: ['check', '--repo', '..'], stdout: `check runs in this repo on the push checks; it takes no --mode or --repo\n${CHECK_USAGE}\n` },
+    { name: 'precheck with --mode', args: ['precheck', '--mode', 'push'], stdout: `precheck runs in this repo on the push checks but mutation; it takes no --mode or --repo\n${PRECHECK_USAGE}\n` },
+    { name: 'precheck with --repo=', args: ['precheck', '--repo=..'], stdout: `precheck runs in this repo on the push checks but mutation; it takes no --mode or --repo\n${PRECHECK_USAGE}\n` },
+    { name: 'precheck with a mutation check in --only', args: ['precheck', '--only', 'tsc,stryker-js'], stdout: `precheck runs no mutation check; stryker-js runs with /quality-gates:mutate\n${PRECHECK_USAGE}\n` },
+    { name: 'precheck with a spaced mutation check in --only', args: ['precheck', '--only', 'tsc, stryker-net'], stdout: `precheck runs no mutation check; stryker-net runs with /quality-gates:mutate\n${PRECHECK_USAGE}\n` },
+    { name: 'precheck with mutation checks in --only=', args: ['precheck', '--only=stryker-net,stryker-js'], stdout: `precheck runs no mutation check; stryker-net, stryker-js run with /quality-gates:mutate\n${PRECHECK_USAGE}\n` },
+    { name: 'precheck with a mutation check in --require', args: ['precheck', '--require', 'stryker-net'], stdout: `--require stryker-net is outside the checks this run selects: ${NO_MUTATION.split(',').join(', ')}\n${PRECHECK_USAGE}\n` },
     { name: 'init with a stray argument', args: ['init', 'please'], stdout: `unexpected argument: please\n${INIT_USAGE}\n` },
     { name: 'init with an unknown flag', args: ['init', '--force'], stdout: `unexpected argument: --force\n${INIT_USAGE}\n` },
     { name: 'init with --apply and no id', args: ['init', '--apply'], stdout: `--apply needs the id the preview printed\n${INIT_USAGE}\n` },
@@ -75,7 +100,7 @@ describe('the entry, run from the repo Claude works in', () => {
 
   test('an unknown command exits 2 with the message', () => {
     const repo = gateRepo();
-    expect(entry(repo.root, ['bogus'])).toEqual({ status: 2, stdout: '', stderr: 'unknown command: bogus; commands are check, mutate, audit, audit-after, init, doctor\n' });
+    expect(entry(repo.root, ['bogus'])).toEqual({ status: 2, stdout: '', stderr: 'unknown command: bogus; commands are check, precheck, mutate, audit, audit-after, init, doctor\n' });
   });
 
   test('check runs the manual scope in the working directory, and a SKIP stays a SKIP with its reason', () => {
@@ -94,6 +119,35 @@ describe('the entry, run from the repo Claude works in', () => {
         'report  .metrics/quality-gates/RUN/result.json',
         '',
       ],
+    });
+  });
+
+  test('precheck runs the push checks but mutation in the working directory', () => {
+    // Every tool is a fake: the real ones start many processes, and in the full suite the run took
+    // most of the test timeout.
+    const repo = gateRepo({
+      tools: {
+        gitleaks: GITLEAKS.leak,
+        jscpd: jscpdTool({ report: { duplicates: [], statistics: { total: { sources: 1, newClones: 0 } } } }),
+        'osv-scanner': osvTool(),
+        // Signed in, so the outcome is the same with and without CS_ACCESS_TOKEN.
+        cs: `console.log(args[0] === 'auth' ? '{"status":"signed_in"}' : '1.0.58');`,
+        dotnet: "console.log('11.0.100');",
+      },
+    });
+    repo.write('docs/new.md', 'new\n');
+    const { status, stdout, stderr } = entry(repo.root, ['precheck']);
+    const lines = runLines(stdout);
+    expect({
+      status,
+      stderr,
+      first: lines[0],
+      checks: lines.filter((line) => /^(PASS|FAIL|ERROR|SKIP) +[a-z-]+ \[/.test(line)).map((line) => line.replace(/ \[.*/, '')),
+    }).toEqual({
+      status: 0,
+      stderr: '',
+      first: `quality-gates manual (report-only: never blocks) in ${resolve(repo.git('rev-parse', '--show-toplevel'))}`,
+      checks: ['SKIP  dotnet-tests', 'SKIP  crap', 'PASS  jscpd', 'FAIL  gitleaks', 'SKIP  codescene', 'PASS  osv-scanner'],
     });
   });
 

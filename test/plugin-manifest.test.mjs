@@ -55,8 +55,8 @@ describe('the hooks', () => {
 });
 
 describe('the skills', () => {
-  test('the plugin ships audit, check, doctor, init, mutate and principles', () => {
-    expect(readdirSync('skills').sort()).toEqual(['audit', 'check', 'doctor', 'init', 'mutate', 'principles']);
+  test('the plugin ships audit, check, doctor, init, mutate, precheck and principles', () => {
+    expect(readdirSync('skills').sort()).toEqual(['audit', 'check', 'doctor', 'init', 'mutate', 'precheck', 'principles']);
   });
 
   test.each([
@@ -78,6 +78,16 @@ describe('the skills', () => {
         "description: Run every check the push hook runs, on the manual scope, and show each check's status and the verdict. Report-only.",
         'argument-hint: "[--base <ref>] [--only <check,...>] [--require <check,...>]"',
         'disable-model-invocation: true',
+        'allowed-tools: Bash(node:*)',
+      ],
+    },
+    {
+      name: 'precheck',
+      shell: ['!`node "${CLAUDE_PLUGIN_ROOT}/runner/commands.mjs" precheck $ARGUMENTS`'],
+      frontmatter: [
+        'name: precheck',
+        "description: Run every check the push hook runs except mutation testing, on the current changes, and show each check's status and the verdict. Report-only. Use before a git commit or push in a repo gated by quality-gates, to find and fix what the gates would block.",
+        'argument-hint: "[--base <ref>] [--only <check,...>] [--require <check,...>]"',
         'allowed-tools: Bash(node:*)',
       ],
     },
@@ -126,7 +136,8 @@ describe('the skills', () => {
       ],
     },
   ])('$name: its front matter, and the runner called through the plugin root', ({ name, shell, frontmatter: lines }) => {
-    // audit, check, init and mutate are user-invoked only; principles may be loaded by the model and runs nothing.
+    // audit, check, doctor, init and mutate are user-invoked only. The model may run precheck, which
+    // leaves out mutation, and load principles, which runs nothing.
     expect({ frontmatter: frontmatter(name), shell: shellLines(name) }).toEqual({ frontmatter: lines, shell });
   });
 });
