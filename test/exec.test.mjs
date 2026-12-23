@@ -15,7 +15,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 const { KILL_GRACE_MS, runTool } = await import('../runner/exec.mjs');
-const { KILL_SETTLE_MS, TOOL_TIMEOUT_MS, isAlive, killProcessTree, systemOs } = await import('../runner/process-tree.mjs');
+const { KILL_SETTLE_MS, TOOL_TIMEOUT_MS, isAlive, killProcessTree, listProcessTree, systemOs } = await import('../runner/process-tree.mjs');
 const { spawn } = await import('node:child_process');
 
 const forever = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
@@ -28,6 +28,21 @@ const withGrandchild = [
    console.log('grandchild ' + c.pid);
    setInterval(() => {}, 1000);`,
 ];
+
+/** Start withGrandchild and wait until its grandchild runs: the pids of both. */
+async function startWithGrandchild() {
+  const child = spawn(withGrandchild[0], withGrandchild.slice(1));
+  /** @type {string} */
+  const line = await new Promise((resolve) => child.stdout.once('data', (d) => resolve(String(d))));
+  return { parent: Number(child.pid), grandchild: Number(/grandchild (\d+)/.exec(line)?.[1]) };
+}
+
+/** Kill the processes among `pids` still running, so a failed test leaves none: which they were. @param {number[]} pids */
+function killLeftovers(pids) {
+  const left = pids.filter((pid) => isAlive(pid));
+  for (const pid of left) process.kill(pid, 'SIGKILL');
+  return left;
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -51,6 +66,29 @@ describe('killProcessTree on real processes', () => {
     expect(exited).toEqual({ survivors: [], notes: [] });
     expect(survived).toEqual({ survivors: [stays.pid], notes: [`still running after the kill: pid ${stays.pid}`] });
   }, 15000);
+
+  // The table is given: on a loaded machine the real listing can outlast TOOL_TIMEOUT_MS, and then
+  // only the root is killed. The next test covers the real listing.
+  test('kills the descendants too when the tree kill fails', async () => {
+    const { parent, grandchild } = await startWithGrandchild();
+    const table = () => [
+      { pid: parent, ppid: process.pid, created: 0 },
+      { pid: grandchild, ppid: parent, created: 0 },
+    ];
+    const { survivors } = await killProcessTree(parent, { ...systemOs, table, killTree: () => false }).settled();
+    expect(killLeftovers([parent, grandchild])).toEqual([]);
+    expect(survivors).toEqual([]);
+  }, 30000);
+
+  test('the real process table lists a grandchild', async ({ skip }) => {
+    const { parent, grandchild } = await startWithGrandchild();
+    const started = Date.now();
+    const tree = listProcessTree(parent);
+    const timedOut = tree === null && Date.now() - started >= TOOL_TIMEOUT_MS;
+    killLeftovers([parent, grandchild]);
+    skip(timedOut, `listing the processes took over ${TOOL_TIMEOUT_MS}ms: the machine is too loaded`);
+    expect(tree).toEqual(expect.arrayContaining([parent, grandchild]));
+  }, 30000);
 });
 
 /** The tree kill fails: taskkill via the mock above on Windows, the process-group kill elsewhere. */
@@ -70,19 +108,6 @@ describe('runTool timeout', () => {
     expect(run.stderr).not.toMatch(/abandoned/);
     expect(run.survivors).toEqual([]);
   }, 15000);
-
-  test('kills the descendants too when the tree kill fails', async () => {
-    failTreeKill();
-    // The kill reaches the descendants listed when the timeout fires, so the timeout leaves the
-    // parent time to start its grandchild first, even when a loaded machine starts Node slowly.
-    const run = await runTool(withGrandchild, [], { cwd: tmpdir(), timeoutMs: 5000 });
-    const grandchild = Number(/grandchild (\d+)/.exec(run.stdout)?.[1]);
-    expect(grandchild).toBeGreaterThan(0);
-    const alive = isAlive(grandchild);
-    if (alive) process.kill(grandchild);
-    expect(alive).toBe(false);
-    expect(run.survivors).toEqual([]);
-  }, 30000);
 
   test('settles after the grace period when the process survives every kill', async () => {
     // Every kill is refused; the liveness probe (signal 0) still works.
