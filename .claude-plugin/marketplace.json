@@ -6,7 +6,7 @@
     {
       "name": "quality-gates",
       "source": "./",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Quality gates for Claude: checks before commit and push, mutation testing, and the principles skill."
     }
   ]

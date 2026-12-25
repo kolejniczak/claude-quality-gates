@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - **`/quality-gates:precheck`: the push checks, without mutation, that Claude may run itself.**
   It is `/quality-gates:check` without `stryker-net` and `stryker-js`, which take hours, and its

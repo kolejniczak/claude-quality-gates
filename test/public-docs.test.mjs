@@ -27,7 +27,7 @@ function freshCheckoutNotice() {
   mkdirSync(join(repo, '.claude'));
   writeFileSync(join(repo, '.claude', 'settings.json'), read('.claude/settings.json'));
   const claude = pathTools({ claude: "console.log('[]');" });
-  const run = spawnSync(process.execPath, [join(ROOT, 'guard', 'quality-gates-guard.mjs'), '--expect-version', '0.1.0'], {
+  const run = spawnSync(process.execPath, [join(ROOT, 'guard', 'quality-gates-guard.mjs'), '--expect-version', '0.2.0'], {
     input: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart', source: 'startup', cwd: repo }),
     env: { ...pathEnv(claude), CLAUDE_PROJECT_DIR: repo },
     encoding: 'utf8',
